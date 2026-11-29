@@ -22,8 +22,8 @@ writing this code: explain outcomes in plain words, not internals.
    frequency, a template hash, a glyph table we built) are fine; EA's files are not.
 5. **Privacy.** No personal emails, tokens or `client.json` in the repo. Discord and mic are recorded only after
    the player confirmed team consent in Settings (`comms_consent`).
-6. **Only delete what the app made.** Retention and "delete" act on the app's own recordings (to the recycle bin),
-   never on files a user added by hand.
+6. **Only delete what the app made.** Retention and "delete" act on the app's own recordings, never on files a user
+   added by hand. Retention moves them to the Recycle Bin (see **Retention** below).
 
 ## Layout
 
@@ -124,6 +124,20 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   the same bits in a plain MP4 scan identically; track cutting and concat work on it.
 - **Scan validity**: `read_nothing` (no layout votes, no games) = failed scan, retry. `no_game` needs the video
   to have been read, no games and no feed lines; those recordings are deleted first by retention.
+- **Retention** (`retention.enforce`, after every session and at start-up; coach 29 Nov 2026: "Yes, Recycle Bin"):
+  older than `keep_days`, no-game ones after `nogame_keep_h`, then the oldest while the app's own recordings take more
+  than `max_gb`. Each one goes to the Windows Recycle Bin (`to_recycle_bin`, SHFileOperationW + FOF_ALLOWUNDO, no
+  dialog; elsewhere a plain delete), as `pieces_of`: the video first, its side files (`files_of`: .trackN.m4a,
+  .events.json…), then its `<rec>.scan` results folder (before 29 Nov retention left that folder behind). A file in use
+  = that recording stops and goes next time; the results folder failing alone doesn't hold the recording. The
+  `Clips` folder and files added by hand are never touched. `enforce(delete=…)` takes the remover: the Recorder
+  passes `self.recycle`; tests swap `retention.to_recycle_bin` for a plain delete so nothing lands in a real bin.
+  Disk space: the bin is on the same drive, so `max_gb` caps the recordings folder (the bin isn't in it) but not the
+  drive. Windows drops the oldest bin items itself at the bin's size limit (per drive, ~5 % of it by default), and a
+  file bigger than that limit, or on a drive without a Recycle Bin (network share), is deleted for good, silently
+  (FOF_NOCONFIRMATION answers Windows' "delete permanently?"). Retention never reads free space; the recording check's
+  Disk item (`precheck.disk_item`) does. The Delete button still deletes the app's recordings for good, .scan folder
+  included (it's there to free space); a file added by hand goes to the Recycle Bin.
 - **Game mode**: the ranked badge share alone is unreliable. A scrim needs proof: the scrim drop screen (all 20
   spots). Labels (scrims / ranked / pubs / wildcard) come from the scan or are set by hand (by hand always wins).
   Per game, `games[].modeSeen` (`pcs_scan.mode_seen`) = {mode, from: the signs that named it (badge = RP panel share,
