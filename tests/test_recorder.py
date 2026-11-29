@@ -5089,7 +5089,7 @@ def test_firing_range_snippets_around_marks():
     a = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of",
                         "csv=p=0", got[0]], capture_output=True, text=True).stdout.split()
     assert len(a) == 1, a                                                         # voice-app track left out
-    assert RC.done(str(v)) and not list((folder / "Clips").glob("*.part"))
+    assert RC.done(str(v)) and not list((folder / "Clips").glob("real *.part"))   # ("my clip.part" above is not ours)
 
 
 def test_scan_resumes_from_finished_chunks():
