@@ -2,10 +2,11 @@
 
 Only files the recorder made itself (listed in recordings.json) are ever removed,
 so pointing the folder at an existing Videos folder can't wipe the player's own clips.
-Removed = moved to the Windows Recycle Bin (the player can restore it), together with the side files and the
-`<recording>.scan` results folder. The Recycle Bin is on the same drive: Windows empties its oldest items itself once
-the bin's size limit (per drive, ~5 % by default) is reached, and a single file bigger than that limit is deleted
-for good straight away (the Recycle Bin can't hold it; no question is asked). The `Clips` folder is never touched.
+Removed = the video and its side files moved to the Windows Recycle Bin (the player can restore them). The
+`<recording>.scan` results folder stays on disk on purpose (coach, 29 Nov 2026: reference data), as does the `Clips`
+folder. The Recycle Bin is on the same drive: Windows empties its oldest items itself once the bin's size limit (per
+drive, ~5 % by default) is reached, and a single file bigger than that limit is deleted for good straight away (the
+Recycle Bin can't hold it; no question is asked).
 
 Rules, applied after every session and at start-up:
 1. Never touch the recording in progress.
@@ -105,34 +106,15 @@ def files_of(entry: Entry) -> list[Path]:
     return [f for f in p.parent.glob(p.stem + "*") if f.is_file()]
 
 
-def pieces_of(entry: Entry) -> list[Path]:
-    """What retention moves to the Recycle Bin for one recording, in order: the video first (it's the one that can
-    be open in a player: then nothing else is touched), then its side files, then its `<recording>.scan` results
-    folder. files_of alone gives files only (the .scan folder matches its glob but isn't a file)."""
-    fs = files_of(entry)
-    if not fs:
-        return []
-    video = Path(entry.path)
-    fs.sort(key=lambda f: f != video)
-    scan = video.with_suffix(".scan")
-    if scan.is_dir():
-        fs.append(scan)
-    return fs
-
-
 def to_recycle_bin(path: str) -> None:
     """Windows Recycle Bin (can be restored); elsewhere a normal delete. Raises OSError when it didn't happen.
-    Takes a file or a folder (a folder goes with everything in it). FOF_NOCONFIRMATION also answers "yes" to Windows'
+    FOF_NOCONFIRMATION also answers "yes" to Windows'
     "too big for the Recycle Bin, delete permanently?": such a file (bigger than the bin's limit on that drive), or
     one on a drive without a Recycle Bin (network share), is deleted for good, silently. Asking instead
     (FOF_WANTNUKEWARNING) would show a dialog, possibly over the game."""
     import os
     if os.name != "nt":
-        if os.path.isdir(path):
-            import shutil
-            shutil.rmtree(path)
-        else:
-            os.remove(path)
+        os.remove(path)
         return
     import ctypes
     from ctypes import wintypes
@@ -166,13 +148,13 @@ def enforce(idx: dict[str, Entry], keep_days: int, max_gb: float, protect: set[s
     removed: list[tuple[str, str]] = []
 
     def drop(key: str, reason: str) -> None:
-        for f in pieces_of(idx[key]):
+        # the video first: it's the one that can be open in a player, and then none of its files is touched.
+        # files_of gives files only, so the <recording>.scan results folder stays (kept on purpose).
+        video = Path(idx[key].path)
+        for f in sorted(files_of(idx[key]), key=lambda f: f != video):
             try:
                 delete(str(f))
             except OSError as ex:
-                if f.is_dir():      # the video and its files are gone already: the recording is removed
-                    log.info("results folder not removed (%s): %s", f.name, ex)
-                    break
                 log.info("recording not removed yet (%s): %s", f.name, ex)
                 return              # file in use (opened in a player); try again next time
         removed.append((Path(idx[key].path).name, reason))

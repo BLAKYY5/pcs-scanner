@@ -127,10 +127,10 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
 - **Retention** (`retention.enforce`, after every session and at start-up; coach 29 Nov 2026: "Yes, Recycle Bin"):
   older than `keep_days`, no-game ones after `nogame_keep_h`, then the oldest while the app's own recordings take more
   than `max_gb`. Each one goes to the Windows Recycle Bin (`to_recycle_bin`, SHFileOperationW + FOF_ALLOWUNDO, no
-  dialog; elsewhere a plain delete), as `pieces_of`: the video first, its side files (`files_of`: .trackN.m4a,
-  .events.json…), then its `<rec>.scan` results folder (before 29 Nov retention left that folder behind). A file in use
-  = that recording stops and goes next time; the results folder failing alone doesn't hold the recording. The
-  `Clips` folder and files added by hand are never touched. `enforce(delete=…)` takes the remover: the Recorder
+  dialog; elsewhere a plain delete): the video first, then its side files (`files_of`: .trackN.m4a, .events.json…).
+  A file in use = that recording stops and goes next time. The `<rec>.scan` results folder is kept on disk on
+  purpose (coach, 29 Nov 2026: "Keep scans on disk", they serve as reference data; `files_of` gives files only, so
+  it never reaches the bin). The `Clips` folder and files added by hand are never touched. `enforce(delete=…)` takes the remover: the Recorder
   passes `self.recycle`; tests swap `retention.to_recycle_bin` for a plain delete so nothing lands in a real bin.
   Disk space: the bin is on the same drive, so `max_gb` caps the recordings folder (the bin isn't in it) but not the
   drive. Windows drops the oldest bin items itself at the bin's size limit (per drive, ~5 % of it by default), and a

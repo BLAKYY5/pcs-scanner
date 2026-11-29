@@ -27,9 +27,8 @@ RECYCLED: list[str] = []
 
 
 def _test_recycle(path: str) -> None:
-    import shutil
     RECYCLED.append(path)
-    shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+    os.remove(path)
 
 
 retention.to_recycle_bin = _test_recycle
@@ -76,8 +75,8 @@ def _recording_with_everything(folder: Path, name: str, age_days: float, status:
 
 def test_retention_moves_to_recycle_bin():
     """Retention (coach, 29 Nov: "Yes, Recycle Bin") moves a recording to the Recycle Bin, not deleted for good:
-    the video first, then its side files, then its .scan results folder (left behind before). The Clips folder and
-    files the player put there by hand stay."""
+    the video first, then its side files. The .scan results folder stays on disk (coach, 29 Nov: "Keep scans on
+    disk"), and so do the Clips folder and files the player put there by hand."""
     folder = TMP / f"bin-{time.time_ns()}"
     folder.mkdir()
     v, side, scan, e = _recording_with_everything(folder, "Apex Legends_old", 30)
@@ -93,8 +92,8 @@ def test_retention_moves_to_recycle_bin():
     idx = {"k": e}
     removed = retention.enforce(idx, keep_days=7, max_gb=100, delete=fake)
     assert removed == [("Apex Legends_old.mp4", "older than 7 days")] and idx == {}, removed
-    assert moved[0] == v and moved[-1] == scan and set(moved[1:-1]) == set(side), moved
-    assert not v.exists() and not scan.exists() and not any(f.exists() for f in side)
+    assert moved[0] == v and set(moved[1:]) == set(side), moved
+    assert not v.exists() and not any(f.exists() for f in side)
     assert clip.exists() and clips.is_dir() and own.exists()
     # the size cap counts only the recordings in the folder (what's in the Recycle Bin isn't in it)
     idx = {f"k{i}": _recording_with_everything(folder, f"rec{i}", 1 - i * 0.1)[3] for i in range(3)}
@@ -106,7 +105,7 @@ def test_retention_moves_to_recycle_bin():
 
 def test_retention_recycle_bin_file_in_use():
     """A file that can't be moved (open in a player): nothing more of that recording is touched, it stays listed and
-    goes next time; the other recordings still go. The results folder failing alone doesn't keep the recording."""
+    goes next time; the other recordings still go."""
     folder = TMP / f"bin-busy-{time.time_ns()}"
     folder.mkdir()
     v, side, scan, e = _recording_with_everything(folder, "busy", 30)
@@ -122,14 +121,38 @@ def test_retention_recycle_bin_file_in_use():
     idx = {"busy": e, "free": e2}
     removed = retention.enforce(idx, keep_days=7, max_gb=100, delete=fake)
     assert [n for n, _ in removed] == ["free.mp4"] and set(idx) == {"busy"}, removed
-    assert v.exists() and all(f.exists() for f in side) and scan.is_dir()            # untouched
-    assert "busy.track1.m4a" not in moved and not v2.exists() and not scan2.exists()
+    assert v.exists() and all(f.exists() for f in side)                              # untouched
+    assert "busy.track1.m4a" not in moved and not v2.exists() and scan2.is_dir()
     locked = {str(side[0])}                                                         # a side file in use
     assert retention.enforce(idx, keep_days=7, max_gb=100, delete=fake) == [] and "busy" in idx
-    assert scan.is_dir()                                                            # stopped before the folder
-    locked = {str(scan)}                                                            # only the folder fails
+    locked = set()                                                                  # free again: goes next time
     assert [n for n, _ in retention.enforce(idx, keep_days=7, max_gb=100, delete=fake)] == ["busy.mp4"]
-    assert idx == {} and not side[0].exists()
+    assert idx == {} and not side[0].exists() and scan.is_dir()
+
+
+def test_retention_keeps_scan_folder():
+    """Coach, 29 Nov: "Keep scans on disk". Every rule (keep days, no game, size cap) moves the video and its side
+    files only; the <recording>.scan results folder and what's in it stay, and nothing inside it is handed to the
+    Recycle Bin."""
+    folder = TMP / f"bin-keepscan-{time.time_ns()}"
+    folder.mkdir()
+    old = _recording_with_everything(folder, "old", 30)
+    nogame = _recording_with_everything(folder, "nogame", 2)
+    nogame[3].nogame = True
+    big = _recording_with_everything(folder, "big", 1)
+    moved = []
+
+    def fake(path):
+        moved.append(Path(path))
+        _test_recycle(path)
+    idx = {"old": old[3], "nogame": nogame[3], "big": big[3]}
+    removed = retention.enforce(idx, keep_days=7, max_gb=0.0, nogame_keep_h=1, delete=fake)
+    assert sorted(n for n, _ in removed) == ["big.mp4", "nogame.mp4", "old.mp4"] and idx == {}, removed
+    for v, side, scan, _ in (old, nogame, big):
+        assert not v.exists() and not any(f.exists() for f in side)
+        assert scan.is_dir() and (scan / f"{v.stem}.scan.json").exists(), scan
+    assert not any(p.suffix == ".scan" or ".scan" in p.parent.name for p in moved), moved
+    assert {p.suffix for p in moved} == {".mp4", ".m4a", ".json"} and len(moved) == 9, moved
 
 
 def test_retention_default_is_recycle_bin():
@@ -147,7 +170,7 @@ def test_retention_default_is_recycle_bin():
     RECYCLED.clear()
     idx = {"k": e}
     assert [n for n, _ in retention.enforce(idx, keep_days=7, max_gb=100)] == ["dflt.mp4"]
-    assert RECYCLED[0] == str(v) and RECYCLED[-1] == str(scan) and len(RECYCLED) == 4, RECYCLED
+    assert RECYCLED[0] == str(v) and len(RECYCLED) == 3 and scan.is_dir(), RECYCLED
     # the Recorder: its recycle starts as retention.to_recycle_bin and its cleanup hands it to retention
     retention.INDEX_FILE.unlink(missing_ok=True)
     s = settings.load()
@@ -159,7 +182,7 @@ def test_retention_default_is_recycle_bin():
     seen = []
     r.recycle = lambda p: (seen.append(Path(p).name), _test_recycle(p))
     assert [n for n, _ in r.cleanup()] == ["Apex Legends_rec.mp4"] and r.idx == {}
-    assert seen[0] == "Apex Legends_rec.mp4" and seen[-1] == "Apex Legends_rec.scan", seen
+    assert seen[0] == "Apex Legends_rec.mp4" and len(seen) == 3 and scan.is_dir(), seen
 
 
 class FakeOBS:
