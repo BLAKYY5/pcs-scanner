@@ -1273,7 +1273,7 @@ class Recorder:
             if self.youtube:
                 protect |= self.youtube.protected()       # blocks still going to YouTube
             removed = retention.enforce(self.idx, self.s.keep_days, self.s.max_gb, protect,
-                                        nogame_keep_h=self.s.nogame_keep_h)
+                                        nogame_keep_h=self.s.nogame_keep_h, delete=self.recycle)   # Recycle Bin
             retention.save_index(self.idx)
         if removed:
             self.ui.notify("PCS Recorder", f"Removed {len(removed)} old recording(s) to stay within your limits.")

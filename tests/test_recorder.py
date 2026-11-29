@@ -20,6 +20,19 @@ from pcs_recorder import games as _games  # noqa: E402
 # developer plays while the tests run must not change their results).
 _games.DETECTOR.procs, _games.DETECTOR.registry, _games.DETECTOR.foreground = (lambda: {}), (lambda: {}), (lambda: None)
 
+# Nothing the tests remove may land in the real Recycle Bin of the PC (or CI runner) running them: retention and the
+# Recorder (`Recorder.recycle`) use retention.to_recycle_bin, swapped here for a plain delete that keeps a list.
+REAL_RECYCLE = retention.to_recycle_bin
+RECYCLED: list[str] = []
+
+
+def _test_recycle(path: str) -> None:
+    RECYCLED.append(path)
+    os.remove(path)
+
+
+retention.to_recycle_bin = _test_recycle
+
 GB = 1024 ** 3
 UNIT = 1024 ** 2      # tests use MB-sized files (Windows has no sparse files) and scale the limit to match
 
@@ -49,6 +62,127 @@ def test_retention_rules():
     assert "rec1.mp4" in names and "rec3.mp4" in names and "rec2.mp4" not in names, removed
     assert "k5" in idx and other.exists()
     assert retention.folder_usage(idx) <= 100 * UNIT
+
+
+def _recording_with_everything(folder: Path, name: str, age_days: float, status: str = "uploaded"):
+    v = make_file(folder, f"{name}.mp4", UNIT)
+    side = [make_file(folder, f"{name}.track1.m4a", 10), make_file(folder, f"{name}.events.json", 10)]
+    scan = v.with_suffix(".scan")
+    scan.mkdir()
+    (scan / f"{name}.scan.json").write_text("{}")
+    return v, side, scan, retention.Entry(path=str(v), started=time.time() - age_days * 86400, status=status)
+
+
+def test_retention_moves_to_recycle_bin():
+    """Retention (coach, 29 Nov: "Yes, Recycle Bin") moves a recording to the Recycle Bin, not deleted for good:
+    the video first, then its side files. The .scan results folder stays on disk (coach, 29 Nov: "Keep scans on
+    disk"), and so do the Clips folder and files the player put there by hand."""
+    folder = TMP / f"bin-{time.time_ns()}"
+    folder.mkdir()
+    v, side, scan, e = _recording_with_everything(folder, "Apex Legends_old", 30)
+    clips = folder / "Clips"
+    clips.mkdir()
+    clip = make_file(clips, "Apex Legends_old clip.mp4", 10, age_days=30)
+    own = make_file(folder, "my own clip.mp4", 10, age_days=30)
+    moved = []
+
+    def fake(path):
+        moved.append(Path(path))
+        _test_recycle(path)
+    idx = {"k": e}
+    removed = retention.enforce(idx, keep_days=7, max_gb=100, delete=fake)
+    assert removed == [("Apex Legends_old.mp4", "older than 7 days")] and idx == {}, removed
+    assert moved[0] == v and set(moved[1:]) == set(side), moved
+    assert not v.exists() and not any(f.exists() for f in side)
+    assert clip.exists() and clips.is_dir() and own.exists()
+    # the size cap counts only the recordings in the folder (what's in the Recycle Bin isn't in it)
+    idx = {f"k{i}": _recording_with_everything(folder, f"rec{i}", 1 - i * 0.1)[3] for i in range(3)}
+    moved.clear()
+    removed = retention.enforce(idx, keep_days=7, max_gb=2.5 * UNIT / GB, delete=fake)
+    assert [n for n, _ in removed] == ["rec0.mp4"] and set(idx) == {"k1", "k2"}, removed
+    assert clip.exists() and own.exists()
+
+
+def test_retention_recycle_bin_file_in_use():
+    """A file that can't be moved (open in a player): nothing more of that recording is touched, it stays listed and
+    goes next time; the other recordings still go."""
+    folder = TMP / f"bin-busy-{time.time_ns()}"
+    folder.mkdir()
+    v, side, scan, e = _recording_with_everything(folder, "busy", 30)
+    v2, side2, scan2, e2 = _recording_with_everything(folder, "free", 29)
+    locked = {str(v)}
+    moved = []
+
+    def fake(path):
+        if path in locked:
+            raise OSError("in use")
+        moved.append(Path(path).name)
+        _test_recycle(path)
+    idx = {"busy": e, "free": e2}
+    removed = retention.enforce(idx, keep_days=7, max_gb=100, delete=fake)
+    assert [n for n, _ in removed] == ["free.mp4"] and set(idx) == {"busy"}, removed
+    assert v.exists() and all(f.exists() for f in side)                              # untouched
+    assert "busy.track1.m4a" not in moved and not v2.exists() and scan2.is_dir()
+    locked = {str(side[0])}                                                         # a side file in use
+    assert retention.enforce(idx, keep_days=7, max_gb=100, delete=fake) == [] and "busy" in idx
+    locked = set()                                                                  # free again: goes next time
+    assert [n for n, _ in retention.enforce(idx, keep_days=7, max_gb=100, delete=fake)] == ["busy.mp4"]
+    assert idx == {} and not side[0].exists() and scan.is_dir()
+
+
+def test_retention_keeps_scan_folder():
+    """Coach, 29 Nov: "Keep scans on disk". Every rule (keep days, no game, size cap) moves the video and its side
+    files only; the <recording>.scan results folder and what's in it stay, and nothing inside it is handed to the
+    Recycle Bin."""
+    folder = TMP / f"bin-keepscan-{time.time_ns()}"
+    folder.mkdir()
+    old = _recording_with_everything(folder, "old", 30)
+    nogame = _recording_with_everything(folder, "nogame", 2)
+    nogame[3].nogame = True
+    big = _recording_with_everything(folder, "big", 1)
+    moved = []
+
+    def fake(path):
+        moved.append(Path(path))
+        _test_recycle(path)
+    idx = {"old": old[3], "nogame": nogame[3], "big": big[3]}
+    removed = retention.enforce(idx, keep_days=7, max_gb=0.0, nogame_keep_h=1, delete=fake)
+    assert sorted(n for n, _ in removed) == ["big.mp4", "nogame.mp4", "old.mp4"] and idx == {}, removed
+    for v, side, scan, _ in (old, nogame, big):
+        assert not v.exists() and not any(f.exists() for f in side)
+        assert scan.is_dir() and (scan / f"{v.stem}.scan.json").exists(), scan
+    assert not any(p.suffix == ".scan" or ".scan" in p.parent.name for p in moved), moved
+    assert {p.suffix for p in moved} == {".mp4", ".m4a", ".json"} and len(moved) == 9, moved
+
+
+def test_retention_default_is_recycle_bin():
+    """Without a `delete`, retention uses retention.to_recycle_bin (the Windows Recycle Bin), and so does the
+    Recorder's cleanup. In these tests that name holds a plain delete (see the top of the file); the real one is
+    still the Recycle Bin function."""
+    import inspect
+    src = inspect.getsource(REAL_RECYCLE)
+    assert REAL_RECYCLE.__module__ == "pcs_recorder.retention" and REAL_RECYCLE.__name__ == "to_recycle_bin"
+    assert "SHFileOperationW" in src and "FOF_ALLOWUNDO" in src
+    assert inspect.signature(retention.enforce).parameters["delete"].default is None
+    folder = TMP / f"bin-default-{time.time_ns()}"
+    folder.mkdir()
+    v, side, scan, e = _recording_with_everything(folder, "dflt", 30)
+    RECYCLED.clear()
+    idx = {"k": e}
+    assert [n for n, _ in retention.enforce(idx, keep_days=7, max_gb=100)] == ["dflt.mp4"]
+    assert RECYCLED[0] == str(v) and len(RECYCLED) == 3 and scan.is_dir(), RECYCLED
+    # the Recorder: its recycle starts as retention.to_recycle_bin and its cleanup hands it to retention
+    retention.INDEX_FILE.unlink(missing_ok=True)
+    s = settings.load()
+    s.folder, s.keep_days = str(TMP / f"bin-rec-{time.time_ns()}"), 7
+    r = Recorder(s, FakeOBS(s.folder_path), FakeHub(), FakeUI(), fake_scan, is_apex_running=lambda: False)
+    assert r.recycle is retention.to_recycle_bin
+    v, side, scan, e = _recording_with_everything(s.folder_path, "Apex Legends_rec", 30)
+    r.idx = {"k": e}
+    seen = []
+    r.recycle = lambda p: (seen.append(Path(p).name), _test_recycle(p))
+    assert [n for n, _ in r.cleanup()] == ["Apex Legends_rec.mp4"] and r.idx == {}
+    assert seen[0] == "Apex Legends_rec.mp4" and len(seen) == 3 and scan.is_dir(), seen
 
 
 class FakeOBS:
