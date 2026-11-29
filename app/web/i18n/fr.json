@@ -1262,5 +1262,8 @@
  "Firing Range": "Firing Range",
  "Training ground: left out of the scan": "Terrain d'entraînement : laissé hors du scan",
  "The scan found no game in it (menus, lobby, Firing Range): deleted first, and after the time set in Settings": "Le scan n'y a trouvé aucune partie (menus, lobby, Firing Range) : supprimé en premier, après le délai réglé dans les paramètres",
- "Only menus, lobby or Firing Range were recorded: it's deleted {when} (and first, if space is needed).": "Seuls des menus, le lobby ou le Firing Range ont été enregistrés : il est supprimé {when} (et en premier s'il manque de la place)."
+ "Only menus, lobby or Firing Range were recorded: it's deleted {when} (and first, if space is needed).": "Seuls des menus, le lobby ou le Firing Range ont été enregistrés : il est supprimé {when} (et en premier s'il manque de la place).",
+ "Firing Range only": "Firing Range uniquement",
+ "A short clip of each moment you marked is saved in the Clips folder. Then this recording is deleted like one with no game.": "Un court clip de chaque moment que tu as marqué est enregistré dans le dossier Clips. Ensuite cet enregistrement est supprimé comme ceux sans partie.",
+ "Firing Range: {n} clip(s) of your marked moments saved in the Clips folder.": "Firing Range : {n} clip(s) de tes moments marqués enregistrés dans le dossier Clips."
 }

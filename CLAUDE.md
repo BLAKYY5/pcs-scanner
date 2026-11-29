@@ -43,6 +43,7 @@ app/pcs_recorder/       auto-record: settings, obs (portable OBS + obs-websocket
                         eec (results from export/hub), night (night uploads, shutdown), labels (session types),
                         hub, crash, notes, watch, talk, tracks, teamtracks, squadpaths, minimaps, weaponicons,
                         hubbackup, stitch, comms (team hub features, see below), clips (clips for Discord),
+                        rangeclips (Firing Range clips around marks),
                         games (which game runs: Apex or any other)
 app/pcs_transcribe.py   comms transcript worker (faster-whisper; the optional "Transcripts" component, not in the exe)
 app/web/                the UI: index.html, app.css, app.js, session.js/.css (Watch together), minimap.js/.css,
@@ -168,9 +169,18 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   games, HUD samples, feed lines, every `_x` reader list, sound cues) is dropped, so it never starts, extends or feeds a
   game and its lines are not in `feed.json`. Scan: top-level `firingRange: [{t0, t1, reads}]`,
   `perf.feedLinesFiringRange`. `no_game` doesn't count those lines, so a Firing Range-only recording is a no-game
-  recording (deleted first) unless the player marked a moment with the mark hotkey (`core.hand_marks`: then kept like
-  a game recording); clips (`Clips` folder) are never touched. Such a recording gets no mic track / transcript
-  (`labels.all_skipped`) and is in no YouTube block (`youtube.blocks`). The review shows a striped "Firing Range" band
+  recording (deleted first). Marked with the mark hotkey (`core.hand_marks`; coach, 29 Nov 2026: "only a quick snippet
+  (around 30s before the key was pressed) is kept"): `pcs_recorder/rangeclips.py` saves, per mark, 30 s before to 5 s
+  after (`BEFORE_S` / `AFTER_S`, overlapping ones joined) into the `Clips` folder as `<rec> Firing Range clip
+  <from>-<to>.mp4`: stream copy from the keyframe at or before the start (`youtube.keyframes_near`; none found = ffmpeg
+  seeks), all own tracks but the voice-app one, `.part` renamed once ffprobe gives a plausible length. Background
+  thread, below normal, never while a game runs, Apex records or a scan runs (`Recorder._range_busy`); queued after the
+  scan and again at start (`resume_range_clips`, stale `* Firing Range clip *.part` removed). Then
+  `<rec>.rangeclips.json` (deleted with the recording) lists them and `no_game` is true: deleted first as usual. A
+  failed cut = no file, the recording stays kept whole until it works. A lobby-only recording with a mark (no
+  `firingRange`) is still kept whole; recordings with games are unchanged. Clips (`Clips` folder) are never touched by
+  retention. Such a recording gets no mic track / transcript (`labels.all_skipped`) and is in no YouTube block
+  (`youtube.blocks`, also while its clips wait). The review shows a striped "Firing Range" band
   on the Games lane and in the "what the scanner sees" box; the list a "Firing Range" chip. Developers:
   `pcs_scan.py --firing-range` keeps everything and makes each stretch a game of its own (`firingRange: true`, map `?`,
   no ring / landing / 60 fps reads) so heals, heal slot, bars... report it (the hub leaves such games out,

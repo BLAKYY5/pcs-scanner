@@ -1262,5 +1262,8 @@
  "Firing Range": "Firing Range",
  "Training ground: left out of the scan": "Training ground: left out of the scan",
  "The scan found no game in it (menus, lobby, Firing Range): deleted first, and after the time set in Settings": "The scan found no game in it (menus, lobby, Firing Range): deleted first, and after the time set in Settings",
- "Only menus, lobby or Firing Range were recorded: it's deleted {when} (and first, if space is needed).": "Only menus, lobby or Firing Range were recorded: it's deleted {when} (and first, if space is needed)."
+ "Only menus, lobby or Firing Range were recorded: it's deleted {when} (and first, if space is needed).": "Only menus, lobby or Firing Range were recorded: it's deleted {when} (and first, if space is needed).",
+ "Firing Range only": "Firing Range only",
+ "A short clip of each moment you marked is saved in the Clips folder. Then this recording is deleted like one with no game.": "A short clip of each moment you marked is saved in the Clips folder. Then this recording is deleted like one with no game.",
+ "Firing Range: {n} clip(s) of your marked moments saved in the Clips folder.": "Firing Range: {n} clip(s) of your marked moments saved in the Clips folder."
 }
