@@ -15,13 +15,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 from glob import escape as glob_escape
 import threading
 import time
 from pathlib import Path
 
-from . import crash, games, labels, retention, stitch
+from . import crash, games, labels, rangeclips, retention, stitch
 from .settings import Settings
 
 log = logging.getLogger("recorder")
@@ -156,6 +157,7 @@ class Recorder:
         self.track_db = None                     # loudness of one audio track (tests); default pcs_levels.track_db
         self.silence_thread: threading.Thread | None = None
         self.cutter = None                       # audio tracks for the review (tests); default tracks.CUTTER
+        self.range_worker = None                 # Firing Range clips around marks (tests); default rangeclips.Worker
         # short recordings and Apex crashes (stitch.py); the probes are replaced by fakes in tests
         self.crash_probe = stitch.crash_signal       # (since, until) -> why Apex looks crashed, or ""
         self.duration_probe = stitch.media_duration  # path -> seconds or None
@@ -884,7 +886,11 @@ class Recorder:
                 self._add_extras(e)
                 e.nogame = no_game(e)
                 retention.save_index(self.idx)
-                if e.nogame:
+                if not e.nogame and rangeclips.wanted(_scan_json(e), e.path):
+                    self.ui.notify("Firing Range only", "A short clip of each moment you marked is saved in the Clips "
+                                   "folder. Then this recording is deleted like one with no game.")
+                    self._queue_range_clips(e.path)
+                elif e.nogame:
                     when = ("now" if self.s.nogame_keep_h == 0 else f"in {self.s.nogame_keep_h} h")
                     self.ui.notify("No game in this recording", "Only menus, lobby or Firing Range were recorded: it's deleted "
                                    f"{when} (and first, if space is needed).")
@@ -1212,6 +1218,51 @@ class Recorder:
                     and not fresh(track_path(e.path, 0), e.path):
                 c.add(e.path)
 
+    # ---------------------------------------------------------- Firing Range clips around marks (rangeclips.py)
+    def _range_worker(self):
+        if self.range_worker is None:
+            self.range_worker = rangeclips.Worker(self._range_busy, self._range_done)
+        return self.range_worker
+
+    def _range_busy(self) -> str:
+        """Why the Firing Range clips wait: a game runs, Apex records, or a scan runs."""
+        if self.current is not None:
+            return "recording"
+        if self.scan_proc is not None:
+            return "scanning"
+        return self.holding()
+
+    def _queue_range_clips(self, path: str) -> None:
+        try:
+            self._range_worker().add(path)
+        except Exception:
+            log.exception("Firing Range clips not queued")
+
+    def _range_done(self, path: str, clips: list[str]) -> None:
+        """The clips are saved and checked: the recording now counts as one with no game (deleted first)."""
+        with self.lock:
+            e = next((x for x in self.idx.values() if x.path and os.path.normcase(x.path) == os.path.normcase(path)), None)
+            if e is None:
+                return
+            e.nogame = no_game(e)
+            retention.save_index(self.idx)
+        self._activity(f"Firing Range: {len(clips)} clip(s) of your marked moments saved in the Clips folder.")
+        if e.nogame and self.s.nogame_keep_h == 0:
+            self.cleanup()
+
+    def resume_range_clips(self) -> None:
+        """At start: remove unfinished Firing Range clips, then queue the recordings whose clips aren't saved yet."""
+        with self.lock:
+            entries = [e for e in self.idx.values() if e.path and e.status not in ("recording", "scanning", "waiting", "failed")
+                       and not e.nogame]
+        try:
+            rangeclips.clean_parts({str(Path(e.path).parent) for e in entries} | {self.s.folder})
+        except Exception:
+            log.exception("Firing Range clip clean-up failed")
+        for e in sorted(entries, key=lambda e: e.started):
+            if Path(e.path).exists() and rangeclips.wanted(_scan_json(e), e.path):
+                self._queue_range_clips(e.path)
+
     # ---------------------------------------------------------- housekeeping
     def cleanup(self) -> list[tuple[str, str]]:
         with self.lock:
@@ -1274,14 +1325,19 @@ def no_game(e) -> bool:
     no game (no drop map, no ring, no HUD) and not a single kill-feed line. Anything doubtful counts as a game,
     so a real game is never deleted early.
     Firing Range (coach, 26 Nov 2026: a training ground): its feed lines don't count, so a recording of the Firing
-    Range only is a recording with no game. A moment the player marked by hand (mark hotkey) keeps any recording
-    out of this rule: it is kept like one with a game."""
+    Range only is a recording with no game. A moment the player marked by hand (mark hotkey) keeps a recording
+    out of this rule (kept like one with a game), except a recording of the Firing Range only once a short clip of
+    each marked moment is saved (rangeclips.py, coach, 29 Nov 2026): then it is a no-game recording again."""
     d = _scan_json(e)
     if d is None or read_nothing(e):
         return False
     perf = d.get("perf") or {}
     lines = int(perf.get("feedLines") or 0) - int(perf.get("feedLinesFiringRange") or 0)
-    return not d.get("games") and lines <= 0 and not hand_marks(e)
+    if d.get("games") or lines > 0:
+        return False
+    if not hand_marks(e):
+        return True
+    return labels.firing_range_only(d) and rangeclips.done(e.path)
 
 
 def hand_marks(e) -> bool:

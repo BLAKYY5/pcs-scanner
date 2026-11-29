@@ -39,6 +39,7 @@ def selftest(out):
         import pcs_recorder.precheck   # noqa: F401
         import pcs_recorder.comms, pcs_transcribe   # noqa: F401
         import pcs_recorder.clips   # noqa: F401
+        import pcs_recorder.rangeclips   # noqa: F401
         import pcs_i18n   # noqa: F401
         numpy.zeros((4, 4)).sum(); scipy.ndimage.label(numpy.ones((3, 3)))
         r = tkinter.Tk(); r.withdraw(); r.destroy()

@@ -827,6 +827,10 @@ class AutoRecorder:
             self.rec.resume_tracks()
         except Exception:
             log.exception("audio tracks not resumed")
+        try:
+            self.rec.resume_range_clips()
+        except Exception:
+            log.exception("Firing Range clips not resumed")
         self.hotkeys.start()
 
         def first_check():                           # the recording check on Home, once Auto-record runs

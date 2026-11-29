@@ -4942,6 +4942,154 @@ def test_firing_range_left_out():
     assert keys == ["lobby", "game"], keys
 
 
+def test_firing_range_snippets_around_marks():
+    """Coach, 29 Nov 2026: in a recording of the Firing Range only, keep "only a quick snippet (around 30s before the
+    key was pressed)" of each marked moment. Each mark gives 30 s before to 5 s after (overlapping ones joined), copied
+    out (no re-encoding) from the keyframe at or before its start into the Clips folder (retention never touches it),
+    without the voice-app track. Only once every clip is saved and its length checked does the recording count as one
+    with no game (deleted first). Lobby-only recordings with a mark stay kept whole; recordings with games unchanged."""
+    import shutil
+    import subprocess
+    import threading
+    from pcs_recorder import rangeclips as RC, youtube
+    from pcs_recorder.core import no_game
+    # the pieces: 30 s before, 5 s after, joined when they overlap, never past the ends
+    assert RC.windows([100.0]) == [(70.0, 105.0)]
+    assert RC.windows([100.0, 120.0, 300.0]) == [(70.0, 125.0), (270.0, 305.0)]
+    assert RC.windows([10.0, 118.0], dur=120.0) == [(0.0, 15.0), (88.0, 120.0)]
+    assert RC.windows([]) == []
+    assert RC.clip_name(r"C:\r\Apex Legends_1.mp4", 70.0, 3725.0) == "Apex Legends_1 Firing Range clip 1m10s-1h02m05s.mp4"
+    assert RC.audio_maps({"tracks": ["game", "discord", "mic"]}) == ["-map", "0:a:0?", "-map", "0:a:2?"]
+    assert RC.audio_maps({}) == ["-map", "0:a:0?"]
+    assert RC.plausible(35.0, 70.0, 105.0) and RC.plausible(36.0, 69.0, 105.0) and not RC.plausible(10.0, 70.0, 105.0)
+    assert not RC.plausible(None, 70.0, 105.0)
+    assert RC.keyframe_at("x", 69.5, near=lambda p, t: (1.0, [60.0, 70.0, 71.0])) == 69.0    # file start 1.0
+    assert RC.keyframe_at("x", 69.5, near=lambda p, t: (0.0, [])) == 69.5                     # none found: ffmpeg seeks
+    cmd = RC.cut_cmd("v.mp4", 69.0, 105.0, "o.part", ["-map", "0:a:0?"])
+    assert cmd[cmd.index("-ss") + 1] == "69.000" and cmd[cmd.index("-to") + 1] == "105.000" and "copy" in cmd
+
+    folder = TMP / f"frsnip-{time.time_ns()}"
+    folder.mkdir()
+    votes = {"layoutVotes": {"16:9": 900}}
+    fr = [{"t0": 5.0, "t1": 118.0, "reads": 100}]
+
+    def rec(name, scan, events):
+        v = folder / f"{name}.mp4"
+        v.write_bytes(b"\0" * 10)
+        (v.with_suffix(".scan")).mkdir()
+        (v.with_suffix(".scan") / f"{name}.scan.json").write_text(json.dumps(scan))
+        v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "discord"], "events": events}))
+        return retention.Entry(path=str(v), started=time.time() - 3 * 86400, status="uploaded")
+    mark = [{"t": 50.0, "kind": "mark"}]
+    marked = rec("marked", {"games": [], "firingRange": fr, "perf": dict(votes, feedLines=3, feedLinesFiringRange=3)}, mark)
+    lobby = rec("lobby", {"games": [], "perf": dict(votes, feedLines=0)}, mark)
+    game = rec("game", {"games": [{"map": "SP", "mode": "ranked", "tStart": 10.0}], "firingRange": fr,
+                        "perf": dict(votes, feedLines=40)}, mark)
+    assert RC.wanted(youtube.scan_of(marked), marked.path)
+    assert not RC.wanted(youtube.scan_of(lobby), lobby.path) and not RC.wanted(youtube.scan_of(game), game.path)
+    assert not no_game(marked) and not no_game(lobby) and not no_game(game)
+    # a Firing Range-only recording is in no YouTube block, also while its clips wait
+    assert all("marked" not in b for b in youtube.blocks({"marked": marked, "lobby": lobby}, 100000))
+
+    # a cut that fails: nothing marked done, the recording stays kept whole
+    try:
+        RC.make(marked.path, run=lambda cmd: None, length=lambda p: 120.0, near=lambda p, t: (0.0, [t - 0.5]))
+        raise AssertionError("a missing clip must fail")
+    except RuntimeError:
+        pass
+    assert not RC.done(marked.path) and not no_game(marked)
+    assert not list((folder / "Clips").glob("*.part"))
+
+    # a fake ffmpeg: the clip appears, its length checked
+    cuts = []
+
+    def fake_run(cmd):
+        cuts.append(cmd)
+        Path(cmd[-1]).write_bytes(b"clip")
+
+    def lengths(p):
+        return 120.0 if p == marked.path else 35.5
+    got = RC.make(marked.path, run=fake_run, length=lengths, near=lambda p, t: (0.0, [t - 0.5]))
+    assert [Path(p).name for p in got] == ["marked Firing Range clip 0m20s-0m55s.mp4"], got
+    c = cuts[0]
+    assert c[c.index("-ss") + 1] == "19.500" and c[c.index("-to") + 1] == "55.000"              # keyframe before 20
+    assert "0:a:1?" not in c and "0:a:0?" in c                                                  # no voice-app track
+    assert RC.done(marked.path) and no_game(marked) and not no_game(lobby)
+    assert not RC.wanted(youtube.scan_of(marked), marked.path)
+    # again (an earlier run stopped after saving it): the saved clip is used, nothing cut twice
+    RC.done_file(marked.path).unlink()
+    RC.make(marked.path, run=fake_run, length=lengths, near=lambda p, t: (0.0, [t - 0.5]))
+    assert len(cuts) == 1 and len(list((folder / "Clips").glob("*.mp4"))) == 1
+    # retention: the full recording goes as a no-game one, the clip stays
+    marked.nogame, lobby.nogame = no_game(marked), no_game(lobby)
+    idx = {"m": marked, "l": lobby, "g": game}
+    removed = retention.enforce(idx, keep_days=30, max_gb=100, nogame_keep_h=24)
+    assert [n for n, _ in removed] == ["marked.mp4"], removed
+    assert not Path(marked.path).exists() and Path(got[0]).exists() and Path(lobby.path).exists()
+    # unfinished clips of ours removed at start, nothing else
+    (folder / "Clips" / "x Firing Range clip 0m01s-0m02s.part").write_bytes(b"x")
+    (folder / "Clips" / "my clip.part").write_bytes(b"x")
+    assert RC.clean_parts([str(folder)]) == 1 and (folder / "Clips" / "my clip.part").exists()
+
+    # the worker: waits while a game runs / Apex records / a scan runs, then saves and reports
+    busy = {"why": "Apex"}
+    done_calls = []
+    ev = threading.Event()
+    w = RC.Worker(lambda: busy["why"], lambda v, c: (done_calls.append((v, c)), ev.set()),
+                  make_fn=lambda v, wait_free: (wait_free(), ["clip"])[1], wait_s=0.05)
+    w.add("a.mp4")
+    w.add("a.mp4")                                                      # once
+    time.sleep(0.3)
+    assert done_calls == [] and not w.idle()
+    busy["why"] = ""
+    assert ev.wait(5) and done_calls == [("a.mp4", ["clip"])]
+    # the recorder: waits during a recording or a scan; done = no-game, cleaned up at once with "delete at once"
+    s = settings.Settings(player="Moe", folder=str(folder))
+    r = Recorder(s, FakeOBS(folder), FakeHub(), FakeUI(), fake_scan, is_apex_running=lambda: False)
+    r.current = "x"
+    assert r._range_busy() == "recording"
+    r.current, r.scan_proc = None, object()
+    assert r._range_busy() == "scanning"
+    r.scan_proc = None
+    assert not r._range_busy()
+    m2 = rec("m2", {"games": [], "firingRange": fr, "perf": dict(votes, feedLines=0)}, mark)
+    r.idx = {"m2": m2}
+    queued = []
+
+    class W:
+        def add(self, v):
+            queued.append(v)
+    r.range_worker = W()
+    r.resume_range_clips()
+    assert queued == [m2.path]
+    RC.done_file(m2.path).write_text(json.dumps({"clips": ["c.mp4"]}))
+    s.nogame_keep_h = 0
+    r._range_done(m2.path, ["c.mp4"])
+    assert "m2" not in r.idx and not Path(m2.path).exists()
+
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        print("  (no ffmpeg: real cut not tested)")
+        return
+    # a real recording: keyframe every second, game + voice-app tracks
+    v = folder / "real.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:d=120:r=30",
+                    "-f", "lavfi", "-i", "sine=440:d=120", "-f", "lavfi", "-i", "sine=880:d=120",
+                    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "mpeg4", "-g", "30", "-c:a", "aac",
+                    "-shortest", str(v)], check=True)
+    v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "discord"], "events": [
+        {"t": 50.4, "kind": "mark"}, {"t": 60.0, "kind": "mark"}, {"t": 117.0, "kind": "mark"}]}))
+    got = RC.make(str(v))
+    names = [Path(p).name for p in got]
+    assert names == ["real Firing Range clip 0m20s-1m05s.mp4", "real Firing Range clip 1m27s-2m00s.mp4"], names
+    from pcs_recorder.stitch import media_duration
+    d1, d2 = media_duration(got[0]), media_duration(got[1])
+    assert 44.5 <= d1 <= 46.5 and 32.5 <= d2 <= 34.5, (d1, d2)                # from the keyframe at or before
+    a = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of",
+                        "csv=p=0", got[0]], capture_output=True, text=True).stdout.split()
+    assert len(a) == 1, a                                                         # voice-app track left out
+    assert RC.done(str(v)) and not list((folder / "Clips").glob("*.part"))
+
+
 def test_scan_resumes_from_finished_chunks():
     """A scan stopped part-way (Apex started: the app stops it) goes on from the chunks it had finished, and the
     merged result is the same as one uninterrupted scan. Chunks are reused only for the same file and cuts; the
