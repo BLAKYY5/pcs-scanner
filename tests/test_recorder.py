@@ -4979,7 +4979,9 @@ def test_firing_range_snippets_around_marks():
         (v.with_suffix(".scan")).mkdir()
         (v.with_suffix(".scan") / f"{name}.scan.json").write_text(json.dumps(scan))
         v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "discord"], "events": events}))
-        return retention.Entry(path=str(v), started=time.time() - 3 * 86400, status="uploaded")
+        old = time.time() - 3 * 86400                      # recorded 3 days ago (retention reads the file's time)
+        os.utime(v, (old, old))
+        return retention.Entry(path=str(v), started=old, status="uploaded")
     mark = [{"t": 50.0, "kind": "mark"}]
     marked = rec("marked", {"games": [], "firingRange": fr, "perf": dict(votes, feedLines=3, feedLinesFiringRange=3)}, mark)
     lobby = rec("lobby", {"games": [], "perf": dict(votes, feedLines=0)}, mark)
