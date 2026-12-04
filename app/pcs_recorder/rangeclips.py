@@ -217,7 +217,7 @@ class Worker:
             if self.now == key or any(os.path.normcase(os.path.abspath(j)) == key for j in self.jobs):
                 return
             self.jobs.append(video)
-            if not (self.thread and self.thread.is_alive()):
+            if self.thread is None or not self.thread.is_alive():
                 self.thread = threading.Thread(target=self._loop, daemon=True, name="rangeclips")
                 self.thread.start()
             self.cv.notify_all()
@@ -230,6 +230,10 @@ class Worker:
         while True:
             with self.cv:
                 if not self.jobs:
+                    # said under the lock: an add() right after this starts a new thread. Without it, an add() in
+                    # the moment between this return and the thread's end saw a live thread and its job waited
+                    # for the next app start.
+                    self.thread = None
                     return
                 video = self.jobs.pop(0)
                 self.now = os.path.normcase(os.path.abspath(video))
