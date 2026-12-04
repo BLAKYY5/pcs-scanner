@@ -5179,6 +5179,14 @@ def test_firing_range_snippets_around_marks():
     assert done_calls == [] and not w.idle()
     busy["why"] = ""
     assert ev.wait(5) and done_calls == [("a.mp4", ["clip"])]
+    for _ in range(100):                                                # the thread ends: it says so under the lock
+        if w.thread is None:
+            break
+        time.sleep(0.02)
+    assert w.thread is None and w.idle()
+    ev.clear()
+    w.add("b.mp4")                                                      # a later recording starts a new thread
+    assert ev.wait(5) and done_calls[-1] == ("b.mp4", ["clip"])
     # the recorder: waits during a recording or a scan; done = no-game, cleaned up at once with "delete at once"
     s = settings.Settings(player="Moe", folder=str(folder))
     r = Recorder(s, FakeOBS(folder), FakeHub(), FakeUI(), fake_scan, is_apex_running=lambda: False)
