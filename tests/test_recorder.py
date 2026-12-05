@@ -1119,6 +1119,67 @@ def test_encoder_test_restarts_obs_per_candidate():
     assert calls.count("close") == 3 and calls.count("launch") == 3
     s = obsmod.encoder_settings("obs_nvenc_hevc_tex", 12)
     assert s["preset2"] == "p5" and "preset" not in s and s["bitrate"] == 12000 and s["keyint_sec"] == 1
+
+
+def test_encoder_test_deletes_only_its_own_file():
+    """The encoder test removes its 3-second recording (and the mp4 OBS remuxed an mkv to), never a neighbouring
+    file whose name only starts the same (a player's edit, another recording of that minute)."""
+    from pcs_recorder import obs as obsmod
+    folder = TMP / "enctest-clean"
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = "Apex Legends_2026.12.05-20.15"
+    test_file = folder / f"{stem}.mkv"
+    remuxed = folder / f"{stem}.mp4"
+    keep = [folder / f"{stem} edit.mp4", folder / f"{stem} (2).mp4", folder / f"{stem}_clip.mkv",
+            folder / f"{stem}.mp4.txt", folder / f"{stem}.events.json", folder / "other.mp4"]
+    for f in [test_file, remuxed, *keep]:
+        f.write_bytes(b"x")
+
+    class Fake:
+        def __init__(self, s):
+            pass
+
+        def connect(self):
+            pass
+
+        def prepare(self, w, h, enc):
+            pass
+
+        @property
+        def c(self):
+            class C:
+                def start_record(self):
+                    pass
+            return C()
+
+        def recording(self):
+            return True
+
+        def stop(self):
+            return str(test_file)
+    saved = (obsmod.OBS, obsmod.close, obsmod.write_config, obsmod.launch, obsmod.gpu_names, obsmod.time.sleep)
+    obsmod.OBS = Fake
+    obsmod.close = lambda: None
+    obsmod.write_config = lambda s, enc, w, h: None
+    obsmod.launch = lambda: None
+    obsmod.gpu_names = lambda: "nvidia geforce rtx 3060"
+    obsmod.time.sleep = lambda x: None
+    try:
+        obsmod.pick_encoder(settings.Settings(), 1920, 1080, progress=lambda m: None)
+    finally:
+        obsmod.OBS, obsmod.close, obsmod.write_config, obsmod.launch, obsmod.gpu_names, obsmod.time.sleep = saved
+    assert not test_file.exists() and not remuxed.exists()
+    assert all(f.exists() for f in keep), [f.name for f in keep if not f.exists()]
+    # an mp4 test file (hybrid MP4): only that file goes, not an mkv of the same name
+    other_mkv = folder / "Apex Legends_2026.12.05-20.16.mkv"
+    mp4 = folder / "Apex Legends_2026.12.05-20.16.mp4"
+    other_mkv.write_bytes(b"x")
+    mp4.write_bytes(b"x")
+    obsmod.remove_test_recording(str(mp4))
+    assert not mp4.exists() and other_mkv.exists()
+    obsmod.remove_test_recording(None)
+    obsmod.remove_test_recording("")
+    assert all(f.exists() for f in keep)
     assert obsmod.encoder_settings("av1_texture_amf", 12)["preset"] == "quality"
 
 

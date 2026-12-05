@@ -639,6 +639,24 @@ class OBS:
         return bool(self.c.get_record_status().output_active)
 
 
+def remove_test_recording(path: str | None) -> None:
+    """Delete the encoder test's own recording: the file OBS named and, for an mkv, the .mp4 OBS remuxes it to
+    (AutoRemux, same name). Nothing else: no side files are made for a test recording, and a file that only starts
+    with the same name (a player's own "<name> edit.mp4", another recording of that minute, "<name> (2).mp4") is
+    not the app's and stays (rule: only delete what the app made)."""
+    if not path:
+        return
+    p = Path(path)
+    if not p.stem:
+        return
+    own = [p] + ([p.with_suffix(".mp4")] if p.suffix.lower() == ".mkv" else [])
+    for f in own:
+        try:
+            f.unlink(missing_ok=True)
+        except OSError as e:
+            log.info("encoder test file not removed: %s (%s)", f.name, e)
+
+
 def pick_encoder(s: Settings, width: int, height: int, progress=print) -> str:
     """First-run self test: try encoders until one actually records (2-second test file, then deleted).
     OBS only reads the encoder when it starts, so it is restarted with each candidate's settings
@@ -683,8 +701,7 @@ def pick_encoder(s: Settings, width: int, height: int, progress=print) -> str:
             if obs.recording():
                 path = obs.stop()
                 time.sleep(2)
-                for f in Path(path or "").parent.glob(Path(path or "x").stem + "*") if path else []:
-                    f.unlink(missing_ok=True)
+                remove_test_recording(path)
                 bad = wrong_chip(read_log(at, mark)) if at is not None and at == newest_log() else ""
                 if bad:
                     log.info("encoder %s runs on another chip than OBS draws on: %s", enc, bad)
