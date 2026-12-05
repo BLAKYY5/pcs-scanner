@@ -127,7 +127,10 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
 - **Retention** (`retention.enforce`, after every session and at start-up; coach 29 Nov 2026: "Yes, Recycle Bin"):
   older than `keep_days`, no-game ones after `nogame_keep_h`, then the oldest while the app's own recordings take more
   than `max_gb`. Each one goes to the Windows Recycle Bin (`to_recycle_bin`, SHFileOperationW + FOF_ALLOWUNDO, no
-  dialog; elsewhere a plain delete): the video first, then its side files (`files_of`: .trackN.m4a, .events.json…).
+  dialog; elsewhere a plain delete): the video first, then its side files (`files_of`: only the exact names the app
+  writes, `retention.OWN_SIDE`: the .mkv / .mp4 pair, .events.json, .trackN.m4a, .trackN.part.m4a, .levels.json,
+  .rangeclips.json; a new side file next to recordings goes in that list). A player's `<rec> edit.mp4`, `<rec>_clip.mp4`
+  or `<rec>.mp4.txt` (same start of the name) is not the app's and stays (5 Dec 2026; before, "name starts with").
   A file in use = that recording stops and goes next time. The `<rec>.scan` results folder is kept on disk on
   purpose (coach, 29 Nov 2026: "Keep scans on disk", they serve as reference data; `files_of` gives files only, so
   it never reaches the bin). The `Clips` folder and files added by hand are never touched. `enforce(delete=…)` takes the remover: the Recorder
