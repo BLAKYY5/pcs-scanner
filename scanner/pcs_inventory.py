@@ -10,7 +10,9 @@ boxes only: a few pixels, so the reader costs nothing on other keyframes.
 Each backpack slot: the item by its icon (colour cells compared with signs derived from the game's own UI images,
 scaled and placed where the game draws them; `tools/inventory_signs.py` builds them from a private RSX export of
 ui.rpak, the images are never in this repo), and how many by the stack bar under the icon: one segment per unit the
-stack can hold (heals, grenades; ammo stacks show coarse segments, so ammo is counted in stacks, not bullets).
+stack can hold (heals, grenades; ammo stacks show coarse segments, so the bar counts stacks). Ammo slots also show
+how many rounds as digits at the slot's bottom right (5 Dec 2026, coach's answer to question 113): read by the shape
+of each digit against digit signs from our own recordings (`count`).
 A slot whose frame is not intact (a tooltip or a dragged item covers it) is not read. Weapons by the white shape of
 the card's weapon compared with signs of the game's weapon icons. Attachment slots, armour, core and backpack: the tier
 colour (1 white, 2 blue, 3 purple, 4 gold, 5 red). No text is read: players' languages differ.
@@ -22,7 +24,8 @@ _HERE = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
 
 
 def _table():
-    """pcs_inventory.json: {'weapons': {name: [aspect, hex]}, 'items': {kind: [hex rgb, hex weights]}} (see the tool)."""
+    """pcs_inventory.json: {'weapons': {name: [aspect, hex]}, 'items': {kind: [hex rgb, hex weights]},
+    'countDigits': {'signs': [[digit, cell, hex]]}} (see the tool)."""
     try: t = json.load(open(os.path.join(_HERE, 'pcs_inventory.json'), encoding='utf-8'))
     except Exception: t = {}
     W = {}
@@ -32,7 +35,9 @@ def _table():
     for n, (rgb, w) in (t.get('items') or {}).items():
         I[n] = (np.array([int(c, 16) * 17 for c in rgb], np.float32).reshape(CN_Y, CN_X, 3),
                 np.array([int(c, 16) / 15.0 for c in w], np.float32).reshape(CN_Y, CN_X))
-    return W, I
+    D = [(str(n), np.array([int(c, 16) / 15.0 for c in h], np.float32).reshape(COUNT_H, COUNT_W))
+         for n, _, h in ((t.get('countDigits') or {}).get('signs') or [])]
+    return W, I, D
 
 
 WSW, WSH = 40, 14                   # weapon sign: white shape in its own box, 40 x 14 cells
@@ -49,7 +54,15 @@ KINDS = {'medkit': 'heal', 'syringe': 'heal', 'battery': 'heal', 'cell': 'heal',
          'ultaccel': 'ult', 'frag': 'grenade', 'thermite': 'grenade', 'arcstar': 'grenade',
          'light': 'ammo', 'heavy': 'ammo', 'energy': 'ammo', 'shotgun': 'ammo', 'sniper': 'ammo', 'arrows': 'ammo'}
 
-WEAPONS, ITEMS = _table()
+# Ammo count digits (slot coordinates at 1440p): right-aligned, the units digit in x 97..111, the tens digit in x 80..94,
+# rows 69..90 (glyphs 14 px wide, 19-20 high, light grey). Measured on 17 Nov 2026 (dev): the units digit ends at the
+# same column in 824 of 826 two-digit counts, the tens digit starts 17 px before it.
+COUNT_X = {'tens': 80, 'units': 97}
+COUNT_Y, COUNT_W, COUNT_H = 69, 15, 22
+COUNT_ACCEPT = 0.09             # mean whiteness difference to the nearest digit sign (dev: 0.074 at most)
+COUNT_MARGIN = 0.02             # ahead of the nearest other digit (dev: 8 vs 9 closest, 0.037)
+
+WEAPONS, ITEMS, DIGITS = _table()
 
 
 def is_open(a):
@@ -218,6 +231,45 @@ def stack(a, r, k):
     return int(lit.sum()), len(segs)
 
 
+def _white(p):
+    """Light grey digit pixels -> 0..1 (the icon's colours and the dark plate -> 0)."""
+    p = p.astype(np.float32); mx = p.max(2); mn = p.min(2)
+    return np.clip((mn - 90) / 110, 0, 1) * (mx - mn < 45)
+
+
+def _digit(w, x, y):
+    """The digit sign nearest the cell at (x, y) of the whiteness map, searched 1 px around. -> (name, distance, gap
+    to the nearest other name)."""
+    names = [n for n, _ in DIGITS]; S = np.stack([d for _, d in DIGITS])
+    best = None
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            c = w[y + dy:y + dy + COUNT_H, x + dx:x + dx + COUNT_W]
+            if c.shape != (COUNT_H, COUNT_W): continue
+            d = np.abs(S - c[None]).mean((1, 2))
+            best = d if best is None else np.minimum(best, d)
+    if best is None: return None, None, 0.0
+    o = int(np.argmin(best)); n0 = names[o]
+    other = min((float(best[j]) for j in range(len(names)) if names[j] != n0), default=1.0)
+    return n0, float(best[o]), other - float(best[o])
+
+
+def count(a, r, k):
+    """Rounds in an ammo slot, from the digits at its bottom right -> int, or None when a digit is not sure (or no
+    number is shown). Checked by eye on held-out frames (18 Nov 22.28, 15 Nov, 7 Nov; split decided before tuning):
+    295 of 295 numbers read, all right; 5 slots showing no number: none read."""
+    if not DIGITS: return None
+    x0, y0 = _slot_xy(r, k)
+    w = _white(a[y0:y0 + SLOT_N, x0:x0 + SLOT_N])
+    got = []
+    for cell in ('tens', 'units'):
+        n, d, gap = _digit(w, COUNT_X[cell], COUNT_Y)
+        if n is None or d > COUNT_ACCEPT or gap < COUNT_MARGIN: return None
+        got.append(n)
+    if got[1] == ' ': return None
+    return int(got[0].strip() + got[1])
+
+
 def locked(a, r, k):
     """A grey padlock in the middle of a dark slot (slots the backpack does not open)."""
     x0, y0 = _slot_xy(r, k)
@@ -233,7 +285,7 @@ def read(a, t=None):
     if a.shape[0] != H or a.shape[1] != W or not is_open(a): return None
     out = {'t': round(float(t), 2) if t is not None else None,
            'weapons': [weapon(a, 0), weapon(a, 1)], 'attachments': [attachments(a, 0), attachments(a, 1)],
-           'slots': [], 'unread': 0, 'locked': 0, 'open': 0}
+           'slots': [], 'ammo': [], 'unread': 0, 'locked': 0, 'open': 0}
     for r in range(ROWS):
         for k in range(COLS):
             if not frame_ok(a, r, k):
@@ -245,6 +297,7 @@ def read(a, t=None):
             if n is None: continue
             st = stack(a, r, k)
             out['slots'].append([r, k, n, st[0] if st else None, st[1] if st else None])
+            if KINDS.get(n) == 'ammo': out['ammo'].append([r, k, n, count(a, r, k)])
     out['armor'] = tier(_coloured(a[1125:1205, 1005:1105]))
     out['core'] = _stripe(a, 1295, 1375)
     out['backpack'] = _stripe(a, 1737, 1817)
@@ -268,8 +321,14 @@ def _stripe(a, x0, x1):
 
 
 def summary(rd):
-    """A read -> {heals {kind: n}, grenades {kind: n}, ammoStacks {kind: n}} from slots with a sure count."""
-    out = {'heals': {}, 'grenades': {}, 'ammoStacks': {}, 'ultAccel': 0}
+    """A read -> {heals {kind: n}, grenades {kind: n}, ammoStacks {kind: n}, ammo {kind: rounds}} from slots with a
+    sure count. ammo: rounds of a kind only when every slot of that kind was read."""
+    out = {'heals': {}, 'grenades': {}, 'ammoStacks': {}, 'ultAccel': 0, 'ammo': {}}
+    unsure = set()
+    for r, k, n, c in rd.get('ammo') or []:
+        if c is None: unsure.add(n)
+        else: out['ammo'][n] = out['ammo'].get(n, 0) + c
+    for n in unsure: out['ammo'].pop(n, None)
     for r, k, n, lit, segs in rd['slots']:
         kind = KINDS.get(n)
         if kind == 'heal' and lit is not None: out['heals'][n] = out['heals'].get(n, 0) + lit
@@ -285,7 +344,8 @@ OPEN_GAP = 3.5                  # keyframes further apart than this are two diff
 def attach(games, reads):
     """reads: read() results of the recording (inventory open only). Per game (added, nothing changed):
     inventory = [{t, tEnd, reads, weapons [name | None, name | None], attachments [[tier ...], [...]], heals {kind: n},
-    grenades {kind: n}, ammoStacks {kind: n}, armor, core, backpack, slotsOpen, slotsUnread}] one per open of the
+    grenades {kind: n}, ammoStacks {kind: n}, ammo {kind: rounds}, armor, core, backpack, slotsOpen, slotsUnread}] one
+    per open of the
     screen, from its last keyframe (what the player carried when closing it). A value that differs between the last two
     keyframes of an open (an item moved, a tooltip) is left out (None, or the item kind left out)."""
     reads = sorted((r for r in reads if r and r.get('t') is not None), key=lambda r: r['t'])
@@ -315,12 +375,12 @@ def _entry(op):
          'weapons': [w if (prev is None or prev['weapons'][j] == w) else None for j, w in enumerate(last['weapons'])],
          'attachments': [[x if (prev is None or prev['attachments'][j][q] == x) else None for q, x in enumerate(A)]
                          for j, A in enumerate(last['attachments'])]}
-    for key in ('heals', 'grenades', 'ammoStacks'):
+    for key in ('heals', 'grenades', 'ammoStacks', 'ammo'):
         e[key] = {k: v for k, v in s[key].items() if same(key, k)}
     e['ultAccel'] = s['ultAccel'] if (prev is None or s['ultAccel'] == sp['ultAccel']) else None
     for key in ('armor', 'core', 'backpack'):
         e[key] = last[key] if same(key) else None
     e['slotsOpen'] = last['open'] + 0; e['slotsLocked'] = last['locked']; e['slotsUnread'] = last['unread']
     if not last['open']:            # no backpack slot could be read (all covered): nothing known, not "carries nothing"
-        for key in ('heals', 'grenades', 'ammoStacks', 'ultAccel'): e[key] = None
+        for key in ('heals', 'grenades', 'ammoStacks', 'ammo', 'ultAccel'): e[key] = None
     return e

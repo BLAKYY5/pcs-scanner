@@ -107,6 +107,10 @@ def main():
             items[k][0] = hexs(recorded_colours(slots), 1 / 17.0)
     t = {'about': 'Derived from the game UI images by tools/inventory_signs.py (numbers only, no images).',
          'weapons': weapons, 'items': items}
+    try:                    # the ammo count digits come from our recordings, not from the UI images: kept as they are
+        t['countDigits'] = json.load(open(TABLE, encoding='utf-8'))['countDigits']
+    except (OSError, ValueError, KeyError):
+        pass
     print(len(weapons), 'weapons,', len(items), 'items')
     if a.write:
         with open(TABLE, 'w', encoding='utf-8', newline='\n') as fh: json.dump(t, fh, indent=0, sort_keys=True); fh.write('\n')
