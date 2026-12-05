@@ -450,7 +450,8 @@ def attach_reveals(games, reads):
 
 
 # Ring console reveal -> did the recording player look at the map? (coach's question 2, 21 Nov 2026)
-MAP_OPEN_S = 20.0         # the map opened within this many seconds after the feed line counts as "looked"
+MAP_OPEN_S = 15.0         # the map opened within this many seconds after the feed line counts as "looked"
+# (coach, 5 Dec 2026, question 96: "10-15 s", 15 s taken; to be refined later from pro VOD timings. Was 20 s.)
 MAP_OPEN_BEFORE = 10.0    # ... or up to this long before it: using a console shows the map (the line comes after)
 # Measured on 13 reveal lines of 3 recordings (7, 17, 18 Nov): when the player opened the map for the reveal it was
 # 10 s before to 12 s after the line; the other first opens came 24, 26, 50 and 113 s later (looked for something else).

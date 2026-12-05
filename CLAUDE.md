@@ -920,9 +920,10 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   'mate' for a wider name, none when unsure (first word at the picture's edge); lines get `ringRevealBy`, `ringIntel`
   items `by`. While the player is dead the feed is the spectated player's: their "You" is a teammate
   (`spectatedYou`). `pcs_ring.check_map_opens` (from the scan's full-map keyframes) adds `mapOpenAt` (first map open
-  from 10 s before the line to the game's end) and `mapCheck`: opened (within `MAP_OPEN_S` = 20 s: on 13 lines the
+  from 10 s before the line to the game's end) and `mapCheck`: opened (within `MAP_OPEN_S` = 15 s since 5 Dec 2026, coach's answer to question 96, to be refined from
+  pro VOD timings; it was 20 s: on 13 lines the
   map was opened 10 s before to 12 s after when it was opened for the reveal, else 24 s or more later) | notOpened |
-  dead | died (within the 20 s). Keyframes are ~1 s apart: a glance under a second can be missed.
+  dead | died (within the 15 s; the review judges older 20 s scans again from `mapOpenAt`). Keyframes are ~1 s apart: a glance under a second can be missed.
   Callout (`pcs_recorder/ringcalls.py`, `/api/ringcalls?id=`): a ring / zone word (EN, FR) from 10 s before to 30 s
   after the line, said by the one who scanned: own scan = the player's own transcript (`<rec>.comms.json`, only with
   their transcripts yes); a teammate's = the lines the hub's replay of that game gives this key (`/api/replay/<gk>`
