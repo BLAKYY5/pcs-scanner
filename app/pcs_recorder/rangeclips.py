@@ -12,6 +12,10 @@ A recording of the Firing Range only (no game, scan `firingRange` stretches) wit
   it) lists the clips, and the recording counts as one with no game (`core.no_game`): deleted first, as usual.
 Runs in the background at low priority, one recording at a time, never while a game runs, Apex records or a scan
 runs (`busy`). A cut that fails leaves the recording kept whole; it is tried again at the next start.
+
+Lobby (coach, 5 Dec 2026, question 117: "clip only"): a recording with no game at all (the scan read it, found no game
+and no kill-feed line, no Firing Range either: lobby / menus) with hand marks gets the same clips, named "Lobby clip",
+then is deleted as a no-game recording. `kind()` tells the two apart.
 """
 from __future__ import annotations
 
@@ -31,6 +35,8 @@ AFTER_S = 5.0                 # and after it
 WAIT_S = 5                    # look again this often while busy
 LEFT_OUT = ("discord",)       # the voice-app track: teammates' voices without their own consent (as clips.py)
 NAME = "Firing Range clip"
+LOBBY_NAME = "Lobby clip"
+NAMES = (NAME, LOBBY_NAME)
 
 
 def _quiet() -> int:
@@ -78,16 +84,42 @@ def windows(ts: list[float], dur: float | None = None) -> list[tuple[float, floa
     return [(a, b) for a, b in out]
 
 
+def kind(scan: dict | None) -> str | None:
+    """'range' for a recording of the Firing Range only, 'lobby' for one of the lobby / menus only (the scan read
+    frames: layout votes; no game, no kill-feed line outside the Firing Range), else None (games, a doubtful feed line,
+    or a scan that read nothing: never clipped, kept as it is). Same rule as core.no_game."""
+    if not isinstance(scan, dict) or scan.get("games"):
+        return None
+    perf = scan.get("perf") or {}
+    try:
+        lines = int(perf.get("feedLines") or 0) - int(perf.get("feedLinesFiringRange") or 0)
+        votes = sum(int(v or 0) for v in (perf.get("layoutVotes") or {}).values())
+    except (TypeError, ValueError, AttributeError):
+        return None
+    if lines > 0:
+        return None
+    if labels.firing_range_only(scan):
+        return "range"
+    return "lobby" if votes > 0 else None
+
+
+def scan_of(video: str) -> dict | None:
+    try:
+        return json.loads((Path(video).with_suffix(".scan") / (Path(video).stem + ".scan.json")).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 def wanted(scan: dict | None, video: str) -> bool:
-    """A recording of the Firing Range only, with marks, whose clips aren't saved yet."""
-    return bool(video) and labels.firing_range_only(scan) and bool(marks(events_of(video))) and not done(video)
+    """A recording of the Firing Range only or of the lobby only, with marks, whose clips aren't saved yet."""
+    return bool(video) and kind(scan) is not None and bool(marks(events_of(video))) and not done(video)
 
 
-def clip_name(video: str, a: float, b: float) -> str:
+def clip_name(video: str, a: float, b: float, name: str = NAME) -> str:
     def t(x):
         x = int(x)
         return f"{x // 3600}h{x % 3600 // 60:02d}m{x % 60:02d}s" if x >= 3600 else f"{x // 60}m{x % 60:02d}s"
-    return f"{Path(video).stem} {NAME} {t(a)}-{t(b)}.mp4"
+    return f"{Path(video).stem} {name} {t(a)}-{t(b)}.mp4"
 
 
 def audio_maps(events: dict) -> list[str]:
@@ -143,13 +175,15 @@ def make(video: str, *, wait_free=lambda: None, run=_run, length=None, near=None
     if not Path(video).exists():
         raise FileNotFoundError(video)
     ev = events_of(video)
+    what = kind(scan_of(video))
+    name = LOBBY_NAME if what == "lobby" else NAME
     dur = length(video)
     folder = Path(video).parent / "Clips"
     saved = []
     for a, b in windows(marks(ev), dur):
         wait_free()
         start = keyframe_at(video, a, near)
-        final = folder / clip_name(video, a, b)
+        final = folder / clip_name(video, a, b, name)
         if final.exists() and plausible(length(str(final)), start, b):
             saved.append(str(final))                     # made by an earlier run that stopped before the end
             continue
@@ -166,8 +200,8 @@ def make(video: str, *, wait_free=lambda: None, run=_run, length=None, near=None
         finally:
             part.unlink(missing_ok=True)
         saved.append(str(final))
-        log.info("Firing Range clip saved: %s", final.name)
-    done_file(video).write_text(json.dumps({"clips": [Path(p).name for p in saved],
+        log.info("%s saved: %s", name, final.name)
+    done_file(video).write_text(json.dumps({"clips": [Path(p).name for p in saved], "kind": what or "range",
                                             "before": BEFORE_S, "after": AFTER_S}), encoding="utf-8")
     return saved
 
@@ -177,7 +211,7 @@ def clean_parts(folders) -> int:
     n = 0
     for d in {Path(f) / "Clips" for f in folders if f}:
         try:
-            for p in d.glob(f"* {NAME} *.part"):
+            for p in [q for nm in NAMES for q in d.glob(f"* {nm} *.part")]:
                 try:
                     p.unlink()
                     n += 1

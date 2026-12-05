@@ -43,7 +43,7 @@ app/pcs_recorder/       auto-record: settings, obs (portable OBS + obs-websocket
                         eec (results from export/hub), night (night uploads, shutdown), labels (session types),
                         hub, crash, notes, watch, talk, tracks, teamtracks, squadpaths, minimaps, weaponicons,
                         hubbackup, stitch, comms (team hub features, see below), clips (clips for Discord),
-                        rangeclips (Firing Range clips around marks),
+                        rangeclips (Firing Range and lobby clips around marks),
                         games (which game runs: Apex or any other)
 app/pcs_transcribe.py   comms transcript worker (faster-whisper; the optional "Transcripts" component, not in the exe)
 app/web/                the UI: index.html, app.css, app.js, session.js/.css (Watch together), minimap.js/.css,
@@ -122,8 +122,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   (`Recorder._settled`). Older OBS: mkv, then remuxed to mp4; use the mp4 only when it's ≥ 0.98 × the mkv size and
   stable, else the mkv. A half-written mp4 once produced a "0 games" scan. Checked 19 Nov 2026: a hybrid MP4 and
   the same bits in a plain MP4 scan identically; track cutting and concat work on it.
-- **Scan validity**: `read_nothing` (no layout votes, no games) = failed scan, retry. `no_game` needs the video
-  to have been read, no games and no feed lines; those recordings are deleted first by retention.
+- **Scan validity**: `read_nothing` (no layout votes, no games, no Firing Range stretch) = failed scan, retry. Firing
+  Range stretches count as a read since 5 Dec 2026: without the debug overlay (players) nothing else votes there, so a
+  Firing Range-only recording was a failed scan. `no_game` needs the video to have been read, no games and no feed
+  lines; those recordings are deleted first by retention. A lobby-only recording on a PC without the debug overlay
+  still reads nothing (no reader knows the lobby): failed scan, kept.
 - **Retention** (`retention.enforce`, after every session and at start-up; coach 29 Nov 2026: "Yes, Recycle Bin"):
   older than `keep_days`, no-game ones after `nogame_keep_h`, then the oldest while the app's own recordings take more
   than `max_gb`. Each one goes to the Windows Recycle Bin (`to_recycle_bin`, SHFileOperationW + FOF_ALLOWUNDO, no
@@ -194,8 +197,10 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   thread, below normal, never while a game runs, Apex records or a scan runs (`Recorder._range_busy`); queued after the
   scan and again at start (`resume_range_clips`, stale `* Firing Range clip *.part` removed). Then
   `<rec>.rangeclips.json` (deleted with the recording) lists them and `no_game` is true: deleted first as usual. A
-  failed cut = no file, the recording stays kept whole until it works. A lobby-only recording with a mark (no
-  `firingRange`) is still kept whole; recordings with games are unchanged. Clips (`Clips` folder) are never touched by
+  failed cut = no file, the recording stays kept whole until it works. A lobby-only recording with a mark (no game, no
+  feed line, no `firingRange`, layout votes > 0: `rangeclips.kind` = 'lobby'; coach, 5 Dec 2026, question 117: "clip
+  only") gets the same clips named `<rec> Lobby clip <from>-<to>.mp4`, then is a no-game recording; Activity says
+  "Lobby: n clip(s) ...". Recordings with games, or with a feed line, are unchanged. Clips (`Clips` folder) are never touched by
   retention. Such a recording gets no mic track / transcript (`labels.all_skipped`) and is in no YouTube block
   (`youtube.blocks`, also while its clips wait). The review shows a striped "Firing Range" band
   on the Games lane and in the "what the scanner sees" box; the list a "Firing Range" chip. Developers:

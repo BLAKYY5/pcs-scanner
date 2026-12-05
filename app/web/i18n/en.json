@@ -1265,5 +1265,6 @@
  "Only menus, lobby or Firing Range were recorded: it's deleted {when} (and first, if space is needed).": "Only menus, lobby or Firing Range were recorded: it's deleted {when} (and first, if space is needed).",
  "Firing Range only": "Firing Range only",
  "A short clip of each moment you marked is saved in the Clips folder. Then this recording is deleted like one with no game.": "A short clip of each moment you marked is saved in the Clips folder. Then this recording is deleted like one with no game.",
- "Firing Range: {n} clip(s) of your marked moments saved in the Clips folder.": "Firing Range: {n} clip(s) of your marked moments saved in the Clips folder."
+ "Firing Range: {n} clip(s) of your marked moments saved in the Clips folder.": "Firing Range: {n} clip(s) of your marked moments saved in the Clips folder.",
+ "Lobby: {n} clip(s) of your marked moments saved in the Clips folder.": "Lobby: {n} clip(s) of your marked moments saved in the Clips folder."
 }

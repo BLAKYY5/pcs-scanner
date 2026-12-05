@@ -886,8 +886,11 @@ class Recorder:
                 self._add_extras(e)
                 e.nogame = no_game(e)
                 retention.save_index(self.idx)
-                if not e.nogame and rangeclips.wanted(_scan_json(e), e.path):
-                    self.ui.notify("Firing Range only", "A short clip of each moment you marked is saved in the Clips "
+                sj = _scan_json(e)
+                if not e.nogame and rangeclips.wanted(sj, e.path):
+                    lobby = rangeclips.kind(sj) == "lobby"
+                    self.ui.notify("No game in this recording" if lobby else "Firing Range only",
+                                   "A short clip of each moment you marked is saved in the Clips "
                                    "folder. Then this recording is deleted like one with no game.")
                     self._queue_range_clips(e.path)
                 elif e.nogame:
@@ -1246,7 +1249,8 @@ class Recorder:
                 return
             e.nogame = no_game(e)
             retention.save_index(self.idx)
-        self._activity(f"Firing Range: {len(clips)} clip(s) of your marked moments saved in the Clips folder.")
+        where = "Lobby" if rangeclips.kind(_scan_json(e)) == "lobby" else "Firing Range"
+        self._activity(f"{where}: {len(clips)} clip(s) of your marked moments saved in the Clips folder.")
         if e.nogame and self.s.nogame_keep_h == 0:
             self.cleanup()
 
@@ -1312,12 +1316,14 @@ def _scan_json(e) -> dict | None:
 
 
 def read_nothing(e) -> bool:
-    """The scanner wrote a result but never looked at a frame (unreadable or half-written file)."""
+    """The scanner wrote a result but never looked at a frame (unreadable or half-written file). Firing Range stretches
+    are a read too: without the debug overlay (players) nothing else votes there, and a Firing Range-only recording
+    was taken for a failed scan (no clips around its marks, a scan-failed report)."""
     d = _scan_json(e)
     if d is None:
         return False
     votes = sum(((d.get("perf") or {}).get("layoutVotes") or {}).values())
-    return not d.get("games") and votes == 0
+    return not d.get("games") and votes == 0 and not d.get("firingRange")
 
 
 def no_game(e) -> bool:
@@ -1326,8 +1332,8 @@ def no_game(e) -> bool:
     so a real game is never deleted early.
     Firing Range (coach, 26 Nov 2026: a training ground): its feed lines don't count, so a recording of the Firing
     Range only is a recording with no game. A moment the player marked by hand (mark hotkey) keeps a recording
-    out of this rule (kept like one with a game), except a recording of the Firing Range only once a short clip of
-    each marked moment is saved (rangeclips.py, coach, 29 Nov 2026): then it is a no-game recording again."""
+    out of this rule (kept like one with a game) until a short clip of each marked moment is saved (rangeclips.py:
+    Firing Range only, coach, 29 Nov 2026; lobby only, coach, 5 Dec 2026): then it is a no-game recording again."""
     d = _scan_json(e)
     if d is None or read_nothing(e):
         return False
@@ -1337,7 +1343,7 @@ def no_game(e) -> bool:
         return False
     if not hand_marks(e):
         return True
-    return labels.firing_range_only(d) and rangeclips.done(e.path)
+    return rangeclips.kind(d) is not None and rangeclips.done(e.path)
 
 
 def hand_marks(e) -> bool:
