@@ -2,7 +2,8 @@
 
 Only files the recorder made itself (listed in recordings.json) are ever removed,
 so pointing the folder at an existing Videos folder can't wipe the player's own clips.
-Removed = the video and its side files moved to the Windows Recycle Bin (the player can restore them). The
+Removed = the video and its side files moved to the Windows Recycle Bin (the player can restore them). Side files =
+only the exact names the app writes for that recording (`OWN_SIDE`), never a player's file with a similar name. The
 `<recording>.scan` results folder stays on disk on purpose (coach, 29 Nov 2026: reference data), as does the `Clips`
 folder. The Recycle Bin is on the same drive: Windows empties its oldest items itself once the bin's size limit (per
 drive, ~5 % by default) is reached, and a single file bigger than that limit is deleted for good straight away (the
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -93,17 +95,41 @@ def save_sent(sent: dict[str, dict], idx: dict[str, Entry]) -> None:
     SENT_FILE.write_text(json.dumps(sent, indent=1), encoding="utf-8")
 
 
+# What the app itself writes next to a recording `<name>.<ext>`, after `<name>` (CLAUDE.md rule 6: only delete what
+# the app made). Exact names only: a player's own `<name> edit.mp4`, `<name>_clip.mp4`, `<name>.mp4.txt` or OBS's
+# `<name> (2).mp4` (another recording) share the start of the name but are not ours.
+#   .mkv / .mp4            OBS's recording and its remux (core._final_file, drop_original)
+#   .events.json           the recorder's events (core), also after a join
+#   .trackN.m4a            review audio tracks (tracks.track_path), .trackN.part.m4a while being cut (tracks.part_of)
+#   .levels.json           review loudness cache (pcs_server.Backend.levels)
+#   .rangeclips.json       Firing Range clips done (rangeclips.done_file)
+# Not here on purpose: the `<name>.scan` folder (kept, coach 29 Nov 2026) and the `Clips` folder (never touched).
+OWN_SIDE = re.compile(r"\.(?:mkv|mp4|events\.json|track\d+\.m4a|track\d+\.part\.m4a|levels\.json|rangeclips\.json)",
+                      re.IGNORECASE)
+
+
+def is_own_file(video: Path, f: Path) -> bool:
+    """True for the recording `video` itself and the side files the app writes for it (OWN_SIDE), nothing else."""
+    n = len(video.stem)
+    return f.name.casefold() == video.name.casefold() or (
+        f.name[:n].casefold() == video.stem.casefold() and OWN_SIDE.fullmatch(f.name[n:]) is not None)
+
+
 def files_of(entry: Entry) -> list[Path]:
-    """The video plus anything the scanner wrote next to it (same name, other extension).
+    """The video plus the side files the app wrote next to it (`OWN_SIDE`, exact names), never a file the player
+    made with a similar name.
     A recording without a file (OBS gave none: path "") has no files. Path("") is the working folder and its stem
-    is "", so the glob below would match every file there: retention then deleted the whole folder the app was
-    started from (the exe's folder) once that failed recording was older than the keep limit."""
+    is "": a name match would take every file there (retention once deleted the whole folder the app was started
+    from, the exe's folder, once that failed recording was older than the keep limit)."""
     if not entry.path or not entry.path.strip():
         return []
     p = Path(entry.path)
     if not p.stem or not p.is_absolute() or not p.parent.exists():
         return []
-    return [f for f in p.parent.glob(p.stem + "*") if f.is_file()]
+    try:
+        return [f for f in p.parent.iterdir() if is_own_file(p, f) and f.is_file()]
+    except OSError:
+        return []
 
 
 def to_recycle_bin(path: str) -> None:

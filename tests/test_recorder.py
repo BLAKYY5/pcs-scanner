@@ -185,6 +185,53 @@ def test_retention_default_is_recycle_bin():
     assert seen[0] == "Apex Legends_rec.mp4" and len(seen) == 3 and scan.is_dir(), seen
 
 
+def test_retention_moves_only_the_apps_own_side_files():
+    """CLAUDE.md rule 6 (5 Dec 2026): a recording's side files are the exact names the app writes for it, not "every
+    file whose name starts with the recording's name". A player's own edit or clip with a name like the recording's,
+    and OBS's next recording of the same minute, stay where they are; the .scan folder and Clips stay too."""
+    folder = TMP / f"bin-own-{time.time_ns()}"
+    folder.mkdir()
+    name = "Apex Legends_2026.12.04-11.02"
+    v = make_file(folder, f"{name}.mp4", UNIT)
+    ours = [make_file(folder, f"{name}{s}", 10) for s in
+            (".mkv", ".events.json", ".track1.m4a", ".track2.m4a", ".track3.m4a", ".track12.m4a",
+             ".track2.part.m4a", ".levels.json", ".rangeclips.json")]
+    theirs = [make_file(folder, f"{name}{s}", 10) for s in
+              (" edit.mp4", "_clip.mp4", ".mp4.txt", " (2).mp4", "-1.mp4", ".final.mp4", ".track1.m4a.bak",
+               ".trackA.m4a", ".events.json.old", ".txt", ".srt", ".levels.json~", "2.mp4")]
+    other = make_file(folder, "Apex Legends_2026.12.04-11.03.mp4", 10)       # the next recording: not listed
+    scan = v.with_suffix(".scan")
+    scan.mkdir()
+    (scan / f"{name}.scan.json").write_text("{}")
+    clips = folder / "Clips"
+    clips.mkdir()
+    clip = make_file(clips, f"{name} clip 1m00s-1m30s.mp4", 10)
+    e = retention.Entry(path=str(v), started=time.time() - 30 * 86400, status="uploaded")
+    assert set(retention.files_of(e)) == {v, *ours}, sorted(f.name for f in retention.files_of(e))
+    moved = []
+
+    def fake(path):
+        moved.append(Path(path))
+        _test_recycle(path)
+    idx = {"k": e}
+    assert retention.enforce(idx, keep_days=7, max_gb=100, delete=fake) == [(v.name, "older than 7 days")]
+    assert moved[0] == v and set(moved[1:]) == set(ours) and len(moved) == len(ours) + 1, moved
+    assert all(f.exists() for f in theirs), [f.name for f in theirs if not f.exists()]
+    assert other.exists() and clip.exists() and scan.is_dir() and (scan / f"{name}.scan.json").exists()
+    # the size cap and the Delete button use the same list: a player's lookalikes never count as the recording's size
+    v2 = make_file(folder, "rec [b].mp4", UNIT)                       # glob characters in a name are plain text
+    side2 = make_file(folder, "rec [b].track1.m4a", 10)
+    mine2 = make_file(folder, "rec [b] edit.mp4", 5 * UNIT)
+    e2 = retention.Entry(path=str(v2), started=time.time(), status="uploaded")
+    assert set(retention.files_of(e2)) == {v2, side2} and retention.size_of(e2) == UNIT + 10
+    # an .mkv recording: its remux .mp4 is the app's (OBS made it for us), a hand-made copy isn't
+    mkv = make_file(folder, "old obs.mkv", 10)
+    remux = make_file(folder, "old obs.mp4", 10)
+    copy = make_file(folder, "old obs copy.mp4", 10)
+    e3 = retention.Entry(path=str(mkv), started=time.time(), status="uploaded")
+    assert set(retention.files_of(e3)) == {mkv, remux} and copy.exists()
+
+
 class FakeOBS:
     def __init__(self, folder):
         self.folder, self.rec, self.n = folder, False, 0
