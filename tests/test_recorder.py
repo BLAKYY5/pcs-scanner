@@ -795,8 +795,13 @@ def test_maps_game_names():
                           ("ED", "Canal", "ed-canal-plaza"), ("ED", "Uptown", "ed-vibe-isle"),
                           ("SP", "Mills", "sp-the-mill"), ("SP", "Cascades", "sp-cascade-falls"),
                           ("SP", "Pylon", "sp-wattsons-pylon"), ("SP", "Zeus Station", "sp-zeus-station"),
-                          ("KC", "Cage", "kc-cage")]:
+                          ("KC", "Cage", "kc-cage"),
+                          # the Ranked dropzone screen's "DROPPING AT FORBIDDEN ZONE" is our Jurassic (coach, 5 Dec 2026,
+                          # question 109: another name for the same place, still shown as Jurassic)
+                          ("SP", "FORBIDDEN ZONE", "sp-jurassic"), ("SP", "Forbidden Zone", "sp-jurassic")]:
         assert eec.resolve(mp, name) == pid, (mp, name)
+    assert eec.pois()["SP"]["sp-jurassic"] == "Jurassic"                                    # the name shown stays Jurassic
+    assert all(eec.resolve(mp, "Forbidden Zone") is None for mp in maps if mp != "SP")
 
 
 def test_eec_drops_refuse_tournament():
