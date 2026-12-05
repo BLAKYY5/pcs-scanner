@@ -498,6 +498,7 @@ class Backend:
         if action == "label":                          # the label of every recording in the block
             kind = title or None
             for k in up._block(bid):
+                self._tell_hub_label(a.rec.idx[k].path, labels.manual(a.rec.idx[k].path), kind)
                 labels.set_label(a.rec.idx[k].path, kind)
             up.relabelled(bid)
             self.say(f"Block labelled {labels.TITLE[kind]}." if kind else "Block label back to automatic.")
@@ -513,6 +514,7 @@ class Backend:
         it = self.find(item_id)
         if not it:
             raise RuntimeError("Recording not found")
+        self._tell_hub_label(it["path"], labels.manual(it["path"]), label)
         labels.set_label(it["path"], label)
         a = self.auto
         key = None
@@ -526,6 +528,19 @@ class Backend:
             if a.rec.rescan(key):
                 self.say(f"Labelled {labels.TITLE[label]}: scanned again with every game.")
         return label
+
+    def _tell_hub_label(self, path: str, old: str | None, new: str | None) -> None:
+        """Labelled Wildcard by hand after its scan (or back): the team hub leaves its games out (hublabels.py, coach's
+        answer 101, 5 Dec 2026). Only a scanned recording, only with a hub; sent by the recorder's upload round."""
+        try:
+            from pcs_recorder import hublabels
+            tell, send = hublabels.told(old, new)
+            a = self.auto
+            if tell and a and getattr(a.s, "hub_url", "") and self._scan_of(path) is not None:
+                hublabels.queue(path, send)
+        except Exception:
+            import logging
+            logging.getLogger("pcs.hublabels").exception("hub label not queued")
 
     @staticmethod
     def _scan_of(path: str) -> dict | None:

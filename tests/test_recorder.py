@@ -6613,6 +6613,82 @@ def test_server_scan_picks_up_its_job_after_a_stop():
     assert not [c for c in fake.calls if c[0] == "upload"]
 
 
+def test_hub_told_of_wildcard_label():
+    """Coach, 5 Dec 2026 (answer 101): a recording labelled Wildcard by hand after its scan leaves the hub's pages
+    (hub `PUT /api/scans/<id>/label {"label": "wildcard" | null}`). The app finds its own newest scan of that recording,
+    tells the hub, keeps the change while the hub can't be reached (1, 2, 4, 8, then 15 min), quietly gives up on an
+    older hub (404 / 405), asks again later when the scan isn't on the hub yet, and drops it after 7 days."""
+    from pcs_recorder import hub, hublabels as HL
+    assert HL.told("ranked", "wildcard") == (True, "wildcard") and HL.told(None, "wildcard") == (True, "wildcard")
+    assert HL.told("wildcard", None) == (True, None) and HL.told("wildcard", "scrims") == (True, None)
+    assert HL.told("ranked", "pubs") == (False, None) and HL.told("wildcard", "wildcard") == (False, None)
+    HL.FILE.unlink(missing_ok=True)
+
+    class R:
+        def __init__(self, code, data=None):
+            self.status_code, self._d, self.headers = code, data, {}
+
+        def json(self):
+            return self._d
+    rows = [{"id": 5, "kind": "scan", "recording": "Apex Legends_x", "uploader": "Moe"},
+            {"id": 9, "kind": "scan", "recording": "Apex Legends_x", "uploader": "moe "},      # newer scan, same player
+            {"id": 12, "kind": "scan", "recording": "Apex Legends_x", "uploader": "Zed"},      # a teammate's
+            {"id": 13, "kind": "feed", "recording": "Apex Legends_x", "uploader": "Moe"},
+            {"id": 14, "kind": "scan", "recording": "Apex Legends_y", "uploader": "Moe"}]
+    calls = []
+
+    def req(put_code=200):
+        def request(url, method, path, **kw):
+            calls.append((method, path, kw.get("json")))
+            return R(200, rows) if method == "GET" else R(put_code, {"scan_id": 9})
+        return request
+    assert HL.scan_id("http://h", "Moe", "Apex Legends_x", req()) == 9
+    assert HL.scan_id("http://h", "Moe", "Apex Legends_z", req()) is None
+    calls.clear()
+    assert HL.send("http://h", "Moe", "Apex Legends_x", "wildcard", req()) == "done"
+    assert calls[-1] == ("PUT", "/api/scans/9/label", {"label": "wildcard"})
+    assert HL.send("http://h", "Moe", "Apex Legends_x", None, req())== "done" and calls[-1][2] == {"label": None}
+    assert HL.send("http://h", "Moe", "Apex Legends_x", None, req(404)) == "old"
+    assert HL.send("http://h", "Moe", "Apex Legends_x", None, req(405)) == "old"
+    assert HL.send("http://h", "Moe", "Apex Legends_z", None, req()) == "missing"
+    try:
+        HL.send("http://h", "Moe", "Apex Legends_x", None, req(500))
+        raise AssertionError("a hub error must raise")
+    except hub.HubError:
+        pass
+
+    # the queue: the latest change wins; due ones sent, the others wait their turn
+    HL.queue("C:/r/Apex Legends_x.mp4", "wildcard", now=1000.0)
+    HL.queue("C:/r/Apex Legends_y.mp4", "wildcard", now=1001.0)
+    HL.queue("C:/r/Apex Legends_x.mp4", None, now=1002.0)
+    assert {k: v["label"] for k, v in HL.pending().items()} == {"Apex Legends_x": None, "Apex Legends_y": "wildcard"}
+    assert HL.tick("", "Moe", now=1003.0, send_fn=lambda *a: "done") == []                 # no hub: nothing
+    out = []
+
+    def down(url, player, rec, label):
+        out.append(rec)
+        raise hub.HubError("no answer", "network")
+    assert HL.tick("http://h", "Moe", now=1003.0, send_fn=down) == [] and out == ["Apex Legends_y"]   # stops at once
+    e = HL.pending()["Apex Legends_y"]
+    assert e["fails"] == 1 and e["next"] == 1063.0
+    sent = []
+    ok = lambda url, player, rec, label: sent.append((rec, label)) or "done"
+    assert HL.tick("http://h", "Moe", now=1010.0, send_fn=ok) == ["Apex Legends_x"]          # y waits its minute
+    assert sent == [("Apex Legends_x", None)]
+    assert HL.tick("http://h", "Moe", now=1064.0, send_fn=lambda *a: "missing") == []       # not on the hub yet
+    assert HL.pending()["Apex Legends_y"]["next"] == 1064.0 + HL.BACKOFF[-1]
+    assert HL.tick("http://h", "Moe", now=1064.0 + 900, send_fn=lambda *a: "old") == ["Apex Legends_y"]   # old hub
+    assert HL.pending() == {}
+    HL.queue("C:/r/Apex Legends_y.mp4", "wildcard", now=0.0)
+    assert HL.tick("http://h", "Moe", now=HL.KEEP_S + 1.0, send_fn=lambda *a: 1 / 0) == ["Apex Legends_y"]   # too old
+    refused = lambda *a: (_ for _ in ()).throw(hub.HubError("key refused", "refused", 401))
+    HL.queue("C:/r/Apex Legends_y.mp4", "wildcard", now=10.0)
+    assert HL.tick("http://h", "Moe", now=20.0, send_fn=refused) == [] and HL.pending()["Apex Legends_y"]["fails"] == 0
+    HL.FILE.unlink(missing_ok=True)
+    src = (Path(__file__).resolve().parent.parent / "app" / "pcs_recorder" / "core.py").read_text(encoding="utf-8")
+    assert "hublabels.tick(self.s.hub_url, self.s.player)" in src.split("def _upload_round")[1].split("def ")[0]
+
+
 def test_server_scan_decoder_family_follows_this_pc():
     import json
     from pcs_recorder import serverscan
