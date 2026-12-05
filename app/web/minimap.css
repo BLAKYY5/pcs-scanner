@@ -33,6 +33,7 @@
 }
 /* marks on the map (rings, kill feed, coach notes) and the Squad switch (teammates' paths) */
 .mm-k.ring{background:none;border:2px solid #fff;width:9px;height:9px}
+.mm-k.reveal{background:rgba(76,217,100,.18);border:2px solid #4cd964;width:9px;height:9px}
 .mm-k.kill,.mm-k.down{border-radius:0;background:linear-gradient(45deg,transparent 40%,#ff453a 40%,#ff453a 60%,transparent 60%),linear-gradient(-45deg,transparent 40%,#ff453a 40%,#ff453a 60%,transparent 60%)}
 .mm-k.down{background:linear-gradient(45deg,transparent 40%,#b8b5ad 40%,#b8b5ad 60%,transparent 60%),linear-gradient(-45deg,transparent 40%,#b8b5ad 40%,#b8b5ad 60%,transparent 60%)}
 .mm-k.note{background:#ffd60a;border-radius:1px}

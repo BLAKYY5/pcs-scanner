@@ -43,7 +43,7 @@ app/pcs_recorder/       auto-record: settings, obs (portable OBS + obs-websocket
                         eec (results from export/hub), night (night uploads, shutdown), labels (session types),
                         hub, crash, notes, watch, talk, tracks, teamtracks, squadpaths, minimaps, weaponicons,
                         hubbackup, stitch, comms (team hub features, see below), clips (clips for Discord),
-                        rangeclips (Firing Range clips around marks),
+                        rangeclips (Firing Range and lobby clips around marks),
                         games (which game runs: Apex or any other)
 app/pcs_transcribe.py   comms transcript worker (faster-whisper; the optional "Transcripts" component, not in the exe)
 app/web/                the UI: index.html, app.css, app.js, session.js/.css (Watch together), minimap.js/.css,
@@ -122,8 +122,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   (`Recorder._settled`). Older OBS: mkv, then remuxed to mp4; use the mp4 only when it's ≥ 0.98 × the mkv size and
   stable, else the mkv. A half-written mp4 once produced a "0 games" scan. Checked 19 Nov 2026: a hybrid MP4 and
   the same bits in a plain MP4 scan identically; track cutting and concat work on it.
-- **Scan validity**: `read_nothing` (no layout votes, no games) = failed scan, retry. `no_game` needs the video
-  to have been read, no games and no feed lines; those recordings are deleted first by retention.
+- **Scan validity**: `read_nothing` (no layout votes, no games, no Firing Range stretch) = failed scan, retry. Firing
+  Range stretches count as a read since 5 Dec 2026: without the debug overlay (players) nothing else votes there, so a
+  Firing Range-only recording was a failed scan. `no_game` needs the video to have been read, no games and no feed
+  lines; those recordings are deleted first by retention. A lobby-only recording on a PC without the debug overlay
+  still reads nothing (no reader knows the lobby): failed scan, kept.
 - **Retention** (`retention.enforce`, after every session and at start-up; coach 29 Nov 2026: "Yes, Recycle Bin"):
   older than `keep_days`, no-game ones after `nogame_keep_h`, then the oldest while the app's own recordings take more
   than `max_gb`. Each one goes to the Windows Recycle Bin (`to_recycle_bin`, SHFileOperationW + FOF_ALLOWUNDO, no
@@ -165,7 +168,8 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   Absent when the screen was not read (a map zoomed in on the screen: markers pinned at the edges). Check set
   `pcs-handoff\checkset\rankeddrops\` (dev 17 Nov, held 18 Nov 16.32 + 22.28, split before tuning): dev 303 / 303 enemy
   drops, held 189 / 189, none false; our drop named as the screen's "DROPPING AT" words 16 / 16 and 9 / 10 (the game
-  calls our "Jurassic" "Forbidden Zone"). Lobbies of 19 squads show 19 markers.
+  calls our "Jurassic" "Forbidden Zone": an alias of Jurassic in `pcs_maps.json` since 5 Dec 2026, coach's answer
+  to question 109, so that name resolves to Jurassic, still shown as Jurassic). Lobbies of 19 squads show 19 markers.
 - **Wildcard games are left out** (coach, 21 Nov 2026: modified maps, rings, weapons, LTMs: "just ignore their data
   altogether"). The mode is known only after the keyframe pass (the emblem is voted over the game's window), so those
   frames are still read once; then `timeline` makes no 60 fps reads for the game (no clips asked on the team server),
@@ -176,6 +180,13 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   A label set by hand wins: the app passes it as `--mode` (scrim / ranked / pubs; such a scan runs on this PC, never
   on the team server); labelled Wildcard by hand = not scanned at all (status `skipped`); a hand label other than
   Wildcard on a recording with skipped games scans it again. No mic track or transcript for a Wildcard-only recording.
+  Labelled Wildcard by hand after its scan (or back from Wildcard): the hub is told (`pcs_recorder/hublabels.py`, coach's
+  answer 101, 5 Dec 2026; hub `PUT /api/scans/<id>/label {"label": "wildcard" | null}`, hub PR #109): queued by
+  `Backend.set_label` / the block label (only a scanned recording, only with a hub address; `hub-labels.json`, the
+  latest change wins), sent in the recorder's upload round (never while a game runs): the player's newest scan of
+  that recording from `GET /api/scans` (kind scan, same recording, same uploader), then the PUT. Older hub (404 / 405)
+  = done quietly; scan not on the hub yet = asked again every 15 min; no answer / hub error = 1, 2, 4, 8, then 15
+  min; dropped after 7 days.
 - **Firing Range is left out** (coach, 26 Nov 2026: "a training ground ... just don't use it in full game scans or
   analysis in general unless it's for a specific test"). Found by its settings box at the top right
   (`pcs_hud.RangePanel`, every HUD keyframe, a few slices: grey border lines top y ~70 / bottom ~165 / right x ~2495 at
@@ -194,8 +205,10 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   thread, below normal, never while a game runs, Apex records or a scan runs (`Recorder._range_busy`); queued after the
   scan and again at start (`resume_range_clips`, stale `* Firing Range clip *.part` removed). Then
   `<rec>.rangeclips.json` (deleted with the recording) lists them and `no_game` is true: deleted first as usual. A
-  failed cut = no file, the recording stays kept whole until it works. A lobby-only recording with a mark (no
-  `firingRange`) is still kept whole; recordings with games are unchanged. Clips (`Clips` folder) are never touched by
+  failed cut = no file, the recording stays kept whole until it works. A lobby-only recording with a mark (no game, no
+  feed line, no `firingRange`, layout votes > 0: `rangeclips.kind` = 'lobby'; coach, 5 Dec 2026, question 117: "clip
+  only") gets the same clips named `<rec> Lobby clip <from>-<to>.mp4`, then is a no-game recording; Activity says
+  "Lobby: n clip(s) ...". Recordings with games, or with a feed line, are unchanged. Clips (`Clips` folder) are never touched by
   retention. Such a recording gets no mic track / transcript (`labels.all_skipped`) and is in no YouTube block
   (`youtube.blocks`, also while its clips wait). The review shows a striped "Firing Range" band
   on the Games lane and in the "what the scanner sees" box; the list a "Firing Range" chip. Developers:
@@ -450,7 +463,9 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   needs the team hub"; no picture (Olympus) or map `?`: "No minimap for this map yet". Drawn on changes only (time,
   view, size), never in an animation loop. Key M = map (mute moved to U).
   Also on the map: ring circles when the scan has `games[].ringCircles` ({t, x, y, r} world, or {t, mapX, mapY, mapR} in
-  map %, or [t, x, y, r]; passed through `GAME_FIELDS`; the last one bright, the one before faint), our squad's kill
+  map %, or [t, x, y, r]; passed through `GAME_FIELDS`; the last one bright, the one before faint), the ring a ring
+  console revealed (`games[].ringReveals`, the green disc read on the full map, map %; coach's answer to question 98,
+  5 Dec 2026: a green circle with a light fill, from its first read, only the latest one), our squad's kill
   feed lines (so far) and the coach's notes, both placed where the player was at that moment, and with the Squad switch
   the teammates' paths (`pcs_recorder/squadpaths.py`, `/api/squadpaths`): only from what the hub already gives any key
   (`/api/db/timings` gameKey + `recording.jumpAt`, `/api/scans` + `/api/scans/<id>/file` samples), in game time, cached
@@ -892,8 +907,16 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   slotsUnread}], one per opening (keyframes <= 3.5 s apart), from its last keyframe; a value that differs between the
   last two keyframes is left out; no slot read at all = heals etc. None. Held-out check (`pcs-handoff\checkset\checkset-inventory.json`, 30 frames of 18 Nov
   22.28, 15 Nov, 7 Nov; dev 17 Nov): no wrong value; weapons 52 / 58 (the rest covered), heal slots 140 / 146, grenade
-  slots 59 / 62, the count right on all 204 heal / grenade slots read, ammo kind 58 / 68, armour / core / backpack 30 / 29 / 30 all right. Not read yet: ammo
-  amounts (the count digits), attachment kinds, survival item, legend upgrade tree.
+  slots 59 / 62, the count right on all 204 heal / grenade slots read, ammo kind 58 / 68, armour / core / backpack 30 / 29 / 30 all right.
+  **Ammo rounds** (5 Dec 2026, coach's answer to question 113, `count`): the number at an ammo slot's bottom right,
+  right-aligned (units digit x 97..111, tens x 80..94, rows 69..90 of the slot), light grey pixels as whiteness 0..1,
+  each cell against `countDigits` signs (mean of our 17 Nov dev frames per digit and cell, 1 px search; ' ' = empty tens
+  cell), accepted <= `COUNT_ACCEPT` 0.09 and `COUNT_MARGIN` 0.02 ahead of another digit, else no number. Each read's
+  `ammo` = [[row, col, kind, rounds | None]]; per opening `ammo` {kind: rounds}, a kind only when every slot of it was
+  read and the last two keyframes agree. Check (`pcs-handoff\checkset\inventory\ammo-counts\`, truths read by eye on every
+  held ammo slot crop, 18 Nov 22.28 / 15 Nov / 7 Nov, split as above, before scoring; signs and limits set on dev):
+  295 / 295 numbers right, none wrong, 5 slots showing no number left unread. Stacks seen: up to 80 (7 Nov light /
+  heavy), 60 (later), shotgun 20; no 3-digit count. Not read yet: attachment kinds, survival item, legend upgrade tree.
 - **Minimap position** (`pcs_minimap.py`): where the player is, every few seconds, without the debug overlay (only
   the coach has it). The HUD minimap (top left, 16:9, centre (226.5, 226) at 1440p) is north-up (only the arrow
   turns) and its centre is the player. Its zoom is one of a few fixed levels, the same world scale on every map:
@@ -926,9 +949,10 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   'mate' for a wider name, none when unsure (first word at the picture's edge); lines get `ringRevealBy`, `ringIntel`
   items `by`. While the player is dead the feed is the spectated player's: their "You" is a teammate
   (`spectatedYou`). `pcs_ring.check_map_opens` (from the scan's full-map keyframes) adds `mapOpenAt` (first map open
-  from 10 s before the line to the game's end) and `mapCheck`: opened (within `MAP_OPEN_S` = 20 s: on 13 lines the
+  from 10 s before the line to the game's end) and `mapCheck`: opened (within `MAP_OPEN_S` = 15 s since 5 Dec 2026, coach's answer to question 96, to be refined from
+  pro VOD timings; it was 20 s: on 13 lines the
   map was opened 10 s before to 12 s after when it was opened for the reveal, else 24 s or more later) | notOpened |
-  dead | died (within the 20 s). Keyframes are ~1 s apart: a glance under a second can be missed.
+  dead | died (within the 15 s; the review judges older 20 s scans again from `mapOpenAt`). Keyframes are ~1 s apart: a glance under a second can be missed.
   Callout (`pcs_recorder/ringcalls.py`, `/api/ringcalls?id=`): a ring / zone word (EN, FR) from 10 s before to 30 s
   after the line, said by the one who scanned: own scan = the player's own transcript (`<rec>.comms.json`, only with
   their transcripts yes); a teammate's = the lines the hub's replay of that game gives this key (`/api/replay/<gk>`

@@ -782,16 +782,20 @@ function ringOutEvent(s, gi) {
           sub: [fmtT(Math.max(0, s.t1 - s.t0)), typeof s.damage === 'number' ? t('about {n} damage', {n: s.damage}) : ''].filter(Boolean).join(' · ')};
 }
 /* a ring console scan of the squad (scan games[].ringIntel: t, by self | mate, mapOpenAt, mapCheck): one 'Ring scanned'
-   event, and a miss for the coach when the recording player did not open the full map within 20 s of it
-   (mapCheck 'notOpened'; dead or dying players are left alone) */
+   event, and a miss for the coach when the recording player did not open the full map within RING_MAP_OPEN_S of it
+   (mapCheck 'notOpened'; dead or dying players are left alone). The window is 15 s since 5 Dec 2026 (coach, question
+   96; scanner pcs_ring.MAP_OPEN_S, to be refined from pro VOD timings); scans made with the earlier 20 s say 'opened'
+   for 15-20 s: judged again here from mapOpenAt. */
+const RING_MAP_OPEN_S = 15;
 function ringScanEvents(x, gi) {
   const self = x.by === 'self' && !x.spectatedYou;
   const by = self ? t('by you') : x.by ? t('by a teammate') : '';
   const opened = typeof x.mapOpenAt === 'number' ? Math.max(0, x.mapOpenAt - x.t) : null;
-  const map = x.mapCheck === 'opened' ? t('map opened after {time}', {time: fmtT(opened || 0)}) :
+  const check = x.mapCheck === 'opened' && opened != null && opened > RING_MAP_OPEN_S ? 'notOpened' : x.mapCheck;
+  const map = check === 'opened' ? t('map opened after {time}', {time: fmtT(opened || 0)}) :
     x.mapCheck === 'dead' ? t('you were dead') : x.mapCheck === 'died' ? t('you died just after') : '';
   const out = [{t: x.t, k: 'ringscan', g: gi, title: t('Ring scanned'), sub: [by, map].filter(Boolean).join(' · '), scan: x}];
-  if (x.mapCheck === 'notOpened')
+  if (check === 'notOpened')
     out.push({t: x.t, k: 'ringmiss', g: gi, title: t('Ring scanned · map not opened'),
               sub: opened != null ? t('opened {time} later', {time: fmtT(opened)}) : t('not opened again in this game')});
   return out;

@@ -795,8 +795,13 @@ def test_maps_game_names():
                           ("ED", "Canal", "ed-canal-plaza"), ("ED", "Uptown", "ed-vibe-isle"),
                           ("SP", "Mills", "sp-the-mill"), ("SP", "Cascades", "sp-cascade-falls"),
                           ("SP", "Pylon", "sp-wattsons-pylon"), ("SP", "Zeus Station", "sp-zeus-station"),
-                          ("KC", "Cage", "kc-cage")]:
+                          ("KC", "Cage", "kc-cage"),
+                          # the Ranked dropzone screen's "DROPPING AT FORBIDDEN ZONE" is our Jurassic (coach, 5 Dec 2026,
+                          # question 109: another name for the same place, still shown as Jurassic)
+                          ("SP", "FORBIDDEN ZONE", "sp-jurassic"), ("SP", "Forbidden Zone", "sp-jurassic")]:
         assert eec.resolve(mp, name) == pid, (mp, name)
+    assert eec.pois()["SP"]["sp-jurassic"] == "Jurassic"                                    # the name shown stays Jurassic
+    assert all(eec.resolve(mp, "Forbidden Zone") is None for mp in maps if mp != "SP")
 
 
 def test_eec_drops_refuse_tournament():
@@ -1119,6 +1124,67 @@ def test_encoder_test_restarts_obs_per_candidate():
     assert calls.count("close") == 3 and calls.count("launch") == 3
     s = obsmod.encoder_settings("obs_nvenc_hevc_tex", 12)
     assert s["preset2"] == "p5" and "preset" not in s and s["bitrate"] == 12000 and s["keyint_sec"] == 1
+
+
+def test_encoder_test_deletes_only_its_own_file():
+    """The encoder test removes its 3-second recording (and the mp4 OBS remuxed an mkv to), never a neighbouring
+    file whose name only starts the same (a player's edit, another recording of that minute)."""
+    from pcs_recorder import obs as obsmod
+    folder = TMP / "enctest-clean"
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = "Apex Legends_2026.12.05-20.15"
+    test_file = folder / f"{stem}.mkv"
+    remuxed = folder / f"{stem}.mp4"
+    keep = [folder / f"{stem} edit.mp4", folder / f"{stem} (2).mp4", folder / f"{stem}_clip.mkv",
+            folder / f"{stem}.mp4.txt", folder / f"{stem}.events.json", folder / "other.mp4"]
+    for f in [test_file, remuxed, *keep]:
+        f.write_bytes(b"x")
+
+    class Fake:
+        def __init__(self, s):
+            pass
+
+        def connect(self):
+            pass
+
+        def prepare(self, w, h, enc):
+            pass
+
+        @property
+        def c(self):
+            class C:
+                def start_record(self):
+                    pass
+            return C()
+
+        def recording(self):
+            return True
+
+        def stop(self):
+            return str(test_file)
+    saved = (obsmod.OBS, obsmod.close, obsmod.write_config, obsmod.launch, obsmod.gpu_names, obsmod.time.sleep)
+    obsmod.OBS = Fake
+    obsmod.close = lambda: None
+    obsmod.write_config = lambda s, enc, w, h: None
+    obsmod.launch = lambda: None
+    obsmod.gpu_names = lambda: "nvidia geforce rtx 3060"
+    obsmod.time.sleep = lambda x: None
+    try:
+        obsmod.pick_encoder(settings.Settings(), 1920, 1080, progress=lambda m: None)
+    finally:
+        obsmod.OBS, obsmod.close, obsmod.write_config, obsmod.launch, obsmod.gpu_names, obsmod.time.sleep = saved
+    assert not test_file.exists() and not remuxed.exists()
+    assert all(f.exists() for f in keep), [f.name for f in keep if not f.exists()]
+    # an mp4 test file (hybrid MP4): only that file goes, not an mkv of the same name
+    other_mkv = folder / "Apex Legends_2026.12.05-20.16.mkv"
+    mp4 = folder / "Apex Legends_2026.12.05-20.16.mp4"
+    other_mkv.write_bytes(b"x")
+    mp4.write_bytes(b"x")
+    obsmod.remove_test_recording(str(mp4))
+    assert not mp4.exists() and other_mkv.exists()
+    obsmod.remove_test_recording(None)
+    obsmod.remove_test_recording("")
+    assert all(f.exists() for f in keep)
     assert obsmod.encoder_settings("av1_texture_amf", 12)["preset"] == "quality"
 
 
@@ -3115,7 +3181,8 @@ def test_ring_console_reveal_line():
 def test_ring_console_who_and_map_open():
     """Who used the console: "You revealed..." (the shape of "You", 74-77 px before the fixed words) = the recording
     player, a wider name = a teammate, a first word running into the picture's edge = unsure; ring_intel keeps the
-    answer of the captures. Then: did the player open the full map within 20 s (or while using the console)? A line
+    answer of the captures. Then: did the player open the full map within 15 s (coach, 5 Dec 2026, question 96; was
+    20 s) (or while using the console)? A line
     seen while dead is the spectated player's feed (their "You")."""
     import numpy as np
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
@@ -3151,6 +3218,11 @@ def test_ring_console_who_and_map_open():
     assert got == [(100.0, 'opened', 95.0), (200.0, 'notOpened', 230.0), (300.0, 'notOpened', 780.0), (590.0, 'died', 780.0),
                    (650.0, 'dead', 780.0), (720.0, 'notOpened', 780.0), (850.0, 'dead', None)], got
     assert g['ringIntel'][4].get('spectatedYou') and 'spectatedYou' not in g['ringIntel'][5]
+    # the window: 15 s (question 96): a map opened 14 s after the line counts, 17 s after does not
+    assert pcs_ring.MAP_OPEN_S == 15.0
+    g2 = {'tStart': 0.0, 'tEndGame': 900.0, 'ringIntel': [{'t': 100.0}, {'t': 400.0}]}
+    pcs_ring.check_map_opens([g2], [114.0, 417.0])
+    assert [(x['mapCheck'], x['mapOpenAt']) for x in g2['ringIntel']] == [('opened', 114.0), ('notOpened', 417.0)]
 
 
 def test_highlights_key_plays():
@@ -3699,7 +3771,7 @@ def test_inventory_reader():
     assert r['armor'] == 2 and r['backpack'] == 3, (r['armor'], r['backpack'])
     s = V.summary(r)
     assert s == {'heals': {'cell': 4, 'syringe': 6, 'medkit': 1}, 'grenades': {'frag': 1}, 'ammoStacks': {'heavy': 1},
-                 'ultAccel': 0}, s
+                 'ultAccel': 0, 'ammo': {}}, s                                  # no digits drawn: rounds unknown
     b = a.copy(); b[1368:1432] = 200                                                   # no dark bottom bar: not the screen
     assert V.read(b, 1.0) is None
     c = a.copy(); x0, y0 = V._slot_xy(0, 1); c[y0 - 20:y0 + 40, x0 + 6:x0 + 112] = 90    # a tooltip over the cell slot
@@ -3716,6 +3788,83 @@ def test_inventory_reader():
     assert inv[0]['backpack'] is None and inv[0]['armor'] == 2                       # backpack only on the last read
     assert inv[1]['heals'] == {'cell': 4, 'syringe': 6, 'medkit': 1} and inv[1]['ammoStacks'] == {'heavy': 1}
     assert games[1]['inventory'] == []
+
+
+def _draw_count(a, r, k, text):
+    """Draws an ammo count at a slot's bottom right with the reader's own digit signs (whiteness -> light grey)."""
+    import numpy as np
+    import pcs_inventory as V
+    x0, y0 = V._slot_xy(r, k)
+    signs = {}
+    for n, d in V.DIGITS:
+        signs.setdefault(n, d)
+    cells = [("units", text[-1])] + ([("tens", text[-2])] if len(text) > 1 else [])
+    for cell, ch in cells:
+        w = signs[ch]
+        x, y = x0 + V.COUNT_X[cell], y0 + V.COUNT_Y
+        a[y:y + V.COUNT_H, x:x + V.COUNT_W] = (40 + w * 170).astype(np.uint8)[..., None]
+    return a
+
+
+def test_inventory_ammo_counts():
+    """Coach, 5 Dec 2026 (question 113): the inventory reader's next step, how many rounds each ammo slot holds. The
+    digits at the slot's bottom right are read by shape (signs from our own recordings in pcs_inventory.json); a digit
+    not sure = no number. Per open of the screen `ammo` {kind: rounds}, a kind only when every slot of it was read and
+    the last two keyframes agree."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import numpy as np
+    import pcs_inventory as V
+    names = {n for n, _ in V.DIGITS}
+    assert set("0123456789") <= names and " " in names, names
+    assert all(d.shape == (V.COUNT_H, V.COUNT_W) for _, d in V.DIGITS)
+    items = [((0, 0), ('heavy', 3, 3)), ((0, 1), ('heavy', 2, 3)), ((0, 2), ('light', 3, 3)), ((0, 3), ('cell', 4, 6))]
+
+    def frame(counts):
+        a = _inventory_frame('hemlock', items)
+        for (r, k), txt in counts.items():
+            x0, y0 = V._slot_xy(r, k)
+            a[y0 + 60:y0 + 98, x0 + 70:x0 + 114] = 30                   # the slot's dark plate under the number
+            if txt:
+                _draw_count(a, r, k, txt)
+        return a
+    a = frame({(0, 0): "60", (0, 1): "45", (0, 2): "8"})
+    assert all(V.count(a, r, k) == v for (r, k), v in {(0, 0): 60, (0, 1): 45, (0, 2): 8}.items())
+    rd = V.read(a, 10.0)
+    assert sorted(map(tuple, rd['ammo'])) == [(0, 0, 'heavy', 60), (0, 1, 'heavy', 45), (0, 2, 'light', 8)], rd['ammo']
+    assert V.summary(rd)['ammo'] == {'heavy': 105, 'light': 8} and V.summary(rd)['ammoStacks'] == {'heavy': 2, 'light': 1}
+    # no number shown (dark plate): none; one slot of a kind unsure: that kind left out
+    b = frame({(0, 0): "60", (0, 1): "", (0, 2): "8"})
+    assert V.count(b, 0, 1) is None and V.summary(V.read(b, 11.0))['ammo'] == {'light': 8}
+    c = frame({(0, 0): "60", (0, 1): "45", (0, 2): "8"})
+    x0, y0 = V._slot_xy(0, 2)
+    c[y0 + 70:y0 + 90, x0 + 97:x0 + 112] = (240, 120, 40)                  # something orange over the digit
+    assert V.count(c, 0, 2) is None
+    # every digit, both cells
+    for txt in ["10", "23", "37", "49", "56", "72", "80", "99", "5"]:
+        assert V.count(frame({(0, 0): txt}), 0, 0) == int(txt), txt
+    # per game: the last two keyframes must agree
+    games = [{'tStart': 0.0, 'tEndGame': 500.0}]
+    V.attach(games, [V.read(a, 10.0), V.read(frame({(0, 0): "60", (0, 1): "45", (0, 2): "7"}), 11.0)])
+    e = games[0]['inventory'][0]
+    assert e['ammo'] == {'heavy': 105} and e['ammoStacks'] == {'heavy': 2, 'light': 1}, e    # light 8 -> 7: left out
+    old = V.read(a, 10.0); old.pop('ammo')                                   # a read without the field: no rounds
+    assert V.summary(old)['ammo'] == {}
+
+def test_inventory_hop_up_slot_on_one_keyframe_only():
+    """Found by the hub agent (5 Dec 2026): a card lists a 5th (hop-up) slot only when its frame shows; when it showed
+    on the last keyframe of an opening but not on the one before (covered), comparing the two raised IndexError and the
+    scan lost the whole recording's inventory. That slot is now left out (None), like a value that differs."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_inventory as V
+    base = {'weapons': ['r301', 'peacekeeper'], 'slots': [], 'ammo': [], 'unread': 0, 'locked': 0, 'open': 1,
+            'armor': 2, 'core': 2, 'backpack': 2}
+    four = dict(base, t=10.0, attachments=[[1, 2, 3, 4], [None, None, None, None]])
+    five = dict(base, t=11.0, attachments=[[1, 2, 3, 4, 0], [None, None, None, None]])
+    assert V._entry([four, five])['attachments'] == [[1, 2, 3, 4, None], [None, None, None, None]]
+    assert V._entry([five, four])['attachments'] == [[1, 2, 3, 4], [None, None, None, None]]
+    games = [{'tStart': 0.0, 'tEndGame': 100.0}]
+    V.attach(games, [four, five])
+    assert len(games[0]['inventory']) == 1 and games[0]['inventory'][0]['weapons'] == ['r301', 'peacekeeper']
 
 
 def test_gpu_frames_converted_like_cpu_frames():
@@ -5128,7 +5277,8 @@ def test_firing_range_snippets_around_marks():
     key was pressed)" of each marked moment. Each mark gives 30 s before to 5 s after (overlapping ones joined), copied
     out (no re-encoding) from the keyframe at or before its start into the Clips folder (retention never touches it),
     without the voice-app track. Only once every clip is saved and its length checked does the recording count as one
-    with no game (deleted first). Lobby-only recordings with a mark stay kept whole; recordings with games unchanged."""
+    with no game (deleted first). Lobby-only recordings with a mark: clips too since 5 Dec 2026 (see
+    test_lobby_marks_keep_clips_only); recordings with games unchanged."""
     import shutil
     import subprocess
     import threading
@@ -5169,7 +5319,7 @@ def test_firing_range_snippets_around_marks():
     game = rec("game", {"games": [{"map": "SP", "mode": "ranked", "tStart": 10.0}], "firingRange": fr,
                         "perf": dict(votes, feedLines=40)}, mark)
     assert RC.wanted(youtube.scan_of(marked), marked.path)
-    assert not RC.wanted(youtube.scan_of(lobby), lobby.path) and not RC.wanted(youtube.scan_of(game), game.path)
+    assert RC.wanted(youtube.scan_of(lobby), lobby.path) and not RC.wanted(youtube.scan_of(game), game.path)
     assert not no_game(marked) and not no_game(lobby) and not no_game(game)
     # a Firing Range-only recording is in no YouTube block, also while its clips wait
     assert all("marked" not in b for b in youtube.blocks({"marked": marked, "lobby": lobby}, 100000))
@@ -5279,6 +5429,101 @@ def test_firing_range_snippets_around_marks():
                         "csv=p=0", got[0]], capture_output=True, text=True).stdout.split()
     assert len(a) == 1, a                                                         # voice-app track left out
     assert RC.done(str(v)) and not list((folder / "Clips").glob("real *.part"))   # ("my clip.part" above is not ours)
+
+
+def test_lobby_marks_keep_clips_only():
+    """Coach, 5 Dec 2026 (question 117, "clip only"): a recording of the lobby only (no game, no kill-feed line, no
+    Firing Range; the scan read it) where the player pressed the mark key keeps only a clip around each mark (30 s
+    before to 5 s after, as the Firing Range, #136), named "Lobby clip", then is deleted as a no-game recording.
+    Not clipped: a recording with games, one with a kill-feed line (doubtful: could be a game), one whose scan read
+    nothing (failed scan). A Firing Range-only recording without the debug overlay (players: nothing votes there) is a
+    read, not a failed scan."""
+    from pcs_recorder import rangeclips as RC, youtube
+    from pcs_recorder.core import no_game, read_nothing
+    votes = {"layoutVotes": {"16:9": 40}}
+    fr = [{"t0": 5.0, "t1": 118.0, "reads": 100}]
+    assert RC.kind({"games": [], "perf": dict(votes, feedLines=0)}) == "lobby"
+    assert RC.kind({"games": [], "firingRange": fr, "perf": dict(votes, feedLines=2, feedLinesFiringRange=2)}) == "range"
+    assert RC.kind({"games": [], "firingRange": fr, "perf": {"feedLines": 0, "layoutVotes": {"16:9": 0}}}) == "range"
+    assert RC.kind({"games": [], "perf": dict(votes, feedLines=1)}) is None                 # a feed line: maybe a game
+    assert RC.kind({"games": [], "perf": {"feedLines": 0, "layoutVotes": {"16:9": 0, "4:3": 0}}}) is None   # read nothing
+    assert RC.kind({"games": [{"map": "SP"}], "perf": dict(votes, feedLines=0)}) is None
+    assert RC.kind(None) is None and RC.kind({"games": [], "perf": {"feedLines": "x"}}) is None
+    assert RC.clip_name(r"C:\r\Apex Legends_1.mp4", 70.0, 105.0, RC.LOBBY_NAME) == "Apex Legends_1 Lobby clip 1m10s-1m45s.mp4"
+
+    folder = TMP / f"lobbysnip-{time.time_ns()}"
+    folder.mkdir()
+
+    def rec(name, scan, events):
+        v = folder / f"{name}.mp4"
+        v.write_bytes(b"\0" * 10)
+        (v.with_suffix(".scan")).mkdir()
+        (v.with_suffix(".scan") / f"{name}.scan.json").write_text(json.dumps(scan))
+        v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "discord", "mic"], "events": events}))
+        old = time.time() - 3 * 86400
+        os.utime(v, (old, old))
+        return retention.Entry(path=str(v), started=old, status="uploaded")
+    mark = [{"t": 100.0, "kind": "mark"}, {"t": 110.0, "kind": "mark"}]
+    lobby = rec("lobby", {"games": [], "perf": dict(votes, feedLines=0)}, mark)
+    plain = rec("plain", {"games": [], "perf": dict(votes, feedLines=0)}, [])
+    doubt = rec("doubt", {"games": [], "perf": dict(votes, feedLines=1)}, mark)
+    blind = rec("blind", {"games": [], "perf": {"feedLines": 0, "layoutVotes": {"16:9": 0}}}, mark)
+    range0 = rec("range0", {"games": [], "firingRange": fr, "perf": {"feedLines": 0, "layoutVotes": {"16:9": 0}}}, mark)
+    assert RC.wanted(youtube.scan_of(lobby), lobby.path) and not no_game(lobby)        # kept until its clips are saved
+    assert no_game(plain) and not RC.wanted(youtube.scan_of(plain), plain.path)        # no mark: deleted first, as before
+    assert not RC.wanted(youtube.scan_of(doubt), doubt.path) and not no_game(doubt)
+    assert read_nothing(blind) and not RC.wanted(youtube.scan_of(blind), blind.path) and not no_game(blind)
+    assert not read_nothing(range0) and RC.wanted(youtube.scan_of(range0), range0.path)
+
+    cuts = []
+
+    def fake_run(cmd):
+        cuts.append(cmd)
+        Path(cmd[-1]).write_bytes(b"clip")
+    got = RC.make(lobby.path, run=fake_run, length=lambda p: 600.0 if p == lobby.path else 45.5,
+                  near=lambda p, t: (0.0, [t - 0.5]))
+    assert [Path(p).name for p in got] == ["lobby Lobby clip 1m10s-1m55s.mp4"], got           # two marks joined
+    c = cuts[0]
+    assert c[c.index("-ss") + 1] == "69.500" and c[c.index("-to") + 1] == "115.000"
+    assert "0:a:1?" not in c and "0:a:0?" in c and "0:a:2?" in c                              # no voice-app track
+    assert json.loads(RC.done_file(lobby.path).read_text())["kind"] == "lobby"
+    assert RC.done(lobby.path) and no_game(lobby) and not RC.wanted(youtube.scan_of(lobby), lobby.path)
+    # retention: the full recording goes as a no-game one, the clip stays
+    lobby.nogame = no_game(lobby)
+    removed = retention.enforce({"l": lobby}, keep_days=30, max_gb=100, nogame_keep_h=24)
+    assert [n for n, _ in removed] == ["lobby.mp4"] and Path(got[0]).exists()
+    (folder / "Clips" / "x Lobby clip 0m01s-0m02s.part").write_bytes(b"x")
+    assert RC.clean_parts([str(folder)]) == 1
+
+    # the recorder: "Lobby: n clip(s) ..." in Activity, then deleted at once with "delete at once"
+    s = settings.Settings(player="Moe", folder=str(folder))
+    lines = []
+
+    class UI(FakeUI):
+        def activity(self, text):
+            lines.append(text)
+    r = Recorder(s, FakeOBS(folder), FakeHub(), UI(), fake_scan, is_apex_running=lambda: False)
+    l2 = rec("l2", {"games": [], "perf": dict(votes, feedLines=0)}, mark)
+    r.idx = {"l2": l2}
+    queued = []
+
+    class W:
+        def add(self, v):
+            queued.append(v)
+    r.range_worker = W()
+    r.resume_range_clips()
+    assert queued == [l2.path]
+    RC.done_file(l2.path).write_text(json.dumps({"clips": ["c.mp4"], "kind": "lobby"}))
+    s.nogame_keep_h = 0
+    r._range_done(l2.path, ["c.mp4"])
+    assert lines == ["Lobby: 1 clip(s) of your marked moments saved in the Clips folder."], lines
+    assert "l2" not in r.idx and not Path(l2.path).exists()
+    from pcs_i18n import tx, set_language
+    try:
+        set_language("fr")
+        assert tx(lines[0]) == "Lobby : 1 clip(s) de tes moments marqués enregistrés dans le dossier Clips."
+    finally:
+        set_language("en")
 
 
 def test_scan_resumes_from_finished_chunks():
@@ -6500,6 +6745,82 @@ def PROBE_FILTER_OK(SCAN):
     import inspect
     src = inspect.getsource(SCAN.keyframes)
     return "select='isnan(prev_selected_t)+gte(t-prev_selected_t," in src and "if every > 0 else ''" in src
+
+
+def test_hub_told_of_wildcard_label():
+    """Coach, 5 Dec 2026 (answer 101): a recording labelled Wildcard by hand after its scan leaves the hub's pages
+    (hub `PUT /api/scans/<id>/label {"label": "wildcard" | null}`). The app finds its own newest scan of that recording,
+    tells the hub, keeps the change while the hub can't be reached (1, 2, 4, 8, then 15 min), quietly gives up on an
+    older hub (404 / 405), asks again later when the scan isn't on the hub yet, and drops it after 7 days."""
+    from pcs_recorder import hub, hublabels as HL
+    assert HL.told("ranked", "wildcard") == (True, "wildcard") and HL.told(None, "wildcard") == (True, "wildcard")
+    assert HL.told("wildcard", None) == (True, None) and HL.told("wildcard", "scrims") == (True, None)
+    assert HL.told("ranked", "pubs") == (False, None) and HL.told("wildcard", "wildcard") == (False, None)
+    HL.FILE.unlink(missing_ok=True)
+
+    class R:
+        def __init__(self, code, data=None):
+            self.status_code, self._d, self.headers = code, data, {}
+
+        def json(self):
+            return self._d
+    rows = [{"id": 5, "kind": "scan", "recording": "Apex Legends_x", "uploader": "Moe"},
+            {"id": 9, "kind": "scan", "recording": "Apex Legends_x", "uploader": "moe "},      # newer scan, same player
+            {"id": 12, "kind": "scan", "recording": "Apex Legends_x", "uploader": "Zed"},      # a teammate's
+            {"id": 13, "kind": "feed", "recording": "Apex Legends_x", "uploader": "Moe"},
+            {"id": 14, "kind": "scan", "recording": "Apex Legends_y", "uploader": "Moe"}]
+    calls = []
+
+    def req(put_code=200):
+        def request(url, method, path, **kw):
+            calls.append((method, path, kw.get("json")))
+            return R(200, rows) if method == "GET" else R(put_code, {"scan_id": 9})
+        return request
+    assert HL.scan_id("http://h", "Moe", "Apex Legends_x", req()) == 9
+    assert HL.scan_id("http://h", "Moe", "Apex Legends_z", req()) is None
+    calls.clear()
+    assert HL.send("http://h", "Moe", "Apex Legends_x", "wildcard", req()) == "done"
+    assert calls[-1] == ("PUT", "/api/scans/9/label", {"label": "wildcard"})
+    assert HL.send("http://h", "Moe", "Apex Legends_x", None, req())== "done" and calls[-1][2] == {"label": None}
+    assert HL.send("http://h", "Moe", "Apex Legends_x", None, req(404)) == "old"
+    assert HL.send("http://h", "Moe", "Apex Legends_x", None, req(405)) == "old"
+    assert HL.send("http://h", "Moe", "Apex Legends_z", None, req()) == "missing"
+    try:
+        HL.send("http://h", "Moe", "Apex Legends_x", None, req(500))
+        raise AssertionError("a hub error must raise")
+    except hub.HubError:
+        pass
+
+    # the queue: the latest change wins; due ones sent, the others wait their turn
+    HL.queue("C:/r/Apex Legends_x.mp4", "wildcard", now=1000.0)
+    HL.queue("C:/r/Apex Legends_y.mp4", "wildcard", now=1001.0)
+    HL.queue("C:/r/Apex Legends_x.mp4", None, now=1002.0)
+    assert {k: v["label"] for k, v in HL.pending().items()} == {"Apex Legends_x": None, "Apex Legends_y": "wildcard"}
+    assert HL.tick("", "Moe", now=1003.0, send_fn=lambda *a: "done") == []                 # no hub: nothing
+    out = []
+
+    def down(url, player, rec, label):
+        out.append(rec)
+        raise hub.HubError("no answer", "network")
+    assert HL.tick("http://h", "Moe", now=1003.0, send_fn=down) == [] and out == ["Apex Legends_y"]   # stops at once
+    e = HL.pending()["Apex Legends_y"]
+    assert e["fails"] == 1 and e["next"] == 1063.0
+    sent = []
+    ok = lambda url, player, rec, label: sent.append((rec, label)) or "done"
+    assert HL.tick("http://h", "Moe", now=1010.0, send_fn=ok) == ["Apex Legends_x"]          # y waits its minute
+    assert sent == [("Apex Legends_x", None)]
+    assert HL.tick("http://h", "Moe", now=1064.0, send_fn=lambda *a: "missing") == []       # not on the hub yet
+    assert HL.pending()["Apex Legends_y"]["next"] == 1064.0 + HL.BACKOFF[-1]
+    assert HL.tick("http://h", "Moe", now=1064.0 + 900, send_fn=lambda *a: "old") == ["Apex Legends_y"]   # old hub
+    assert HL.pending() == {}
+    HL.queue("C:/r/Apex Legends_y.mp4", "wildcard", now=0.0)
+    assert HL.tick("http://h", "Moe", now=HL.KEEP_S + 1.0, send_fn=lambda *a: 1 / 0) == ["Apex Legends_y"]   # too old
+    refused = lambda *a: (_ for _ in ()).throw(hub.HubError("key refused", "refused", 401))
+    HL.queue("C:/r/Apex Legends_y.mp4", "wildcard", now=10.0)
+    assert HL.tick("http://h", "Moe", now=20.0, send_fn=refused) == [] and HL.pending()["Apex Legends_y"]["fails"] == 0
+    HL.FILE.unlink(missing_ok=True)
+    src = (Path(__file__).resolve().parent.parent / "app" / "pcs_recorder" / "core.py").read_text(encoding="utf-8")
+    assert "hublabels.tick(self.s.hub_url, self.s.player)" in src.split("def _upload_round")[1].split("def ")[0]
 
 
 def test_server_scan_decoder_family_follows_this_pc():

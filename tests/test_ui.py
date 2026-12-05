@@ -1418,8 +1418,31 @@ def test_labels_queue_and_mics_api():
         assert call(srv, "/api/youtube/block", {"id": "nope", "action": "skip"})[0] == 500
         code, m, _ = call(srv, "/api/mics")
         assert code == 200 and m["current"] == "default" and m["devices"][0]["id"] == "default"
+        # a scanned recording labelled Wildcard by hand (or back): the hub is told later (hublabels, answer 101);
+        # other label changes and recordings without a scan: nothing; without a hub: nothing
+        from pcs_recorder import hublabels
+        hublabels.FILE.unlink(missing_ok=True)
+        auto.s.hub_url = "http://hub.test:8420"
+        call(srv, "/api/label", {"id": it["id"], "label": "wildcard"})
+        assert hublabels.pending()[v.stem]["label"] == "wildcard"
+        call(srv, "/api/label", {"id": it["id"], "label": "ranked"})
+        assert hublabels.pending()[v.stem]["label"] is None                     # back: the games come back
+        hublabels.FILE.unlink(missing_ok=True)
+        call(srv, "/api/label", {"id": it["id"], "label": "pubs"})
+        assert hublabels.pending() == {}
+        code, r, _ = call(srv, "/api/youtube/block", {"id": "k", "action": "label", "title": "wildcard"})
+        assert code == 200 and hublabels.pending()[v.stem]["label"] == "wildcard"
+        hublabels.FILE.unlink(missing_ok=True)
+        auto.s.hub_url = ""
+        call(srv, "/api/label", {"id": it["id"], "label": "ranked"})
+        assert hublabels.pending() == {}
     finally:
         srv.stop()
+        try:
+            from pcs_recorder import hublabels
+            hublabels.FILE.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 # ------------------------------------------------------------------ team hub: key, Test, uploads, Team window
@@ -3583,6 +3606,61 @@ def test_minimap_layers_and_quiet_drawing():
     css = (web / "minimap.css").read_text(encoding="utf-8")
     assert ".mm-k.note" in css and ".wt-map" in css and "@keyframes" not in css and "animation" not in css
 
+def test_minimap_revealed_ring():
+    """Map panel: the ring a ring console revealed (scan `games[].ringReveals`, map %) is drawn in green from the moment
+    the scanner first saw it, only the latest one (coach, 5 Dec 2026, question 98); older scans have none: nothing drawn.
+    Checked in the page itself: the parsed circles, which one shows at a moment, and the pixels painted on the canvas."""
+    web = Path(pcs_server.WEB)
+    js = (web / "minimap.js").read_text(encoding="utf-8")
+    assert "g.ringReveals" in js and "reveals: mmRevealAt(game.reveals, t)" in js and "t('Ring scanned')" in js
+    assert ".mm-k.reveal" in (web / "minimap.css").read_text(encoding="utf-8")
+    assert "ringReveals" in pcs_server.GAME_FIELDS                                   # passed to the page
+    b = pcs_server.Backend()
+    srv = pcs_server.Server(b)
+    srv.start()
+    try:
+        page = _Page(srv.url)                                  # skipped without Edge
+        try:
+            g = {"ringReveals": [
+                {"t": 900.0, "tLast": 930.0, "reads": 3, "cx": 40.0, "cy": 60.0, "r": 7.5, "mapX": 40.0, "mapY": 60.0,
+                 "mapR": 7.5, "ring": 3},
+                {"t": 500.0, "tLast": 520.0, "reads": 2, "cx": 45.0, "cy": 55.0, "r": 15.0, "mapX": 45.0, "mapY": 55.0,
+                 "mapR": 15.0, "rUnits": 6912, "ring": 2, "feedAt": 498.0},
+                {"t": 600.0, "mapX": None, "mapY": 1, "mapR": 1}, {"mapX": 1, "mapY": 1, "mapR": 1}, "junk", None]}
+            got = page.js(f"JSON.stringify(mmReveals({json.dumps(g)}))")
+            assert json.loads(got) == [{"t": 500, "fx": 0.45, "fy": 0.55, "fr": 0.15, "ring": 2},
+                                       {"t": 900, "fx": 0.4, "fy": 0.6, "fr": 0.075, "ring": 3}], got
+            assert page.js("mmReveals({}).length") == 0 and page.js("mmReveals({ringReveals: null}).length") == 0
+            at = lambda t: json.loads(page.js(f"JSON.stringify(mmRevealAt(mmReveals({json.dumps(g)}), {t}))"))
+            assert at(400) == [] and [c["ring"] for c in at(500)] == [2] and [c["ring"] for c in at(899)] == [2]
+            assert [c["ring"] for c in at(1500)] == [3]                                     # the latest one only
+            # painted: a 200 x 200 canvas, the whole map in view, a plain grey picture; the ring 2 circle at (90, 110)
+            # with radius 30 px: its edge green, its centre a light green over the grey, far outside unchanged
+            px = json.loads(page.js("""(() => {
+              const box = document.createElement('div'); box.style.cssText = 'position:fixed;left:0;top:0;width:200px;height:200px';
+              const cv = document.createElement('canvas'); box.appendChild(cv); document.body.appendChild(box);
+              const img = document.createElement('canvas'); img.width = img.height = 64;
+              const c2 = img.getContext('2d'); c2.fillStyle = '#808080'; c2.fillRect(0, 0, 64, 64);
+              const dpr = window.devicePixelRatio || 1;
+              const sc = {img, view: {cx: 0.5, cy: 0.5, z: 1}, t: 600, main: {pts: [], color: '#ffd60a'}, land: null, harv: [],
+                          rings: [], reveals: [{t: 500, fx: 0.45, fy: 0.55, fr: 0.15}], others: [], marks: [], hover: null};
+              mmPaint(cv, box, sc);
+              const ctx = cv.getContext('2d'), at = (x, y) => Array.from(ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data);
+              const out = {edge: at(120, 110), centre: at(90, 110), outside: at(190, 10)};
+              mmPaint(cv, box, Object.assign(sc, {reveals: []}));
+              out.none = at(90, 110); out.noneEdge = at(120, 110);
+              box.remove(); return JSON.stringify(out);
+            })()"""))
+            e, c, o = px["edge"], px["centre"], px["outside"]
+            assert e[1] > e[0] + 60 and e[1] > e[2] + 40, px                                 # green line on the edge
+            assert c[1] > c[0] and c[1] > c[2] and o[0] == o[1] == o[2], px                  # light green inside, grey out
+            assert px["none"] == px["noneEdge"] == o, px                                    # no reveal: nothing drawn
+        finally:
+            page.close()
+    finally:
+        srv.stop()
+
+
 def _edge():
     for base in (os.environ.get("ProgramFiles(x86)", ""), os.environ.get("ProgramFiles", ""), os.environ.get("LOCALAPPDATA", "")):
         p = Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
@@ -4782,6 +4860,8 @@ def test_ring_calls_from_the_hub():
     assert "ringIntel" in pcs_server.GAME_FIELDS and "ringReveals" in pcs_server.GAME_FIELDS
     js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
     assert "function ringScanEvents" in js and "/api/ringcalls?id=" in js and "ringCalls(d);" in js
+    # question 96: 15 s; older scans judged with 20 s are judged again from mapOpenAt
+    assert "const RING_MAP_OPEN_S = 15;" in js and "opened > RING_MAP_OPEN_S ? 'notOpened' : x.mapCheck" in js
     assert "t('Ring scanned · map not opened')" in js and "t('Ring scanned · not called out')" in js
     css = (Path(pcs_server.WEB) / "app.css").read_text(encoding="utf-8")
     assert ".tick.ringmiss" in css and ".tick.ringscan" in css
