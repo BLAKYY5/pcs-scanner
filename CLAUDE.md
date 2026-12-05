@@ -165,7 +165,8 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   Absent when the screen was not read (a map zoomed in on the screen: markers pinned at the edges). Check set
   `pcs-handoff\checkset\rankeddrops\` (dev 17 Nov, held 18 Nov 16.32 + 22.28, split before tuning): dev 303 / 303 enemy
   drops, held 189 / 189, none false; our drop named as the screen's "DROPPING AT" words 16 / 16 and 9 / 10 (the game
-  calls our "Jurassic" "Forbidden Zone"). Lobbies of 19 squads show 19 markers.
+  calls our "Jurassic" "Forbidden Zone": an alias of Jurassic in `pcs_maps.json` since 5 Dec 2026, coach's answer
+  to question 109, so that name resolves to Jurassic, still shown as Jurassic). Lobbies of 19 squads show 19 markers.
 - **Wildcard games are left out** (coach, 21 Nov 2026: modified maps, rings, weapons, LTMs: "just ignore their data
   altogether"). The mode is known only after the keyframe pass (the emblem is voted over the game's window), so those
   frames are still read once; then `timeline` makes no 60 fps reads for the game (no clips asked on the team server),
