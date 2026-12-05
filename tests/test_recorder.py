@@ -3765,7 +3765,7 @@ def test_inventory_reader():
     assert r['armor'] == 2 and r['backpack'] == 3, (r['armor'], r['backpack'])
     s = V.summary(r)
     assert s == {'heals': {'cell': 4, 'syringe': 6, 'medkit': 1}, 'grenades': {'frag': 1}, 'ammoStacks': {'heavy': 1},
-                 'ultAccel': 0}, s
+                 'ultAccel': 0, 'ammo': {}}, s                                  # no digits drawn: rounds unknown
     b = a.copy(); b[1368:1432] = 200                                                   # no dark bottom bar: not the screen
     assert V.read(b, 1.0) is None
     c = a.copy(); x0, y0 = V._slot_xy(0, 1); c[y0 - 20:y0 + 40, x0 + 6:x0 + 112] = 90    # a tooltip over the cell slot
@@ -3782,6 +3782,83 @@ def test_inventory_reader():
     assert inv[0]['backpack'] is None and inv[0]['armor'] == 2                       # backpack only on the last read
     assert inv[1]['heals'] == {'cell': 4, 'syringe': 6, 'medkit': 1} and inv[1]['ammoStacks'] == {'heavy': 1}
     assert games[1]['inventory'] == []
+
+
+def _draw_count(a, r, k, text):
+    """Draws an ammo count at a slot's bottom right with the reader's own digit signs (whiteness -> light grey)."""
+    import numpy as np
+    import pcs_inventory as V
+    x0, y0 = V._slot_xy(r, k)
+    signs = {}
+    for n, d in V.DIGITS:
+        signs.setdefault(n, d)
+    cells = [("units", text[-1])] + ([("tens", text[-2])] if len(text) > 1 else [])
+    for cell, ch in cells:
+        w = signs[ch]
+        x, y = x0 + V.COUNT_X[cell], y0 + V.COUNT_Y
+        a[y:y + V.COUNT_H, x:x + V.COUNT_W] = (40 + w * 170).astype(np.uint8)[..., None]
+    return a
+
+
+def test_inventory_ammo_counts():
+    """Coach, 5 Dec 2026 (question 113): the inventory reader's next step, how many rounds each ammo slot holds. The
+    digits at the slot's bottom right are read by shape (signs from our own recordings in pcs_inventory.json); a digit
+    not sure = no number. Per open of the screen `ammo` {kind: rounds}, a kind only when every slot of it was read and
+    the last two keyframes agree."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import numpy as np
+    import pcs_inventory as V
+    names = {n for n, _ in V.DIGITS}
+    assert set("0123456789") <= names and " " in names, names
+    assert all(d.shape == (V.COUNT_H, V.COUNT_W) for _, d in V.DIGITS)
+    items = [((0, 0), ('heavy', 3, 3)), ((0, 1), ('heavy', 2, 3)), ((0, 2), ('light', 3, 3)), ((0, 3), ('cell', 4, 6))]
+
+    def frame(counts):
+        a = _inventory_frame('hemlock', items)
+        for (r, k), txt in counts.items():
+            x0, y0 = V._slot_xy(r, k)
+            a[y0 + 60:y0 + 98, x0 + 70:x0 + 114] = 30                   # the slot's dark plate under the number
+            if txt:
+                _draw_count(a, r, k, txt)
+        return a
+    a = frame({(0, 0): "60", (0, 1): "45", (0, 2): "8"})
+    assert all(V.count(a, r, k) == v for (r, k), v in {(0, 0): 60, (0, 1): 45, (0, 2): 8}.items())
+    rd = V.read(a, 10.0)
+    assert sorted(map(tuple, rd['ammo'])) == [(0, 0, 'heavy', 60), (0, 1, 'heavy', 45), (0, 2, 'light', 8)], rd['ammo']
+    assert V.summary(rd)['ammo'] == {'heavy': 105, 'light': 8} and V.summary(rd)['ammoStacks'] == {'heavy': 2, 'light': 1}
+    # no number shown (dark plate): none; one slot of a kind unsure: that kind left out
+    b = frame({(0, 0): "60", (0, 1): "", (0, 2): "8"})
+    assert V.count(b, 0, 1) is None and V.summary(V.read(b, 11.0))['ammo'] == {'light': 8}
+    c = frame({(0, 0): "60", (0, 1): "45", (0, 2): "8"})
+    x0, y0 = V._slot_xy(0, 2)
+    c[y0 + 70:y0 + 90, x0 + 97:x0 + 112] = (240, 120, 40)                  # something orange over the digit
+    assert V.count(c, 0, 2) is None
+    # every digit, both cells
+    for txt in ["10", "23", "37", "49", "56", "72", "80", "99", "5"]:
+        assert V.count(frame({(0, 0): txt}), 0, 0) == int(txt), txt
+    # per game: the last two keyframes must agree
+    games = [{'tStart': 0.0, 'tEndGame': 500.0}]
+    V.attach(games, [V.read(a, 10.0), V.read(frame({(0, 0): "60", (0, 1): "45", (0, 2): "7"}), 11.0)])
+    e = games[0]['inventory'][0]
+    assert e['ammo'] == {'heavy': 105} and e['ammoStacks'] == {'heavy': 2, 'light': 1}, e    # light 8 -> 7: left out
+    old = V.read(a, 10.0); old.pop('ammo')                                   # a read without the field: no rounds
+    assert V.summary(old)['ammo'] == {}
+
+def test_inventory_hop_up_slot_on_one_keyframe_only():
+    """Found by the hub agent (5 Dec 2026): a card lists a 5th (hop-up) slot only when its frame shows; when it showed
+    on the last keyframe of an opening but not on the one before (covered), comparing the two raised IndexError and the
+    scan lost the whole recording's inventory. That slot is now left out (None), like a value that differs."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_inventory as V
+    base = {'weapons': ['r301', 'peacekeeper'], 'slots': [], 'ammo': [], 'unread': 0, 'locked': 0, 'open': 1,
+            'armor': 2, 'core': 2, 'backpack': 2}
+    four = dict(base, t=10.0, attachments=[[1, 2, 3, 4], [None, None, None, None]])
+    five = dict(base, t=11.0, attachments=[[1, 2, 3, 4, 0], [None, None, None, None]])
+    assert V._entry([four, five])['attachments'] == [[1, 2, 3, 4, None], [None, None, None, None]]
+    assert V._entry([five, four])['attachments'] == [[1, 2, 3, 4], [None, None, None, None]]
+    games = [{'tStart': 0.0, 'tEndGame': 100.0}]
+    V.attach(games, [four, five])
+    assert len(games[0]['inventory']) == 1 and games[0]['inventory'][0]['weapons'] == ['r301', 'peacekeeper']
 
 
 def test_gpu_frames_converted_like_cpu_frames():

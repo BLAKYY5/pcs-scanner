@@ -886,8 +886,16 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   slotsUnread}], one per opening (keyframes <= 3.5 s apart), from its last keyframe; a value that differs between the
   last two keyframes is left out; no slot read at all = heals etc. None. Held-out check (`pcs-handoff\checkset\checkset-inventory.json`, 30 frames of 18 Nov
   22.28, 15 Nov, 7 Nov; dev 17 Nov): no wrong value; weapons 52 / 58 (the rest covered), heal slots 140 / 146, grenade
-  slots 59 / 62, the count right on all 204 heal / grenade slots read, ammo kind 58 / 68, armour / core / backpack 30 / 29 / 30 all right. Not read yet: ammo
-  amounts (the count digits), attachment kinds, survival item, legend upgrade tree.
+  slots 59 / 62, the count right on all 204 heal / grenade slots read, ammo kind 58 / 68, armour / core / backpack 30 / 29 / 30 all right.
+  **Ammo rounds** (5 Dec 2026, coach's answer to question 113, `count`): the number at an ammo slot's bottom right,
+  right-aligned (units digit x 97..111, tens x 80..94, rows 69..90 of the slot), light grey pixels as whiteness 0..1,
+  each cell against `countDigits` signs (mean of our 17 Nov dev frames per digit and cell, 1 px search; ' ' = empty tens
+  cell), accepted <= `COUNT_ACCEPT` 0.09 and `COUNT_MARGIN` 0.02 ahead of another digit, else no number. Each read's
+  `ammo` = [[row, col, kind, rounds | None]]; per opening `ammo` {kind: rounds}, a kind only when every slot of it was
+  read and the last two keyframes agree. Check (`pcs-handoff\checkset\inventory\ammo-counts\`, truths read by eye on every
+  held ammo slot crop, 18 Nov 22.28 / 15 Nov / 7 Nov, split as above, before scoring; signs and limits set on dev):
+  295 / 295 numbers right, none wrong, 5 slots showing no number left unread. Stacks seen: up to 80 (7 Nov light /
+  heavy), 60 (later), shotgun 20; no 3-digit count. Not read yet: attachment kinds, survival item, legend upgrade tree.
 - **Minimap position** (`pcs_minimap.py`): where the player is, every few seconds, without the debug overlay (only
   the coach has it). The HUD minimap (top left, 16:9, centre (226.5, 226) at 1440p) is north-up (only the arrow
   turns) and its centre is the player. Its zoom is one of a few fixed levels, the same world scale on every map:
