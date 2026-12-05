@@ -1,6 +1,6 @@
 /* Map panel of the review player: the game's own minimap with the player's path in the game on screen, a marker at
-   the video's moment, the landing spot, the harvesters, the ring circles (when the scan has `ringCircles`), our kill
-   feed events and the coach's notes placed where the player was, and (Squad switch) the teammates' paths from the
+   the video's moment, the landing spot, the harvesters, the ring circles (when the scan has `ringCircles`), the ring a
+   ring console revealed (`ringReveals`, green), our kill feed events and the coach's notes placed where the player was, and (Squad switch) the teammates' paths from the
    team hub. Also the map of Watch together (wtMapSetup / wtMapTick, called from session.js).
    Loaded after app.js (uses $, esc, api, TOKEN, page, pageArg, RV, gameAt, seek, mapName, poiName, poiTitle, fmtT, feedSide,
    feedEvent).
@@ -37,7 +37,7 @@ function minimapSetup(d, v) {
       <button class="btn small ghost" id="mmHide" title="${t('Hide the map (M)')}">${t('Hide')}</button></div>
     <div class="mm-box" id="mmBox"><canvas id="mmCv"></canvas><div class="mm-msg" id="mmMsg" hidden></div></div>
     <div class="mm-squad faint" id="mmSquad" hidden></div>
-    <div class="mm-legend faint" id="mmLegend"><span><i class="mm-k now"></i>${t('Now')}</span><span><i class="mm-k land"></i>${t('Landing')}</span><span><i class="mm-k harv"></i>${t('Harvester')}</span><span><i class="mm-k ring"></i>${t('Ring')}</span><span><i class="mm-k care"></i>${t('Care package')}</span><span><i class="mm-k sh"></i>${t('Stronghold')}</span><span><i class="mm-k kill"></i>${t('Knock / kill')}</span><span><i class="mm-k down"></i>${t('We went down')}</span><span><i class="mm-k note"></i>${t('Coach note')}</span><span>${t('Click the path or a mark to go there · wheel to zoom · drag to move')}</span></div>`;
+    <div class="mm-legend faint" id="mmLegend"><span><i class="mm-k now"></i>${t('Now')}</span><span><i class="mm-k land"></i>${t('Landing')}</span><span><i class="mm-k harv"></i>${t('Harvester')}</span><span><i class="mm-k ring"></i>${t('Ring')}</span><span><i class="mm-k reveal"></i>${t('Ring scanned')}</span><span><i class="mm-k care"></i>${t('Care package')}</span><span><i class="mm-k sh"></i>${t('Stronghold')}</span><span><i class="mm-k kill"></i>${t('Knock / kill')}</span><span><i class="mm-k down"></i>${t('We went down')}</span><span><i class="mm-k note"></i>${t('Coach note')}</span><span>${t('Click the path or a mark to go there · wheel to zoom · drag to move')}</span></div>`;
   side.prepend(box);
   // the Map button beside Theatre / Full screen
   const th = $('#rvTheatre');
@@ -174,7 +174,7 @@ function mmPath(g, info) {
   const land = L.x != null && L.y != null ? mmFrac(info, L.x, L.y) : null;
   // harvesters are read on the full map in map %: the game's minimap is framed the same way
   const harv = (g.harvesters || []).filter(h => h.x != null && h.y != null).map(h => ({fx: h.x / 100, fy: h.y / 100, ok: h.reliable !== false, poi: h.poi}));
-  return {g, info, pts, land, landPoi: L.poi || null, harv, rings: mmRings(g, info), icons: mmIcons(g)};
+  return {g, info, pts, land, landPoi: L.poi || null, harv, rings: mmRings(g, info), reveals: mmReveals(g), icons: mmIcons(g)};
 }
 
 /* care packages and strongholds read on the full map (`games[].carePackages`, `games[].strongholds`, map %): shown
@@ -231,6 +231,24 @@ function mmRings(g, info) {
 function mmRingsAt(rings, t) {
   const seen = rings.filter(c => c.t <= t && (c.until == null || c.until >= t - 1));
   return seen.slice(-2);
+}
+
+/* the ring a ring console revealed (`games[].ringReveals`, scans since 1.14: the green disc read on the full map, in map %;
+   coach, 5 Dec 2026, question 98): shown from the moment the scanner first saw it, only the latest one (a later scan
+   shows a later ring). Older scans have none: nothing is drawn. */
+function mmReveals(g) {
+  const out = [];
+  for (const c of g.ringReveals || []) {
+    if (!c || typeof c !== 'object' || typeof c.t !== 'number') continue;
+    const fx = c.mapX / 100, fy = c.mapY / 100, fr = c.mapR / 100;
+    if (![fx, fy, fr].every(Number.isFinite) || fr <= 0) continue;
+    out.push({t: c.t, fx, fy, fr, ring: c.ring ?? null});
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+function mmRevealAt(reveals, t) {
+  const seen = (reveals || []).filter(c => c.t <= t);
+  return seen.slice(-1);
 }
 
 /* where a path is at t: between two reads close in time, else none */
@@ -322,7 +340,7 @@ function mmScene() {
   const game = MM.game, t = MM.v ? MM.v.currentTime : 0, sq = MM.squad ? MM.sq[game.gi] : null;
   return {
     img: game.img, view: MM.view || (MM.view = mmDefaultView(game.pts, game.land)), t,
-    main: {pts: game.pts, color: '#ffd60a'}, land: game.land, harv: game.harv, rings: mmRingsAt(game.rings, t),
+    main: {pts: game.pts, color: '#ffd60a'}, land: game.land, harv: game.harv, rings: mmRingsAt(game.rings, t), reveals: mmRevealAt(game.reveals, t),
     others: sq && sq.lines ? sq.lines : [], marks: (game.icons || []).filter(k => k.t <= t + 0.25).concat(mmMarks(game, t)), hover: MM.hover,
     setView: v => { MM.view = v; }, setHover: h => { MM.hover = h; },
   };
@@ -387,6 +405,12 @@ function mmPaint(cv, box, sc) {
     ctx.strokeStyle = last ? 'rgba(255,255,255,.9)' : 'rgba(255,255,255,.4)'; ctx.lineWidth = last ? lw : dpr; ctx.stroke();
   });
   ctx.setLineDash([]);
+  // the revealed ring (ring console): green, as the game draws it, a light green fill inside
+  (sc.reveals || []).forEach(c => {
+    ctx.beginPath(); ctx.arc(X(c.fx), Y(c.fy), c.fr * S, 0, 2 * Math.PI);
+    ctx.fillStyle = 'rgba(76,217,100,.12)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(76,217,100,.95)'; ctx.lineWidth = lw; ctx.stroke();
+  });
   const line = (pts, color, width) => {
     if (!pts.length) return;
     ctx.beginPath();
