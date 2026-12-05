@@ -240,8 +240,8 @@ function mmReveals(g) {
   const out = [];
   for (const c of g.ringReveals || []) {
     if (!c || typeof c !== 'object' || typeof c.t !== 'number') continue;
+    if (![c.mapX, c.mapY, c.mapR].every(v => typeof v === 'number' && Number.isFinite(v)) || c.mapR <= 0) continue;   // null / 100 would be 0
     const fx = c.mapX / 100, fy = c.mapY / 100, fr = c.mapR / 100;
-    if (![fx, fy, fr].every(Number.isFinite) || fr <= 0) continue;
     out.push({t: c.t, fx, fy, fr, ring: c.ring ?? null});
   }
   return out.sort((a, b) => a.t - b.t);
