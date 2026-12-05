@@ -5194,7 +5194,8 @@ def test_firing_range_snippets_around_marks():
     key was pressed)" of each marked moment. Each mark gives 30 s before to 5 s after (overlapping ones joined), copied
     out (no re-encoding) from the keyframe at or before its start into the Clips folder (retention never touches it),
     without the voice-app track. Only once every clip is saved and its length checked does the recording count as one
-    with no game (deleted first). Lobby-only recordings with a mark stay kept whole; recordings with games unchanged."""
+    with no game (deleted first). Lobby-only recordings with a mark: clips too since 5 Dec 2026 (see
+    test_lobby_marks_keep_clips_only); recordings with games unchanged."""
     import shutil
     import subprocess
     import threading
@@ -5235,7 +5236,7 @@ def test_firing_range_snippets_around_marks():
     game = rec("game", {"games": [{"map": "SP", "mode": "ranked", "tStart": 10.0}], "firingRange": fr,
                         "perf": dict(votes, feedLines=40)}, mark)
     assert RC.wanted(youtube.scan_of(marked), marked.path)
-    assert not RC.wanted(youtube.scan_of(lobby), lobby.path) and not RC.wanted(youtube.scan_of(game), game.path)
+    assert RC.wanted(youtube.scan_of(lobby), lobby.path) and not RC.wanted(youtube.scan_of(game), game.path)
     assert not no_game(marked) and not no_game(lobby) and not no_game(game)
     # a Firing Range-only recording is in no YouTube block, also while its clips wait
     assert all("marked" not in b for b in youtube.blocks({"marked": marked, "lobby": lobby}, 100000))
@@ -5345,6 +5346,101 @@ def test_firing_range_snippets_around_marks():
                         "csv=p=0", got[0]], capture_output=True, text=True).stdout.split()
     assert len(a) == 1, a                                                         # voice-app track left out
     assert RC.done(str(v)) and not list((folder / "Clips").glob("real *.part"))   # ("my clip.part" above is not ours)
+
+
+def test_lobby_marks_keep_clips_only():
+    """Coach, 5 Dec 2026 (question 117, "clip only"): a recording of the lobby only (no game, no kill-feed line, no
+    Firing Range; the scan read it) where the player pressed the mark key keeps only a clip around each mark (30 s
+    before to 5 s after, as the Firing Range, #136), named "Lobby clip", then is deleted as a no-game recording.
+    Not clipped: a recording with games, one with a kill-feed line (doubtful: could be a game), one whose scan read
+    nothing (failed scan). A Firing Range-only recording without the debug overlay (players: nothing votes there) is a
+    read, not a failed scan."""
+    from pcs_recorder import rangeclips as RC, youtube
+    from pcs_recorder.core import no_game, read_nothing
+    votes = {"layoutVotes": {"16:9": 40}}
+    fr = [{"t0": 5.0, "t1": 118.0, "reads": 100}]
+    assert RC.kind({"games": [], "perf": dict(votes, feedLines=0)}) == "lobby"
+    assert RC.kind({"games": [], "firingRange": fr, "perf": dict(votes, feedLines=2, feedLinesFiringRange=2)}) == "range"
+    assert RC.kind({"games": [], "firingRange": fr, "perf": {"feedLines": 0, "layoutVotes": {"16:9": 0}}}) == "range"
+    assert RC.kind({"games": [], "perf": dict(votes, feedLines=1)}) is None                 # a feed line: maybe a game
+    assert RC.kind({"games": [], "perf": {"feedLines": 0, "layoutVotes": {"16:9": 0, "4:3": 0}}}) is None   # read nothing
+    assert RC.kind({"games": [{"map": "SP"}], "perf": dict(votes, feedLines=0)}) is None
+    assert RC.kind(None) is None and RC.kind({"games": [], "perf": {"feedLines": "x"}}) is None
+    assert RC.clip_name(r"C:\r\Apex Legends_1.mp4", 70.0, 105.0, RC.LOBBY_NAME) == "Apex Legends_1 Lobby clip 1m10s-1m45s.mp4"
+
+    folder = TMP / f"lobbysnip-{time.time_ns()}"
+    folder.mkdir()
+
+    def rec(name, scan, events):
+        v = folder / f"{name}.mp4"
+        v.write_bytes(b"\0" * 10)
+        (v.with_suffix(".scan")).mkdir()
+        (v.with_suffix(".scan") / f"{name}.scan.json").write_text(json.dumps(scan))
+        v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "discord", "mic"], "events": events}))
+        old = time.time() - 3 * 86400
+        os.utime(v, (old, old))
+        return retention.Entry(path=str(v), started=old, status="uploaded")
+    mark = [{"t": 100.0, "kind": "mark"}, {"t": 110.0, "kind": "mark"}]
+    lobby = rec("lobby", {"games": [], "perf": dict(votes, feedLines=0)}, mark)
+    plain = rec("plain", {"games": [], "perf": dict(votes, feedLines=0)}, [])
+    doubt = rec("doubt", {"games": [], "perf": dict(votes, feedLines=1)}, mark)
+    blind = rec("blind", {"games": [], "perf": {"feedLines": 0, "layoutVotes": {"16:9": 0}}}, mark)
+    range0 = rec("range0", {"games": [], "firingRange": fr, "perf": {"feedLines": 0, "layoutVotes": {"16:9": 0}}}, mark)
+    assert RC.wanted(youtube.scan_of(lobby), lobby.path) and not no_game(lobby)        # kept until its clips are saved
+    assert no_game(plain) and not RC.wanted(youtube.scan_of(plain), plain.path)        # no mark: deleted first, as before
+    assert not RC.wanted(youtube.scan_of(doubt), doubt.path) and not no_game(doubt)
+    assert read_nothing(blind) and not RC.wanted(youtube.scan_of(blind), blind.path) and not no_game(blind)
+    assert not read_nothing(range0) and RC.wanted(youtube.scan_of(range0), range0.path)
+
+    cuts = []
+
+    def fake_run(cmd):
+        cuts.append(cmd)
+        Path(cmd[-1]).write_bytes(b"clip")
+    got = RC.make(lobby.path, run=fake_run, length=lambda p: 600.0 if p == lobby.path else 45.5,
+                  near=lambda p, t: (0.0, [t - 0.5]))
+    assert [Path(p).name for p in got] == ["lobby Lobby clip 1m10s-1m55s.mp4"], got           # two marks joined
+    c = cuts[0]
+    assert c[c.index("-ss") + 1] == "69.500" and c[c.index("-to") + 1] == "115.000"
+    assert "0:a:1?" not in c and "0:a:0?" in c and "0:a:2?" in c                              # no voice-app track
+    assert json.loads(RC.done_file(lobby.path).read_text())["kind"] == "lobby"
+    assert RC.done(lobby.path) and no_game(lobby) and not RC.wanted(youtube.scan_of(lobby), lobby.path)
+    # retention: the full recording goes as a no-game one, the clip stays
+    lobby.nogame = no_game(lobby)
+    removed = retention.enforce({"l": lobby}, keep_days=30, max_gb=100, nogame_keep_h=24)
+    assert [n for n, _ in removed] == ["lobby.mp4"] and Path(got[0]).exists()
+    (folder / "Clips" / "x Lobby clip 0m01s-0m02s.part").write_bytes(b"x")
+    assert RC.clean_parts([str(folder)]) == 1
+
+    # the recorder: "Lobby: n clip(s) ..." in Activity, then deleted at once with "delete at once"
+    s = settings.Settings(player="Moe", folder=str(folder))
+    lines = []
+
+    class UI(FakeUI):
+        def activity(self, text):
+            lines.append(text)
+    r = Recorder(s, FakeOBS(folder), FakeHub(), UI(), fake_scan, is_apex_running=lambda: False)
+    l2 = rec("l2", {"games": [], "perf": dict(votes, feedLines=0)}, mark)
+    r.idx = {"l2": l2}
+    queued = []
+
+    class W:
+        def add(self, v):
+            queued.append(v)
+    r.range_worker = W()
+    r.resume_range_clips()
+    assert queued == [l2.path]
+    RC.done_file(l2.path).write_text(json.dumps({"clips": ["c.mp4"], "kind": "lobby"}))
+    s.nogame_keep_h = 0
+    r._range_done(l2.path, ["c.mp4"])
+    assert lines == ["Lobby: 1 clip(s) of your marked moments saved in the Clips folder."], lines
+    assert "l2" not in r.idx and not Path(l2.path).exists()
+    from pcs_i18n import tx, set_language
+    try:
+        set_language("fr")
+        assert tx(lines[0]) == "Lobby : 1 clip(s) de tes moments marqués enregistrés dans le dossier Clips."
+    finally:
+        set_language("en")
 
 
 def test_scan_resumes_from_finished_chunks():
