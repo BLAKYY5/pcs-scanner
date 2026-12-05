@@ -4837,6 +4837,8 @@ def test_ring_calls_from_the_hub():
     assert "ringIntel" in pcs_server.GAME_FIELDS and "ringReveals" in pcs_server.GAME_FIELDS
     js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
     assert "function ringScanEvents" in js and "/api/ringcalls?id=" in js and "ringCalls(d);" in js
+    # question 96: 15 s; older scans judged with 20 s are judged again from mapOpenAt
+    assert "const RING_MAP_OPEN_S = 15;" in js and "opened > RING_MAP_OPEN_S ? 'notOpened' : x.mapCheck" in js
     assert "t('Ring scanned · map not opened')" in js and "t('Ring scanned · not called out')" in js
     css = (Path(pcs_server.WEB) / "app.css").read_text(encoding="utf-8")
     assert ".tick.ringmiss" in css and ".tick.ringscan" in css

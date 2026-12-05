@@ -3181,7 +3181,8 @@ def test_ring_console_reveal_line():
 def test_ring_console_who_and_map_open():
     """Who used the console: "You revealed..." (the shape of "You", 74-77 px before the fixed words) = the recording
     player, a wider name = a teammate, a first word running into the picture's edge = unsure; ring_intel keeps the
-    answer of the captures. Then: did the player open the full map within 20 s (or while using the console)? A line
+    answer of the captures. Then: did the player open the full map within 15 s (coach, 5 Dec 2026, question 96; was
+    20 s) (or while using the console)? A line
     seen while dead is the spectated player's feed (their "You")."""
     import numpy as np
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
@@ -3217,6 +3218,11 @@ def test_ring_console_who_and_map_open():
     assert got == [(100.0, 'opened', 95.0), (200.0, 'notOpened', 230.0), (300.0, 'notOpened', 780.0), (590.0, 'died', 780.0),
                    (650.0, 'dead', 780.0), (720.0, 'notOpened', 780.0), (850.0, 'dead', None)], got
     assert g['ringIntel'][4].get('spectatedYou') and 'spectatedYou' not in g['ringIntel'][5]
+    # the window: 15 s (question 96): a map opened 14 s after the line counts, 17 s after does not
+    assert pcs_ring.MAP_OPEN_S == 15.0
+    g2 = {'tStart': 0.0, 'tEndGame': 900.0, 'ringIntel': [{'t': 100.0}, {'t': 400.0}]}
+    pcs_ring.check_map_opens([g2], [114.0, 417.0])
+    assert [(x['mapCheck'], x['mapOpenAt']) for x in g2['ringIntel']] == [('opened', 114.0), ('notOpened', 417.0)]
 
 
 def test_highlights_key_plays():

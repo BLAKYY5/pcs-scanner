@@ -3,7 +3,7 @@ ring goes? (coach's decisions 21 Nov 2026, question 2)
 
 The scan gives each feed reveal line ("<name> revealed the next ring on map", `games[].ringIntel`): its time `t`, who
 used the console (`by`: 'self' = the recording player, 'mate', or none when the line could not tell) and whether the
-recording player opened the full map within 20 s (`mapCheck`, scanner pcs_ring.check_map_opens). This module adds the
+recording player opened the full map within 15 s (`mapCheck`, scanner pcs_ring.check_map_opens). This module adds the
 callout: a ring / zone word said by the player who scanned, from 10 s before the line (the console takes a few
 seconds to use) to 30 s after it, in the comms transcripts we may read:
 - the player's own transcript (`<rec>.comms.json`, made only with their own yes: `transcript_consent`);
