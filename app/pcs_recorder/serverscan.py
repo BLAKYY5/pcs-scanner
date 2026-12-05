@@ -12,6 +12,14 @@ back; the hub runs the same scanner at low priority (hub/scanjobs.py). Same resu
 - **Fallback**: anything wrong (hub off or old, worker off, refused, failed, no answer for too long) and the scan
   runs on this PC as before. A scan never waits more than `WAIT_S` in the hub's queue.
 
+- **Scrim and ranked only** (coach, 5 Dec 2026, question 100: "scan on the pc first for the gamemode, isolate the
+  scrim and ranked games, disregard everything else for the server"): before anything is made or sent, this PC reads
+  the recording's game modes (`pcs_scan.mode_probe`: one keyframe every 3 s, the scanner's own mode signs only, about
+  a minute per 40 minutes of recording). Sent only when every game it sees is a scrim or ranked game and there is no
+  Firing Range time; pubs, Wildcard, another playlist, a game whose mode can't be read, Firing Range time, no game at
+  all, or a probe that fails: scanned on this PC, nothing sent. The answer is kept (server-scan.json) so a scan
+  stopped by Apex doesn't read it again.
+
 It runs inside the headless scan process (`pcs_app.py --scan`), so the recorder stops it when Apex starts, like a
 local scan: nothing is uploaded while Apex runs. The upload goes on where it stopped the next time (hub-uploads.json),
 and a job already on the hub is picked up again (server-scan.json in the results folder).
@@ -89,6 +97,12 @@ def scanner_version() -> str:
     return pcs_scan.VERSION
 
 
+def probe_modes(video: str) -> dict:
+    """The recording's game modes, read on this PC (pcs_scan.mode_probe). -> {send, why, stretches, ...}."""
+    import pcs_scan
+    return pcs_scan.mode_probe(str(video))
+
+
 def chunks_for(total: float) -> int:
     """The number of chunks this PC would cut the recording into: results depend on it."""
     import pcs_scan
@@ -120,6 +134,33 @@ class ServerScan:
         (self.out / STATE).unlink(missing_ok=True)
 
     # ------------------------------------------------------------- steps
+    def check_modes(self, probe=None) -> dict:
+        """Only scrim and ranked recordings go to the server: raises Fallback otherwise (scanned on this PC). A job
+        already on the hub was checked before it was sent; a kept answer of the same file is used again."""
+        st = self._state()
+        if st.get("job"):
+            return st.get("probe") or {}
+        try:
+            size = os.path.getsize(self.video)
+        except OSError:
+            size = None
+        kept = st.get("probe")
+        if isinstance(kept, dict) and kept.get("size") == size and "send" in kept:
+            v = kept
+        else:
+            try:
+                v = dict((probe or probe_modes)(self.video))
+            except Exception as e:                  # never sent on a doubt
+                raise Fallback(f"couldn't read the game modes first ({type(e).__name__}: {e})") from None
+            v["size"] = size
+            self._save(probe={k: v.get(k) for k in ("send", "why", "stretches", "firingRange", "frames", "seconds", "size")})
+            self.say(f"server scan: game modes read on this PC in {v.get('seconds', '?')} s: "
+                     + ", ".join(f"{x.get('verdict')}{' (' + ' '.join(x.get('signs') or []) + ')' if x.get('signs') else ''}"
+                                 for x in v.get("stretches") or []))
+        if not v.get("send"):
+            raise Fallback(f"not sent to the team server: {v.get('why') or 'not only scrim and ranked games'}")
+        return v
+
     def light(self) -> Path:
         self.work.mkdir(parents=True, exist_ok=True)
         f = self.work / self.name                   # same file name: the scanner names its results after it
@@ -190,8 +231,9 @@ class ServerScan:
             raise Fallback("the hub's scan has no results file")
         return got
 
-    def run(self) -> list[Path]:
+    def run(self, probe=None) -> list[Path]:
         self.out.mkdir(parents=True, exist_ok=True)
+        self.check_modes(probe)                     # scrim and ranked only (Fallback = this PC scans it)
         try:
             light = self.light()
         except (OSError, subprocess.SubprocessError) as e:
@@ -243,15 +285,16 @@ class ServerScan:
         self._forget()
 
 
-def scan(video: str, out: str, say=print) -> list[Path] | None:
-    """Results in `out` from the team server, or None: scan on this PC (the reason is said)."""
+def scan(video: str, out: str, say=print, probe=None) -> list[Path] | None:
+    """Results in `out` from the team server, or None: scan on this PC (the reason is said). Only recordings of
+    scrim and ranked games are sent (`ServerScan.check_modes`)."""
     on, url = wanted()
     if not on:
         return None
     s = ServerScan(video, out, url, say=say)
     try:
-        say(f"server scan: sending {Path(video).name} to the team hub")
-        return s.run()
+        say(f"server scan: reading the game modes of {Path(video).name} first (only scrim and ranked games are sent)")
+        return s.run(probe)
     except Fallback as e:
         say(f"server scan: {e}. Scanning on this PC.")
     except Exception as e:                          # never lose a scan to the server path

@@ -503,6 +503,20 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   would. Results land in the usual results folder and are sent as after a local scan. Any failure (worker off 409,
   other scanner version 409, old hub, failed job, > 3 h) = local scan at once. Checked identical to a local scan (all
   of scan.json / feed.json but perf, scannedAt) on 3 recordings, CPU and GPU decoding.
+  **Scrim and ranked only** (coach, 5 Dec 2026, question 100: "scan on the pc first for the gamemode, isolate the scrim
+  and ranked games, disregard everything else for the server"): before the light copy, `ServerScan.check_modes` runs
+  `pcs_scan.mode_probe` on this PC: one keyframe every `PROBE_EVERY` (3) s (`keyframes(every=)`: ffmpeg's `select`
+  first in the chain, the others never converted or piped; ~40-50 ms per probed keyframe on the coach's PC, ~40 s for
+  40 min of recording), the scanner's own mode signs only (legend select rank badges, banner word, drop screen, ring
+  clock, RP panel, playlist emblem, Firing Range box). Reads are cut into stretches at the pre-game screens (a gap of
+  `PROBE_GAP` 240 s starts a new one): `ok` (drop screen or a ranked sign; an unnamed emblem ignored, as `mode_seen`),
+  `other` (pubs / Wildcard named by >= 3 emblem reads or the banner word, even next to a ranked sign; an unnamed
+  playlist emblem alone), `unknown` (>= `PROBE_GAME` 10 ring clock reads and nothing names the mode), `none` (lobby).
+  Sent only with an `ok` stretch, no `other` / `unknown` and no Firing Range stretch; else Fallback = scanned here,
+  nothing made or sent, the reason in scan.log. A probe that fails = not sent. The answer is kept in
+  `server-scan.json` (`probe`, with the file size), so a scan stopped by Apex doesn't probe again. 16:9 only: a 4:3
+  stretched recording reads nothing and scans here. `pcs_scan.py --mode-probe <rec>` prints the answer. The hub is
+  unchanged (it never knew the mode; older apps still send everything).
 - **GPU and CPU decoding give the same scan** (20 Nov 2026, `pcs_hud.sw_format`): AV1 / HEVC / H.264 decoding is exact,
   so the GPU and the CPU decode the same YUV values (0 different frames, coach's RX 9070 XT d3d11va vs libdav1d). The
   differences came after: a GPU decoder hands frames over as NV12, the CPU as yuv420p, and ffmpeg's NV12 -> RGB route
