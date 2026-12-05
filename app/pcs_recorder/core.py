@@ -975,6 +975,11 @@ class Recorder:
             self._retry_hub()
         except Exception:
             log.exception("upload round failed")
+        try:                                     # Wildcard labels set by hand after a scan (hublabels.py)
+            from . import hublabels
+            hublabels.tick(self.s.hub_url, self.s.player)
+        except Exception:
+            log.exception("hub labels failed")
 
     def wait_uploads(self, timeout: float = 30) -> None:
         """Tests: wait for the upload thread started by tick()."""

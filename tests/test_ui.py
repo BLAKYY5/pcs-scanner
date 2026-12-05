@@ -1418,8 +1418,31 @@ def test_labels_queue_and_mics_api():
         assert call(srv, "/api/youtube/block", {"id": "nope", "action": "skip"})[0] == 500
         code, m, _ = call(srv, "/api/mics")
         assert code == 200 and m["current"] == "default" and m["devices"][0]["id"] == "default"
+        # a scanned recording labelled Wildcard by hand (or back): the hub is told later (hublabels, answer 101);
+        # other label changes and recordings without a scan: nothing; without a hub: nothing
+        from pcs_recorder import hublabels
+        hublabels.FILE.unlink(missing_ok=True)
+        auto.s.hub_url = "http://hub.test:8420"
+        call(srv, "/api/label", {"id": it["id"], "label": "wildcard"})
+        assert hublabels.pending()[v.stem]["label"] == "wildcard"
+        call(srv, "/api/label", {"id": it["id"], "label": "ranked"})
+        assert hublabels.pending()[v.stem]["label"] is None                     # back: the games come back
+        hublabels.FILE.unlink(missing_ok=True)
+        call(srv, "/api/label", {"id": it["id"], "label": "pubs"})
+        assert hublabels.pending() == {}
+        code, r, _ = call(srv, "/api/youtube/block", {"id": "k", "action": "label", "title": "wildcard"})
+        assert code == 200 and hublabels.pending()[v.stem]["label"] == "wildcard"
+        hublabels.FILE.unlink(missing_ok=True)
+        auto.s.hub_url = ""
+        call(srv, "/api/label", {"id": it["id"], "label": "ranked"})
+        assert hublabels.pending() == {}
     finally:
         srv.stop()
+        try:
+            from pcs_recorder import hublabels
+            hublabels.FILE.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 # ------------------------------------------------------------------ team hub: key, Test, uploads, Team window

@@ -180,6 +180,13 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   A label set by hand wins: the app passes it as `--mode` (scrim / ranked / pubs; such a scan runs on this PC, never
   on the team server); labelled Wildcard by hand = not scanned at all (status `skipped`); a hand label other than
   Wildcard on a recording with skipped games scans it again. No mic track or transcript for a Wildcard-only recording.
+  Labelled Wildcard by hand after its scan (or back from Wildcard): the hub is told (`pcs_recorder/hublabels.py`, coach's
+  answer 101, 5 Dec 2026; hub `PUT /api/scans/<id>/label {"label": "wildcard" | null}`, hub PR #109): queued by
+  `Backend.set_label` / the block label (only a scanned recording, only with a hub address; `hub-labels.json`, the
+  latest change wins), sent in the recorder's upload round (never while a game runs): the player's newest scan of
+  that recording from `GET /api/scans` (kind scan, same recording, same uploader), then the PUT. Older hub (404 / 405)
+  = done quietly; scan not on the hub yet = asked again every 15 min; no answer / hub error = 1, 2, 4, 8, then 15
+  min; dropped after 7 days.
 - **Firing Range is left out** (coach, 26 Nov 2026: "a training ground ... just don't use it in full game scans or
   analysis in general unless it's for a specific test"). Found by its settings box at the top right
   (`pcs_hud.RangePanel`, every HUD keyframe, a few slices: grey border lines top y ~70 / bottom ~165 / right x ~2495 at
