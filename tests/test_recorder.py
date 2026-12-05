@@ -3778,6 +3778,22 @@ def test_inventory_ammo_counts():
     old = V.read(a, 10.0); old.pop('ammo')                                   # a read without the field: no rounds
     assert V.summary(old)['ammo'] == {}
 
+def test_inventory_hop_up_slot_on_one_keyframe_only():
+    """Found by the hub agent (5 Dec 2026): a card lists a 5th (hop-up) slot only when its frame shows; when it showed
+    on the last keyframe of an opening but not on the one before (covered), comparing the two raised IndexError and the
+    scan lost the whole recording's inventory. That slot is now left out (None), like a value that differs."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_inventory as V
+    base = {'weapons': ['r301', 'peacekeeper'], 'slots': [], 'ammo': [], 'unread': 0, 'locked': 0, 'open': 1,
+            'armor': 2, 'core': 2, 'backpack': 2}
+    four = dict(base, t=10.0, attachments=[[1, 2, 3, 4], [None, None, None, None]])
+    five = dict(base, t=11.0, attachments=[[1, 2, 3, 4, 0], [None, None, None, None]])
+    assert V._entry([four, five])['attachments'] == [[1, 2, 3, 4, None], [None, None, None, None]]
+    assert V._entry([five, four])['attachments'] == [[1, 2, 3, 4], [None, None, None, None]]
+    games = [{'tStart': 0.0, 'tEndGame': 100.0}]
+    V.attach(games, [four, five])
+    assert len(games[0]['inventory']) == 1 and games[0]['inventory'][0]['weapons'] == ['r301', 'peacekeeper']
+
 
 def test_gpu_frames_converted_like_cpu_frames():
     """GPU decoders hand frames over as NV12, the CPU decoder as yuv420p, with the same values. ffmpeg's NV12 -> RGB

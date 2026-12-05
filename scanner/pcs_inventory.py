@@ -373,7 +373,10 @@ def _entry(op):
         return s[key].get(sub) == sp[key].get(sub)
     e = {'t': op[0]['t'], 'tEnd': last['t'], 'reads': len(op),
          'weapons': [w if (prev is None or prev['weapons'][j] == w) else None for j, w in enumerate(last['weapons'])],
-         'attachments': [[x if (prev is None or prev['attachments'][j][q] == x) else None for q, x in enumerate(A)]
+         # a slot one of the two keyframes doesn't list (a 5th hop-up slot covered on one of them) is left out (None),
+         # like a value that differs: comparing it raised IndexError and lost the recording's whole inventory
+         'attachments': [[x if (prev is None or (j < len(prev['attachments']) and q < len(prev['attachments'][j])
+                                                  and prev['attachments'][j][q] == x)) else None for q, x in enumerate(A)]
                          for j, A in enumerate(last['attachments'])]}
     for key in ('heals', 'grenades', 'ammoStacks', 'ammo'):
         e[key] = {k: v for k, v in s[key].items() if same(key, k)}
