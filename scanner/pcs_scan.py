@@ -454,11 +454,14 @@ def _read_full(f, buf):
         got += r
     return True
 
-def keyframes(path, start=0.0, end=None):
-    """Keyframes (about 1 per second) between start and end, as (time, RGB image). The images are read-only."""
+def keyframes(path, start=0.0, end=None, every=0.0):
+    """Keyframes (about 1 per second) between start and end, as (time, RGB image). The images are read-only.
+    every > 0: only one keyframe per `every` seconds is converted and handed over (the mode probe); the others are
+    dropped by ffmpeg right after decoding (no RGB conversion, no pipe)."""
     name, dec = pick_decoder(path)
     w, h = probe(path)
-    vf = HUD.sw_format(path, dec) + ('showinfo' if (w, h) == (W, H) else f'scale={W}:{H},showinfo')
+    pick = f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{every - 0.05:.2f})'," if every > 0 else ''
+    vf = pick + HUD.sw_format(path, dec) + ('showinfo' if (w, h) == (W, H) else f'scale={W}:{H},showinfo')
     cmd = ['ffmpeg', '-hide_banner', '-nostats', '-v', 'info'] + dec + ['-skip_frame', 'nokey', '-copyts'] + \
           (['-ss', f'{start:.2f}'] if start > 0 else []) + \
           ['-i', path, '-fps_mode', 'passthrough', '-vf', vf, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
@@ -655,6 +658,129 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
     perf['feedLines'] = len(feed.lines); perf['_feed'] = feed.lines; perf['_rpSeen'] = rpfeed.seen; perf['_rpLines'] = rpfeed.finish()
     perf['_votes43'] = votes[True]; perf['_votes169'] = votes[False]
     return events, samples, labels
+
+# ---------------------------------------------------------------------------------------------------- mode probe
+# Coach, 5 Dec 2026 (question 100): "scan on the pc first for the gamemode, isolate the scrim and ranked games,
+# disregard everything else for the server". Before a recording goes to the team server, this PC looks at one keyframe
+# every PROBE_EVERY seconds with the scanner's own mode signs only (no game is put together, nothing is saved):
+# legend select (rank badges), loading banner word, drop screen (the scrim one, or Ranked's dropzone screen: both mean
+# scrim or ranked), ring clock (a game is being played), ranked RP panel, playlist emblem, Firing Range box. The reads
+# are cut into stretches at each group of pre-game screens (a gap of PROBE_GAP s or more between them starts a new
+# one) and each stretch gets a verdict:
+#   'ok'      scrim or ranked: a drop screen, or a ranked sign (rank badges at legend select, banner RANKED, RP panel on
+#             >= 20 % of HUD reads with >= 3 of them); an emblem of a playlist we can't name is ignored next to these
+#             (as mode_seen: rank badges are round too, and the scrim lobby's corner is unknown);
+#   'other'   pubs or Wildcard named (emblem >= 3 reads, or the banner word), or another playlist's emblem (>= 3 reads)
+#             with no scrim / ranked sign; also a named pubs / Wildcard sign next to a ranked one (conflict);
+#   'unknown' a game was played (>= PROBE_GAME ring clock reads) and nothing names its mode;
+#   'none'    no game there (lobby, menus).
+# Sent to the server only when at least one stretch is 'ok' with a game in it (ring clock reads: a loading screen
+# alone is no game) and none is 'other' or 'unknown'. Everything else is scanned on this PC, as before: a doubt costs a local scan, never a game sent.
+# Firing Range time is allowed (coach, 6 Dec 2026, decision 120: his ranked sessions start with a Firing Range warm-up
+# in the same recording; the server scanner leaves it out anyway): every read inside a Firing Range stretch +-RANGE_PAD
+# is dropped before the stretches are judged, as the scan's drop_range does, so it never counts for or against a send.
+PROBE_EVERY = 3.0       # s between two probed keyframes (the scan's emblem reads are 3 s apart too)
+PROBE_GAP = 240.0       # s without a pre-game screen before the next one starts a new stretch
+PROBE_GAME = 10         # ring clock reads in a stretch: a game was played there
+PROBE_EMBLEM = 3        # emblem reads of one playlist in a stretch to count it (the scan's emblem vote needs 3 too)
+
+def probe_reads(frames, quiet=True):
+    """Reads of the mode signs on the given frames (16:9). -> {kind: [...]} with times."""
+    R = {'start': [], 'select': [], 'banner': [], 'drop': [], 'ring': [], 'rank': [], 'emblem': [], 'range': [], 'frames': 0}
+    legends = HUD.Legends()
+    for t, img in frames:
+        R['frames'] += 1; t = round(float(t), 2)
+        try: sel = legends.read(img)
+        except Exception: sel = None
+        bn = d = None
+        if sel:
+            R['start'].append(t)
+            if sel.get('ranked'): R['select'].append(t)
+        else:
+            try: bn = HUD.Banner.read(img)
+            except Exception: bn = None
+            if bn:
+                R['start'].append(t)
+                if bn.get('mode'): R['banner'].append((t, bn['mode']))
+            HUD.LOOSE = False
+            try: d = read_dropscreen(img, False)
+            except Exception: d = None
+            if d: R['start'].append(t); R['drop'].append(t)
+        if not (sel or d or bn):
+            try: rg = HUD.read_ring(img)
+            except Exception: rg = None
+            if rg:
+                R['ring'].append(t)
+                try: R['rank'].append((t, bool(HUD.ranked(img))))
+                except Exception: pass
+            try:
+                if HUD.RangePanel.read(img): R['range'].append(t)
+            except Exception: pass
+        if not (sel or d) or bn:
+            try: em = HUD.ModeEmblem.read(img)
+            except Exception: em = None
+            if em: R['emblem'].append((t, em[0], em[1]))
+    return R
+
+def probe_verdict(R):
+    """The mode probe's reads -> {'send': bool, 'why': text, 'stretches': [{t0, verdict, signs}], 'firingRange'}."""
+    fr = HUD.range_stretches(R.get('range') or [])
+    if fr:                  # Firing Range time is left out, never judged (decision 120, 6 Dec 2026)
+        W = range_windows(fr)
+        def out_of_range(x): return not any(a <= (x[0] if isinstance(x, (tuple, list)) else x) <= b for a, b in W)
+        R = dict(R, **{k: [x for x in (R.get(k) or []) if out_of_range(x)]
+                       for k in ('start', 'select', 'banner', 'drop', 'ring', 'rank', 'emblem')})
+    starts = sorted(set(R.get('start') or []))
+    begins = [float('-inf')]
+    last = None
+    for t in starts:
+        if last is None or t - last >= PROBE_GAP: begins.append(t)
+        last = t
+    def at(t, lead=0.0):
+        k = 0
+        for i, b in enumerate(begins):
+            if b <= t + lead: k = i
+        return k
+    S = [{'t0': None if b == float('-inf') else b, 'ring': 0, 'rank': [0, 0], 'select': 0, 'banner': {}, 'drop': 0, 'emblem': {}}
+         for b in begins]
+    for t in R.get('ring') or []: S[at(t)]['ring'] += 1
+    for t, r in R.get('rank') or []: S[at(t)]['rank'][0] += 1; S[at(t)]['rank'][1] += int(bool(r))
+    for t in R.get('select') or []: S[at(t)]['select'] += 1
+    for t in R.get('drop') or []: S[at(t)]['drop'] += 1
+    for t, m in R.get('banner') or []: b = S[at(t)]['banner']; b[m] = b.get(m, 0) + 1
+    names = {k: m for k, m, *_ in HUD.ModeEmblem.T} if HUD.ModeEmblem.T else {}
+    for t, key, mode in R.get('emblem') or []:
+        e = S[at(t, EMBLEM_BEFORE)]['emblem']; e[key] = e.get(key, 0) + 1
+    out = []
+    for s in S:
+        n, r = s['rank']
+        ranked = s['select'] > 0 or s['banner'].get('ranked', 0) > 0 or (n >= 3 and r / n >= 0.2)
+        named = {names.get(k) for k, c in s['emblem'].items() if c >= PROBE_EMBLEM and names.get(k) in ('pubs', 'wildcard')}
+        named |= {m for m in ('pubs', 'wildcard') if s['banner'].get(m)}
+        unnamed = any(c >= PROBE_EMBLEM and not names.get(k) for k, c in s['emblem'].items())
+        if named: v = 'other'
+        elif ranked or s['drop']: v = 'ok'
+        elif unnamed: v = 'other'
+        elif s['ring'] >= PROBE_GAME: v = 'unknown'
+        else: v = 'none'
+        sign = [x for x, on in (('drop', s['drop']), ('ranked', ranked), *((m, 1) for m in sorted(named)),
+                                ('other playlist', unnamed and not named), ('game', s['ring'] >= PROBE_GAME)) if on]
+        out.append({'t0': s['t0'], 'verdict': v, 'signs': sign})
+    kinds = {s['verdict'] for s in out}
+    if 'other' in kinds: why = 'a game that is not scrim or ranked (pubs, Wildcard or another playlist)'
+    elif 'unknown' in kinds: why = 'a game whose mode could not be read'
+    elif not any(x['verdict'] == 'ok' and 'game' in x['signs'] for x in out): why = 'no scrim or ranked game found'
+    else: why = ''
+    return {'send': not why, 'why': why or 'only scrim and ranked games', 'stretches': out, 'firingRange': bool(fr),
+            'frames': R.get('frames', 0)}
+
+def mode_probe(path, every=PROBE_EVERY):
+    """Which modes a recording holds, from one keyframe every `every` s (16:9 only: a 4:3 stretched recording reads
+    nothing and is never sent). -> probe_verdict's answer, plus the seconds it took."""
+    t0 = time.time()
+    v = probe_verdict(probe_reads(keyframes(path, every=every)))
+    v['seconds'] = round(time.time() - t0, 1)
+    return v
 
 def _segment(args):
     """Worker: scan one chunk of the recording (runs in its own process)."""
@@ -1044,11 +1170,15 @@ def main():
     ap.add_argument('--duration', type=float, default=0, help=argparse.SUPPRESS)      # the recording's own length
     ap.add_argument('--clips', default='', help=argparse.SUPPRESS)    # folder of 60 fps clips; missing ones -> .needs.json
     ap.add_argument('--keep-chunks', action='store_true', help=argparse.SUPPRESS)    # keep .partial for a second pass
+    ap.add_argument('--mode-probe', action='store_true', help='only say which modes the recordings hold (scrim / ranked or not), as the app does before sending one to the team server')
     A = ap.parse_args(); os.makedirs(A.out, exist_ok=True)
     global USE_HW, LAYOUT; USE_HW = not A.cpu; LAYOUT = {'auto': None, '16:9': False, '4:3': True}[A.layout]
     if A.clips: HUD.CLIPS = A.clips
     jobs = [(f, 'video') for f in A.files] + [(f, 'image') for f in A.image]
     if not jobs: ap.print_help(); return
+    if A.mode_probe:                # nothing scanned or saved: one line of JSON per recording
+        for f in A.files: print(json.dumps({'file': os.path.basename(f), **mode_probe(f)}), flush=True)
+        return
     for path, kind in jobs:
         name = os.path.splitext(os.path.basename(path))[0]
         print(f'Scanning {name} ...', flush=True)

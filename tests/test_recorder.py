@@ -6513,6 +6513,12 @@ def _ss_patch(serverscan, **kw):
     return undo
 
 
+def _SS_RANKED(video):
+    """The mode probe's answer for a recording of ranked games only (sent to the server)."""
+    return {"send": True, "why": "only scrim and ranked games", "stretches": [{"t0": 100.0, "verdict": "ok",
+            "signs": ["ranked", "game"]}], "firingRange": False, "frames": 20, "seconds": 0.1}
+
+
 def _ss_run(runs):
     def run(cmd, timeout=900):
         runs.append(cmd)
@@ -6532,7 +6538,8 @@ def test_server_scan_round_trip_with_clips():
     fake = _FakeHubForScan(files)
     runs = []
     undo = _ss_patch(serverscan, request=fake.request, send_in_parts=fake.send_in_parts, _run=_ss_run(runs),
-                     media_duration=lambda p: 3213.683, chunks_for=lambda t: 8, scanner_version=lambda: "9.9.9")
+                     media_duration=lambda p: 3213.683, chunks_for=lambda t: 8, scanner_version=lambda: "9.9.9",
+                     probe_modes=_SS_RANKED)
     try:
         got = serverscan.ServerScan(str(v), str(out), "http://hub", say=lambda m: None, sleep=lambda s: None).run()
     finally:
@@ -6562,7 +6569,7 @@ def test_server_scan_falls_back_to_this_pc():
     def off(*a, **k):
         raise hub.HubError("the team hub answered 409: off", "http", 409, code="server_scan_off")
     undo = _ss_patch(serverscan, send_in_parts=off, _run=_ss_run([]), media_duration=lambda p: 60.0,
-                     chunks_for=lambda t: 1, scanner_version=lambda: "9.9.9")
+                     chunks_for=lambda t: 1, scanner_version=lambda: "9.9.9", probe_modes=_SS_RANKED)
     try:
         st.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
         st.SETTINGS_FILE.write_text(json.dumps({"hub_url": "http://hub", "server_scan": False}), encoding="utf-8")
@@ -6611,6 +6618,158 @@ def test_server_scan_picks_up_its_job_after_a_stop():
         undo()
     assert [p.name for p in got] == ["rec.scan.json"]
     assert not [c for c in fake.calls if c[0] == "upload"]
+
+
+def test_server_scan_only_scrim_and_ranked():
+    """Coach, 5 Dec 2026 (question 100): "scan on the pc first for the gamemode, isolate the scrim and ranked games,
+    disregard everything else for the server". This PC reads the modes first (pcs_scan.mode_probe); anything but
+    scrim / ranked games only (pubs, Wildcard, another playlist, a game it can't name, no game, a probe that fails)
+    is scanned here and nothing is made or sent. The answer is kept for the same file. Coach, 6 Dec 2026 (decision
+    120): Firing Range time is allowed (his ranked sessions start with a warm-up there): it counts neither way."""
+    import json
+    from pcs_recorder import serverscan
+    SCAN = _scanner()
+    import pcs_hud as HUD
+    pubs, wild, other = "0x3917D11A174C728A", "0x89ACA90DA52C6EF4", "0xCBE63EB0CA36D9A4"
+    names = {k: m for k, m, *_ in HUD.ModeEmblem.T}
+    assert names[pubs] == "pubs" and names[wild] == "wildcard" and names[other] is None    # the emblem table's names
+
+    def R(**kw):
+        r = {"start": [], "select": [], "banner": [], "drop": [], "ring": [], "rank": [], "emblem": [], "range": [], "frames": 1}
+        r.update(kw)
+        return r
+
+    def game(t0, n=60):                       # ring clock reads every 3 s from t0 + 200
+        return [t0 + 200 + 3 * i for i in range(n)]
+    ranked1 = dict(start=[1000.0, 1003.0, 1050.0], banner=[(1000.0, "ranked")], select=[1050.0])
+    v = SCAN.probe_verdict(R(ring=game(1000), **ranked1))
+    assert v["send"] and [s["verdict"] for s in v["stretches"]] == ["none", "ok"], v
+    # ranked by the RP panel alone (>= 20 % of the HUD reads)
+    rank = [(t, i % 4 == 0) for i, t in enumerate(game(1000))]
+    assert SCAN.probe_verdict(R(start=[1000.0], ring=game(1000), rank=rank))["send"]
+    assert not SCAN.probe_verdict(R(start=[1000.0], ring=game(1000), rank=[(t, False) for t in game(1000)]))["send"]
+    # scrim: the drop screen; an emblem we can't name next to it is ignored (as the scan's mode_seen)
+    em = [(1100.0 + 3 * i, other, None) for i in range(20)]
+    v = SCAN.probe_verdict(R(start=[1000.0], drop=[1000.0], ring=game(1000), emblem=em))
+    assert v["send"] and v["stretches"][1]["signs"] == ["drop", "other playlist", "game"], v
+    # ... but alone it is another playlist: not sent
+    v = SCAN.probe_verdict(R(start=[1000.0], ring=game(1000), emblem=em))
+    assert not v["send"] and v["stretches"][1]["verdict"] == "other" and "another playlist" in v["why"], v
+    # a ranked game, then a Wildcard game (emblem from 150 s before its loading screen): not sent
+    wc = [(5000.0 - 120 + 3 * i, wild, "wildcard") for i in range(100)]
+    v = SCAN.probe_verdict(R(start=[1000.0, 5000.0], ring=game(1000) + game(5000), emblem=wc, **{k: v for k, v in ranked1.items() if k != "start"}))
+    assert not v["send"] and [s["verdict"] for s in v["stretches"]] == ["none", "ok", "other"], v
+    # pubs by the banner word; a single stray emblem read is not enough to block
+    assert not SCAN.probe_verdict(R(start=[1000.0], banner=[(1000.0, "pubs")], ring=game(1000)))["send"]
+    one = [(1500.0, pubs, "pubs"), (1503.0, pubs, "pubs")]
+    assert SCAN.probe_verdict(R(ring=game(1000), emblem=one, **ranked1))["send"]
+    # a pubs emblem in a ranked stretch: a conflict, never sent
+    assert not SCAN.probe_verdict(R(ring=game(1000), emblem=[(1500.0 + 3 * i, pubs, "pubs") for i in range(5)], **ranked1))["send"]
+    # a game nothing names (unknown): not sent; lobby time without a game: no matter
+    v = SCAN.probe_verdict(R(start=[1000.0, 5000.0], ring=game(1000) + game(5000), banner=[(1000.0, "ranked")]))
+    assert not v["send"] and "could not be read" in v["why"] and v["stretches"][2]["verdict"] == "unknown", v
+    assert SCAN.probe_verdict(R(ring=game(1000) + [10.0, 13.0], **ranked1))["send"]          # 2 clock reads: no game
+    # Firing Range time (decision 120, 6 Dec 2026): allowed next to scrim / ranked games, and nothing read inside it
+    # counts (a ring clock or an unnamed emblem read there would otherwise make an 'unknown' / 'other' stretch)
+    fr = [float(t) for t in range(80, 870, 3)]
+    v = SCAN.probe_verdict(R(ring=game(1000), range=fr, **ranked1))
+    assert v["send"] and v["firingRange"] and v["why"] == "only scrim and ranked games", v
+    stray = dict(ring=[100.0 + 3 * i for i in range(40)] + game(1000), emblem=[(300.0 + 3 * i, other, None) for i in range(10)])
+    v = SCAN.probe_verdict(R(range=fr, **stray, **ranked1))
+    assert v["send"] and [s["verdict"] for s in v["stretches"]] == ["none", "ok"], v
+    v = SCAN.probe_verdict(R(**stray, **ranked1))                                  # the same reads outside a Firing Range
+    assert not v["send"], v
+    # ...but it never makes a send on its own: Firing Range only, or Firing Range + pubs / an unknown game, stay here
+    v = SCAN.probe_verdict(R(range=fr))
+    assert not v["send"] and v["why"] == "no scrim or ranked game found", v
+    v = SCAN.probe_verdict(R(start=[1000.0], banner=[(1000.0, "pubs")], ring=game(1000), range=fr))
+    assert not v["send"] and "pubs" in v["why"], v
+    v = SCAN.probe_verdict(R(start=[1000.0, 5000.0], ring=game(1000) + game(5000), banner=[(1000.0, "ranked")], range=fr))
+    assert not v["send"] and "could not be read" in v["why"], v
+    # nothing at all: not sent
+    v = SCAN.probe_verdict(R())
+    assert not v["send"] and v["why"] == "no scrim or ranked game found"
+    v = SCAN.probe_verdict(R(start=[50.0], banner=[(50.0, "ranked")]))      # a ranked loading screen, no game played
+    assert not v["send"] and v["why"] == "no scrim or ranked game found" and v["stretches"][1]["verdict"] == "ok", v
+    # the probe reads only one keyframe every 3 s: ffmpeg's select filter, the normal scan unchanged
+    assert PROBE_FILTER_OK(SCAN)
+
+    # the app: not sent = nothing made, nothing sent, scanned here; the answer kept for the same file
+    folder = TMP / f"ssm-{time.time_ns()}"
+    folder.mkdir()
+    rec = folder / "rec.mp4"
+    rec.write_bytes(b"x" * 100)
+    fake = _FakeHubForScan({"rec.scan.json": b"{}"})
+    fake.status = "done"
+    runs, probes, said = [], [], []
+
+    def pubs_only(video):
+        probes.append(video)
+        return {"send": False, "why": "a game that is not scrim or ranked (pubs, Wildcard or another playlist)",
+                "stretches": [{"t0": 50.0, "verdict": "other", "signs": ["pubs", "game"]}], "seconds": 1.0}
+    undo = _ss_patch(serverscan, request=fake.request, send_in_parts=fake.send_in_parts, _run=_ss_run(runs),
+                     media_duration=lambda p: 60.0, chunks_for=lambda t: 1, scanner_version=lambda: "9.9.9")
+    try:
+        out = folder / "o1"
+        for _ in range(2):
+            try:
+                serverscan.ServerScan(str(rec), str(out), "http://hub", say=said.append, sleep=lambda s: None).run(pubs_only)
+                raise AssertionError("a pubs recording must not go to the server")
+            except serverscan.Fallback as e:
+                assert "not sent to the team server" in str(e) and "pubs" in str(e), e
+        assert len(probes) == 1 and runs == [] and fake.calls == [], (probes, runs, fake.calls)   # read once, nothing sent
+        assert json.loads((out / serverscan.STATE).read_text())["probe"]["send"] is False
+        assert any("game modes read on this PC" in m and "other (pubs game)" in m for m in said), said
+        rec.write_bytes(b"x" * 200)                                         # another file: read again
+        try:
+            serverscan.ServerScan(str(rec), str(out), "http://hub", say=said.append, sleep=lambda s: None).run(pubs_only)
+        except serverscan.Fallback:
+            pass
+        assert len(probes) == 2
+        # an answer kept by the first version of this rule ("Firing Range time") is read again (decision 120)
+        o5 = folder / "o5"; o5.mkdir()
+        (o5 / serverscan.STATE).write_text(json.dumps({"probe": {"send": False, "why": "Firing Range time",
+                                                                  "size": rec.stat().st_size}}), encoding="utf-8")
+        try:
+            serverscan.ServerScan(str(rec), str(o5), "http://hub", say=said.append, sleep=lambda s: None).run(pubs_only)
+        except serverscan.Fallback as e:
+            assert "pubs" in str(e), e
+        assert len(probes) == 3
+
+        def broken(video):
+            raise RuntimeError("ffmpeg stopped")
+        try:
+            serverscan.ServerScan(str(rec), str(folder / "o2"), "http://hub", say=said.append, sleep=lambda s: None).run(broken)
+            raise AssertionError("a failed probe must not send")
+        except serverscan.Fallback as e:
+            assert "couldn't read the game modes first" in str(e)
+        assert runs == [] and fake.calls == []
+        # scrim / ranked only: sent as before
+        got = serverscan.ServerScan(str(rec), str(folder / "o3"), "http://hub", say=said.append, sleep=lambda s: None).run(_SS_RANKED)
+        assert [p.name for p in got] == ["rec.scan.json"] and [c[0] for c in fake.calls][:1] == ["upload"] and len(runs) == 1
+        # serverscan.scan(): the reason said, None = this PC scans it
+        from pcs_recorder import settings as st
+        keep = st.SETTINGS_FILE.read_text(encoding="utf-8") if st.SETTINGS_FILE.exists() else None
+        try:
+            st.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            st.SETTINGS_FILE.write_text(json.dumps({"hub_url": "http://hub", "server_scan": True}), encoding="utf-8")
+            said.clear()
+            assert serverscan.scan(str(rec), str(folder / "o4"), say=said.append, probe=pubs_only) is None
+            assert "only scrim and ranked games are sent" in said[0] and "Scanning on this PC" in said[-1], said
+        finally:
+            if keep is None:
+                st.SETTINGS_FILE.unlink(missing_ok=True)
+            else:
+                st.SETTINGS_FILE.write_text(keep, encoding="utf-8")
+    finally:
+        undo()
+
+
+def PROBE_FILTER_OK(SCAN):
+    """keyframes(every=3): the select filter first in the chain, before any format change; every=0: as before."""
+    import inspect
+    src = inspect.getsource(SCAN.keyframes)
+    return "select='isnan(prev_selected_t)+gte(t-prev_selected_t," in src and "if every > 0 else ''" in src
 
 
 def test_hub_told_of_wildcard_label():
