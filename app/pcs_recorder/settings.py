@@ -86,7 +86,8 @@ class Settings:
     hk_mute_discord: str = "ctrl+alt+2"
     hk_mute_mic: str = "ctrl+alt+3"
     hk_mark: str = "ctrl+alt+m"                        # "mark this moment" for the review
-    hk_sounds: bool = True                             # short beep when a hotkey is used
+    hk_sounds: bool = True                             # short soft sound when a hotkey is used (chimes.py)
+    hk_sound_volume: str = "quiet"                     # quiet | normal (coach, 6 Dec 2026: softer, quiet by default)
     nogame_keep_h: int = 24                            # recordings with no game: deleted after this (0 = at once)
     min_record_min: int = 5                            # shorter sessions not kept unless Apex crashed and restarted (0 = keep all)
     yt_enabled: bool = False                           # one YouTube video per scrim block, to the team channel
@@ -140,6 +141,7 @@ class Settings:
         for k in ("hk_mute_game", "hk_mute_discord", "hk_mute_mic", "hk_mark"):
             v = (getattr(self, k) or "").strip().lower().replace(" ", "")
             setattr(self, k, v if v == "" or parse_hotkey(v) else "")
+        self.hk_sound_volume = self.hk_sound_volume if self.hk_sound_volume in ("quiet", "normal") else "quiet"
         self.yt_privacy = self.yt_privacy if self.yt_privacy in ("unlisted", "private") else "unlisted"
         self.yt_audio = self.yt_audio if self.yt_audio in ("game", "mix") else "game"
         self.yt_gap_min = max(10, min(240, int(self.yt_gap_min)))
