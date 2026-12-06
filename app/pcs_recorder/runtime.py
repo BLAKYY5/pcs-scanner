@@ -139,6 +139,7 @@ class ObsAdapter:
     def start(self):
         """Start recording. When OBS's log says it couldn't open the file (Controlled folder access, a folder it may
         not write in), OBS is closed at once: that also closes the error box OBS puts on the screen, in the game."""
+        self.obs.add_capture()                       # the picture source exists only while a game records
         at = obsmod.newest_log()
         mark = obsmod.log_size(at)
         err = None
@@ -200,7 +201,13 @@ class ObsAdapter:
         return ok
 
     def stop(self):
-        return self.obs.stop()
+        try:
+            return self.obs.stop()
+        finally:
+            try:
+                self.obs.remove_capture()
+            except Exception as e:                   # removed at the next OBS start (prepare) anyway
+                log.info("capture source not removed: %s", e)
 
     def mute(self, track: str, muted: bool) -> bool:
         return self.obs.mute(track, muted)

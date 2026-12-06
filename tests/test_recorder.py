@@ -7365,6 +7365,9 @@ def test_obs_start_failure_closes_obs():
         class O:
             rec = False
 
+            def add_capture(self):
+                pass
+
             def start(self):
                 text["t"] += "[mp4 output: 'adv_file_output'] Unable to open file 'X:/v/Apex Legends_x.mp4'\n"
 
@@ -7382,6 +7385,157 @@ def test_obs_start_failure_closes_obs():
         assert closed == [1]
     finally:
         obsmod.newest_log, obsmod.log_size, obsmod.read_log, obsmod.close, runtime.time.sleep = saved
+
+
+def test_recording_waits_for_apex_window():
+    """6 Dec 2026 (coach's PC): at launch the EA anticheat runs r5apex ~3 s, then the game starts again. Recording on
+    the process alone made a 3 s recording, stopped it, started again. Now Apex's game window must be there without a
+    break for WINDOW_STABLE_S before anything records; the anticheat run never records."""
+    from pcs_recorder import core
+    retention.INDEX_FILE.unlink(missing_ok=True)
+    s = settings.load()
+    s.folder = str(TMP / f"vids-win-{time.time_ns()}")
+    s.enabled = True
+    apex, win, now = {"on": False}, {"on": False}, {"t": 1000.0}
+    obs, ui = FakeOBS(s.folder_path), FakeUI(False)
+    r = Recorder(s, obs, FakeHub(), ui, fake_scan, is_apex_running=lambda: apex["on"], clock=lambda: now["t"],
+                 apex_window=lambda: win["on"])
+    r._final_file = lambda p, wait_s=0: p
+    stable = core.WINDOW_STABLE_S
+    # the anticheat's run: process for 3 s, a small start-up window at most (the probe says no game window)
+    apex["on"] = True; r.tick()
+    assert not obs.rec and r.current is None and r.status == "Apex is starting", r.status
+    now["t"] += 3; r.tick()
+    apex["on"] = False; now["t"] += 1; r.tick()
+    assert not obs.rec and obs.n == 0 and r.current is None and r.window_since is None
+    # a game window seen once, gone again before it was stable: the wait starts over
+    apex["on"], win["on"] = True, True; now["t"] += 12; r.tick()
+    assert not obs.rec
+    win["on"] = False; now["t"] += stable; r.tick()
+    assert not obs.rec and r.window_since is None
+    # the real game: its window holds
+    win["on"] = True; now["t"] += 3; r.tick()
+    assert not obs.rec
+    now["t"] += stable - 1; r.tick()
+    assert not obs.rec                                       # not yet
+    now["t"] += 1.5; r.tick()
+    assert obs.rec and r.status == "Recording Apex" and r.current is not None
+    # tabbed out / window gone while recording: the recording goes on (only Apex closing stops it)
+    win["on"] = False; now["t"] += 60; r.tick()
+    assert obs.rec
+    apex["on"] = False; now["t"] += 3; r.tick()
+    assert not obs.rec and obs.n == 1 and r.window_since is None
+    # a probe that fails: the process alone counts, as before
+    def broken():
+        raise OSError("no window list")
+    r.apex_window = broken
+    apex["on"] = True; now["t"] += 30; r.tick()
+    assert obs.rec
+    apex["on"] = False; now["t"] += 3; r.tick()
+    # a test's fake Apex without a probe: no wait (the default probe is only for the real detector)
+    assert Recorder(s, FakeOBS(s.folder_path), FakeHub(), FakeUI(False), fake_scan,
+                    is_apex_running=lambda: False).apex_window is None
+    assert Recorder(s, FakeOBS(s.folder_path), FakeHub(), FakeUI(False), fake_scan).apex_window is _games.apex_window
+
+
+def test_game_window_probe():
+    """games.game_window: window class, size and owner only. No such window for this test's own process."""
+    assert _games.game_window(set()) is False
+    assert _games.game_window({os.getpid()}) is False
+    assert _games.game_window({os.getpid()}, cls="NoSuchWindowClassPCS") is False
+
+
+def test_capture_source_only_while_recording():
+    """The picture source is made when a game recording starts and removed when it stops: between games our OBS has
+    nothing that looks for an Apex window (6 Dec 2026: window capture followed the anticheat's start-up window and
+    Apex's closing windows: screen flickers). The window capture matches Apex's game window by its class."""
+    from pcs_recorder import obs as obsmod, runtime
+    inputs, calls = {}, []
+
+    class C:
+        def __getattr__(self, name):
+            def f(*a, **k):
+                calls.append(name)
+                if name == "create_input":
+                    inputs[a[1]] = (a[2], a[3])
+                if name == "remove_input":
+                    inputs.pop(a[0], None)
+                if name == "get_scene_list":
+                    return type("x", (), {"scenes": [{"sceneName": obsmod.SCENE}]})()
+                if name == "get_input_list":
+                    return type("x", (), {"inputs": [{"inputName": n} for n in inputs]})()
+                if name == "get_special_inputs":
+                    return type("x", (), {})()
+                if name == "get_record_status":
+                    return type("x", (), {"output_active": calls.count("start_record") > calls.count("stop_record"),
+                                          "output_duration": 0})()
+                if name == "stop_record":
+                    return type("x", (), {"output_path": "X:/v/Apex Legends_1.mp4"})()
+            return f
+    s = settings.Settings(capture="window")
+    a = runtime.ObsAdapter(s)
+    a.obs.c = C()
+    inputs[obsmod.SOURCE] = ("window_capture", {})            # left by an older version: removed by prepare
+    a.obs.prepare(2560, 1440)
+    a.ready = True
+    assert obsmod.SOURCE not in inputs and "PCS Game" in inputs, inputs
+    saved = (obsmod.newest_log, runtime.time.sleep)
+    obsmod.newest_log = lambda: None
+    runtime.time.sleep = lambda x: None
+    try:
+        a.start()
+        kind, st = inputs[obsmod.SOURCE]
+        assert kind == "window_capture" and st["window"] == obsmod.APEX_WINDOW and st["priority"] == 0, st
+        assert st["method"] == 2 and st["cursor"] is False and st["capture_audio"] is False
+        assert a.stop() == "X:/v/Apex Legends_1.mp4"
+        assert obsmod.SOURCE not in inputs and "PCS Game" in inputs
+        # whole screen and game capture keep their sources (made at the start too)
+        for cap, want in (("display", "monitor_capture"), ("game", "game_capture")):
+            s.capture = cap
+            a.start()
+            assert inputs[obsmod.SOURCE][0] == want
+            a.stop()
+            assert obsmod.SOURCE not in inputs
+        # a removal that fails doesn't lose the recording's file
+        s.capture = "window"
+        a.start()
+        a.obs.remove_capture = lambda: (_ for _ in ()).throw(RuntimeError("OBS gone"))
+        assert a.stop() == "X:/v/Apex Legends_1.mp4"
+    finally:
+        obsmod.newest_log, runtime.time.sleep = saved
+
+
+def test_obs_window_settings_in_user_ini():
+    """OBS 31+ reads its window settings from user.ini (6 Dec 2026: OBS 33's user.ini had SysTrayWhenStarted=false;
+    our keys were only in global.ini). write_config sets them there and keeps everything else OBS wrote."""
+    from pcs_recorder import obs as obsmod
+    ui = obsmod.CONFIG / "user.ini"
+    ui.parent.mkdir(parents=True, exist_ok=True)
+    ui.write_text("\ufeff[General]\nPre19Defaults=false\nConfirmOnExit=true\n\n[BasicWindow]\nPreviewEnabled=true\n"
+                  "SysTrayEnabled=true\nSysTrayWhenStarted=false\nAlwaysOnTop=false\n\n[Appearance]\nFontScale=10\n\n"
+                  "[Basic]\nProfile=PCS\nSceneCollection=Untitled\n", encoding="utf-8")
+    obsmod.write_config(settings.Settings(folder=str(TMP / "ui")), "av1_texture_amf", 2560, 1440)
+    text = ui.read_text(encoding="utf-8")
+    import configparser
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.optionxform = str
+    cp.read_string(text)
+    bw = cp["BasicWindow"]
+    assert bw["SysTrayWhenStarted"] == "true" and bw["SysTrayMinimizeToTray"] == "true" and bw["SysTrayEnabled"] == "true"
+    assert bw["PreviewEnabled"] == "false" and bw["AlwaysOnTop"] == "false" and bw["WarnBeforeStartingRecord"] == "false"
+    assert cp["General"]["Pre19Defaults"] == "false" and cp["General"]["ConfirmOnExit"] == "true"
+    assert cp["Appearance"]["FontScale"] == "10"
+    assert cp["Basic"]["SceneCollection"] == "PCS" and cp["Basic"]["ProfileDir"] == "PCS"
+    assert text.count("SysTrayWhenStarted") == 1 and text.count("[BasicWindow]") == 1
+    # again: nothing doubles; no file yet: made with our keys
+    obsmod.write_config(settings.Settings(folder=str(TMP / "ui")), "av1_texture_amf", 2560, 1440)
+    assert ui.read_text(encoding="utf-8") == text
+    ui.unlink()
+    obsmod.write_config(settings.Settings(folder=str(TMP / "ui")), "av1_texture_amf", 2560, 1440)
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.optionxform = str
+    cp.read_string(ui.read_text(encoding="utf-8"))
+    assert cp["BasicWindow"]["SysTrayWhenStarted"] == "true" and cp["Basic"]["Profile"] == "PCS"
 
 
 def run_all(tests):
