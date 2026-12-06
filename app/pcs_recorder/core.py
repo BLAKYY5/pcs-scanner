@@ -64,16 +64,25 @@ def stop_tree(proc, wait_s: float = 10) -> None:
         root.suspend()                                   # the top first, then its children: the list is complete
     except psutil.Error:
         pass
-    try:
-        kids = root.children(recursive=True)
-    except psutil.Error:
-        kids = []
-    for p in kids:
+    # A process not yet paused may start another (the scanner starting a worker, a worker its ffmpeg) between the
+    # list and the pause: list again until a list brings nobody new. Such a worker, missed and left running, outlived
+    # the scan, found its parent gone and showed an error box (6 Dec 2026).
+    kids, seen = [], set()
+    for _ in range(5):
         try:
-            p.suspend()
+            new = [p for p in root.children(recursive=True) if p.pid not in seen]
         except psutil.Error:
-            pass
-    for p in kids:
+            new = []
+        if not new:
+            break
+        for p in new:
+            seen.add(p.pid)
+            kids.append(p)
+            try:
+                p.suspend()
+            except psutil.Error:
+                pass
+    for p in reversed(kids):                             # the workers and their ffmpeg before the scanner itself
         try:
             p.kill()
         except psutil.Error:
