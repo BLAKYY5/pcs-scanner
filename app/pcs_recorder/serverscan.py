@@ -15,8 +15,9 @@ back; the hub runs the same scanner at low priority (hub/scanjobs.py). Same resu
 - **Scrim and ranked only** (coach, 5 Dec 2026, question 100: "scan on the pc first for the gamemode, isolate the
   scrim and ranked games, disregard everything else for the server"): before anything is made or sent, this PC reads
   the recording's game modes (`pcs_scan.mode_probe`: one keyframe every 3 s, the scanner's own mode signs only, about
-  a minute per 40 minutes of recording). Sent only when every game it sees is a scrim or ranked game and there is no
-  Firing Range time; pubs, Wildcard, another playlist, a game whose mode can't be read, Firing Range time, no game at
+  a minute per 40 minutes of recording). Sent only when every game it sees is a scrim or ranked game; Firing Range
+  time and lobby / menus between games don't count against it (coach, 6 Dec 2026, decision 120: his ranked sessions
+  start with a Firing Range warm-up). Pubs, Wildcard, another playlist, a game whose mode can't be read, no game at
   all, or a probe that fails: scanned on this PC, nothing sent. The answer is kept (server-scan.json) so a scan
   stopped by Apex doesn't read it again.
 
@@ -145,7 +146,8 @@ class ServerScan:
         except OSError:
             size = None
         kept = st.get("probe")
-        if isinstance(kept, dict) and kept.get("size") == size and "send" in kept:
+        # an answer of the first version, refused for Firing Range time alone, is read again (decision 120)
+        if isinstance(kept, dict) and kept.get("size") == size and "send" in kept and kept.get("why") != "Firing Range time":
             v = kept
         else:
             try:

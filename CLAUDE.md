@@ -527,7 +527,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   `PROBE_GAP` 240 s starts a new one): `ok` (drop screen or a ranked sign; an unnamed emblem ignored, as `mode_seen`),
   `other` (pubs / Wildcard named by >= 3 emblem reads or the banner word, even next to a ranked sign; an unnamed
   playlist emblem alone), `unknown` (>= `PROBE_GAME` 10 ring clock reads and nothing names the mode), `none` (lobby).
-  Sent only with an `ok` stretch, no `other` / `unknown` and no Firing Range stretch; else Fallback = scanned here,
+  Firing Range time is allowed (coach, 6 Dec 2026, decision 120: his ranked sessions start with a Firing Range warm-up
+  in the same recording): every read inside a Firing Range stretch (`range_stretches` +-`RANGE_PAD`) is dropped before
+  the stretches are judged, so it counts neither way (a Firing Range-only recording has no game: scanned here). An
+  answer kept by the first rule ("Firing Range time") is read again.
+  Sent only with an `ok` stretch and no `other` / `unknown`; else Fallback = scanned here,
   nothing made or sent, the reason in scan.log. A probe that fails = not sent. The answer is kept in
   `server-scan.json` (`probe`, with the file size), so a scan stopped by Apex doesn't probe again. 16:9 only: a 4:3
   stretched recording reads nothing and scans here. `pcs_scan.py --mode-probe <rec>` prints the answer. The hub is

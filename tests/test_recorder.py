@@ -6623,8 +6623,9 @@ def test_server_scan_picks_up_its_job_after_a_stop():
 def test_server_scan_only_scrim_and_ranked():
     """Coach, 5 Dec 2026 (question 100): "scan on the pc first for the gamemode, isolate the scrim and ranked games,
     disregard everything else for the server". This PC reads the modes first (pcs_scan.mode_probe); anything but
-    scrim / ranked games only (pubs, Wildcard, another playlist, a game it can't name, Firing Range time, no game, a
-    probe that fails) is scanned here and nothing is made or sent. The answer is kept for the same file."""
+    scrim / ranked games only (pubs, Wildcard, another playlist, a game it can't name, no game, a probe that fails)
+    is scanned here and nothing is made or sent. The answer is kept for the same file. Coach, 6 Dec 2026 (decision
+    120): Firing Range time is allowed (his ranked sessions start with a warm-up there): it counts neither way."""
     import json
     from pcs_recorder import serverscan
     SCAN = _scanner()
@@ -6668,9 +6669,24 @@ def test_server_scan_only_scrim_and_ranked():
     v = SCAN.probe_verdict(R(start=[1000.0, 5000.0], ring=game(1000) + game(5000), banner=[(1000.0, "ranked")]))
     assert not v["send"] and "could not be read" in v["why"] and v["stretches"][2]["verdict"] == "unknown", v
     assert SCAN.probe_verdict(R(ring=game(1000) + [10.0, 13.0], **ranked1))["send"]          # 2 clock reads: no game
-    # Firing Range time anywhere: not sent; nothing at all: not sent
-    v = SCAN.probe_verdict(R(ring=game(1000), range=[float(t) for t in range(80, 870, 3)], **ranked1))
-    assert not v["send"] and v["firingRange"] and v["why"] == "Firing Range time", v
+    # Firing Range time (decision 120, 6 Dec 2026): allowed next to scrim / ranked games, and nothing read inside it
+    # counts (a ring clock or an unnamed emblem read there would otherwise make an 'unknown' / 'other' stretch)
+    fr = [float(t) for t in range(80, 870, 3)]
+    v = SCAN.probe_verdict(R(ring=game(1000), range=fr, **ranked1))
+    assert v["send"] and v["firingRange"] and v["why"] == "only scrim and ranked games", v
+    stray = dict(ring=[100.0 + 3 * i for i in range(40)] + game(1000), emblem=[(300.0 + 3 * i, other, None) for i in range(10)])
+    v = SCAN.probe_verdict(R(range=fr, **stray, **ranked1))
+    assert v["send"] and [s["verdict"] for s in v["stretches"]] == ["none", "ok"], v
+    v = SCAN.probe_verdict(R(**stray, **ranked1))                                  # the same reads outside a Firing Range
+    assert not v["send"], v
+    # ...but it never makes a send on its own: Firing Range only, or Firing Range + pubs / an unknown game, stay here
+    v = SCAN.probe_verdict(R(range=fr))
+    assert not v["send"] and v["why"] == "no scrim or ranked game found", v
+    v = SCAN.probe_verdict(R(start=[1000.0], banner=[(1000.0, "pubs")], ring=game(1000), range=fr))
+    assert not v["send"] and "pubs" in v["why"], v
+    v = SCAN.probe_verdict(R(start=[1000.0, 5000.0], ring=game(1000) + game(5000), banner=[(1000.0, "ranked")], range=fr))
+    assert not v["send"] and "could not be read" in v["why"], v
+    # nothing at all: not sent
     v = SCAN.probe_verdict(R())
     assert not v["send"] and v["why"] == "no scrim or ranked game found"
     v = SCAN.probe_verdict(R(start=[50.0], banner=[(50.0, "ranked")]))      # a ranked loading screen, no game played
@@ -6710,6 +6726,15 @@ def test_server_scan_only_scrim_and_ranked():
         except serverscan.Fallback:
             pass
         assert len(probes) == 2
+        # an answer kept by the first version of this rule ("Firing Range time") is read again (decision 120)
+        o5 = folder / "o5"; o5.mkdir()
+        (o5 / serverscan.STATE).write_text(json.dumps({"probe": {"send": False, "why": "Firing Range time",
+                                                                  "size": rec.stat().st_size}}), encoding="utf-8")
+        try:
+            serverscan.ServerScan(str(rec), str(o5), "http://hub", say=said.append, sleep=lambda s: None).run(pubs_only)
+        except serverscan.Fallback as e:
+            assert "pubs" in str(e), e
+        assert len(probes) == 3
 
         def broken(video):
             raise RuntimeError("ffmpeg stopped")

@@ -675,7 +675,10 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
 #   'unknown' a game was played (>= PROBE_GAME ring clock reads) and nothing names its mode;
 #   'none'    no game there (lobby, menus).
 # Sent to the server only when at least one stretch is 'ok' with a game in it (ring clock reads: a loading screen
-# alone is no game) and none is 'other' or 'unknown', and there is no Firing Range time. Everything else is scanned on this PC, as before: a doubt costs a local scan, never a game sent.
+# alone is no game) and none is 'other' or 'unknown'. Everything else is scanned on this PC, as before: a doubt costs a local scan, never a game sent.
+# Firing Range time is allowed (coach, 6 Dec 2026, decision 120: his ranked sessions start with a Firing Range warm-up
+# in the same recording; the server scanner leaves it out anyway): every read inside a Firing Range stretch +-RANGE_PAD
+# is dropped before the stretches are judged, as the scan's drop_range does, so it never counts for or against a send.
 PROBE_EVERY = 3.0       # s between two probed keyframes (the scan's emblem reads are 3 s apart too)
 PROBE_GAP = 240.0       # s without a pre-game screen before the next one starts a new stretch
 PROBE_GAME = 10         # ring clock reads in a stretch: a game was played there
@@ -721,6 +724,12 @@ def probe_reads(frames, quiet=True):
 
 def probe_verdict(R):
     """The mode probe's reads -> {'send': bool, 'why': text, 'stretches': [{t0, verdict, signs}], 'firingRange'}."""
+    fr = HUD.range_stretches(R.get('range') or [])
+    if fr:                  # Firing Range time is left out, never judged (decision 120, 6 Dec 2026)
+        W = range_windows(fr)
+        def out_of_range(x): return not any(a <= (x[0] if isinstance(x, (tuple, list)) else x) <= b for a, b in W)
+        R = dict(R, **{k: [x for x in (R.get(k) or []) if out_of_range(x)]
+                       for k in ('start', 'select', 'banner', 'drop', 'ring', 'rank', 'emblem')})
     starts = sorted(set(R.get('start') or []))
     begins = [float('-inf')]
     last = None
@@ -757,10 +766,8 @@ def probe_verdict(R):
         sign = [x for x, on in (('drop', s['drop']), ('ranked', ranked), *((m, 1) for m in sorted(named)),
                                 ('other playlist', unnamed and not named), ('game', s['ring'] >= PROBE_GAME)) if on]
         out.append({'t0': s['t0'], 'verdict': v, 'signs': sign})
-    fr = HUD.range_stretches(R.get('range') or [])
     kinds = {s['verdict'] for s in out}
-    if fr: why = 'Firing Range time'
-    elif 'other' in kinds: why = 'a game that is not scrim or ranked (pubs, Wildcard or another playlist)'
+    if 'other' in kinds: why = 'a game that is not scrim or ranked (pubs, Wildcard or another playlist)'
     elif 'unknown' in kinds: why = 'a game whose mode could not be read'
     elif not any(x['verdict'] == 'ok' and 'game' in x['signs'] for x in out): why = 'no scrim or ranked game found'
     else: why = ''
