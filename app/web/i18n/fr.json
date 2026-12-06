@@ -1075,6 +1075,7 @@
  "Wait for the recorder set-up to finish.": "Attends la fin de l'installation de l'enregistreur.",
  "Waiting": "En attente",
  "Waiting for Apex": "En attente d'Apex",
+ "Apex is starting": "Apex démarre",
  "Waiting for Apex. Recording starts by itself when the game opens.": "En attente d'Apex. L'enregistrement démarre tout seul à l'ouverture du jeu.",
  "waiting for {game} to close": "attend la fermeture de {game}",
  "Waiting: Apex may restart": "En attente : Apex va peut-être redémarrer",

@@ -27,6 +27,11 @@ from .settings import Settings
 
 log = logging.getLogger("recorder")
 RECORDING_CHECK_S = 30          # after a recording starts, OBS must say it records (else a crash report)
+# Apex's game window must be there this long before OBS records (6 Dec 2026, coach's RX 9070 XT): at launch the EA
+# anticheat runs r5apex for ~3 s, then the game starts again. Recording on the process alone started a 3 s recording,
+# stopped it and started again, and our capture followed each window (screen flickers). Legend select comes minutes
+# after the main menu: a few seconds' wait loses nothing.
+WINDOW_STABLE_S = 5
 APEX_EXES = games.APEX_EXES
 CRASH_LOOKBACK_S = 300          # a crash sign this long before Apex was seen closed counts for that recording
 
@@ -121,16 +126,22 @@ class NoHub(ConnectionError):
 
 class Recorder:
     def __init__(self, s: Settings, obs, hub, ui, start_scan, is_apex_running=apex_running, clock=time.time,
-                 other_game=None):
+                 other_game=None, apex_window=None):
         """start_scan(video_path, out_dir) -> subprocess.Popen running the scanner on that file.
         other_game() -> the name of a game other than Apex that runs ("" = none); by default games.other_game, or
-        never when a test gives its own fake Apex."""
+        never when a test gives its own fake Apex.
+        apex_window() -> Apex's game window is there; by default games.apex_window, or not asked (the process alone
+        starts the recording) when a test gives its own fake Apex without one."""
         self.s, self.obs, self.hub, self.ui = s, obs, hub, ui
         self.start_scan = start_scan
         self.is_apex_running, self.clock = is_apex_running, clock
         if other_game is None:
             other_game = games.other_game if is_apex_running is apex_running else (lambda: "")
         self.other_game = other_game
+        if apex_window is None and is_apex_running is apex_running:
+            apex_window = games.apex_window
+        self.apex_window = apex_window
+        self.window_since: float | None = None   # Apex's game window seen without a break since then (clock)
         self.game = ""                           # another game (not Apex) seen at the last tick(): heavy work waits
         self.idx = retention.load_index()
         self.current: str | None = None          # index key of the recording in progress
@@ -209,8 +220,11 @@ class Recorder:
                     self.talk.stop(why="Apex started")
                 except Exception:
                     log.exception("review talk stop failed")
+            if not apex:
+                self.window_since = None
             if apex and self.current is None:
-                self._start()
+                if self._window_ready():
+                    self._start()
             elif not apex and self.current is not None:
                 self._stop_and_offer_scan()
             elif apex and self.current is not None:
@@ -250,6 +264,33 @@ class Recorder:
                             else "Can't write to the recordings folder")
             e.by_app = True
             raise e
+
+    def _window_ready(self) -> bool:
+        """Apex runs: is its game window there, without a break, for `WINDOW_STABLE_S`? Until then nothing is
+        recorded and OBS doesn't look at Apex's windows (the anticheat's start-up run of r5apex never gets a
+        recording). No window probe (tests' fake Apex), or a probe that fails = the process alone counts, as before."""
+        probe = getattr(self, "apex_window", None)
+        if probe is None:
+            return True
+        try:
+            there = bool(probe())
+        except Exception:
+            log.exception("Apex window check failed: recording on the process alone")
+            return True
+        now = self.clock()
+        if not there:
+            if getattr(self, "window_since", None) is not None:
+                log.info("Apex's window went away before the recording started")
+            self.window_since = None
+            self.status = "Apex is starting"
+            return False
+        if getattr(self, "window_since", None) is None:
+            self.window_since = now
+            log.info("Apex's window is there: recording in %d s if it stays", WINDOW_STABLE_S)
+        if now - self.window_since < WINDOW_STABLE_S:
+            self.status = "Apex is starting"
+            return False
+        return True
 
     def _start(self) -> None:
         if getattr(self, "start_fail_folder", None) not in (None, self.s.folder):

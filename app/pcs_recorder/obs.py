@@ -374,6 +374,59 @@ def write_config(s: Settings, encoder: str, width: int, height: int) -> None:
         "[Basic]", "Profile=PCS", "ProfileDir=PCS", "SceneCollection=PCS", "SceneCollectionFile=PCS", "",
         "[BasicWindow]", "SysTrayEnabled=true", "SysTrayWhenStarted=true", "SysTrayMinimizeToTray=true",
         "WarnBeforeStartingRecord=false", "WarnBeforeStoppingRecord=false", ""]), encoding="utf-8")
+    # OBS 31+ reads its window settings from user.ini, not global.ini (seen 6 Dec 2026 on OBS 33.0.1: user.ini had
+    # SysTrayWhenStarted=false; only the --minimize-to-tray flag kept the window hidden). Our keys go into both.
+    ini_set(CONFIG / "user.ini", USER_INI)
+
+
+# What OBS must never do on the player's screen: show its window, ask before recording, draw a preview nobody sees.
+USER_INI = {
+    "Basic": {"Profile": "PCS", "ProfileDir": "PCS", "SceneCollection": "PCS", "SceneCollectionFile": "PCS"},
+    "BasicWindow": {"SysTrayEnabled": "true", "SysTrayWhenStarted": "true", "SysTrayMinimizeToTray": "true",
+                    "WarnBeforeStartingRecord": "false", "WarnBeforeStoppingRecord": "false",
+                    "PreviewEnabled": "false"},
+}
+
+
+def ini_set(path: Path, values: dict[str, dict[str, str]]) -> None:
+    """Set these keys in an OBS .ini file, keeping every other line OBS wrote (missing file or section = added)."""
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        lines = []
+    todo = {sec: dict(kv) for sec, kv in values.items()}
+    out, sec = [], None
+
+    def flush(name):
+        for k, v in todo.pop(name, {}).items():
+            out.append(f"{k}={v}")
+    for line in lines:
+        m = re.fullmatch(r"\s*\[(.+)\]\s*", line)
+        if m:
+            if sec in todo:
+                blank = 0
+                while out and not out[-1].strip():      # the missing keys go right after the section's last key
+                    out.pop()
+                    blank += 1
+                flush(sec)
+                out.extend([""] * blank)
+            sec = m.group(1)
+            out.append(line)
+            continue
+        k = line.split("=", 1)[0].strip()
+        if sec in todo and "=" in line and k in todo[sec]:
+            out.append(f"{k}={todo[sec].pop(k)}")
+            continue
+        out.append(line)
+    if sec in todo:
+        flush(sec)
+    for name in list(todo):
+        if out and out[-1].strip():
+            out.append("")
+        out.append(f"[{name}]")
+        flush(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
 # ------------------------------------------------------------------ running OBS
@@ -520,6 +573,21 @@ def launch() -> None:
                      cwd=OBS_EXE.parent, creationflags=0x08000000)
 
 
+def capture_input(capture: str) -> tuple[str, dict]:
+    """OBS's picture source for the Capture setting -> (kind, settings).
+    window: Windows Graphics Capture of Apex's game window, matched by its window class (priority 0: class, then
+    title; the program must match too or it ranks lower), so another window of r5apex (the EA anticheat's start-up
+    window) is never taken. Up to 1.14 any window of the program was (priority 2). Cursor and the source's own sound off.
+    game: OBS's game capture (puts OBS's graphics hook into the game). display: the whole screen."""
+    return {
+        "window": ("window_capture", {"window": APEX_WINDOW, "priority": 0, "method": 2, "cursor": False,
+                                      "capture_audio": False}),
+        "game": ("game_capture", {"capture_mode": "window", "window": APEX_WINDOW, "priority": 2,
+                                  "capture_cursor": False, "capture_audio": False}),
+        "display": ("monitor_capture", {"capture_cursor": False}),
+    }[capture]
+
+
 class OBS:
     """Thin wrapper around the remote control client."""
 
@@ -565,14 +633,8 @@ class OBS:
         end = time.time() + 10
         while time.time() < end and {i["inputName"] for i in c.get_input_list().inputs} & set(ours):
             time.sleep(0.2)
-        kind, settings = {
-            "window": ("window_capture", {"window": APEX_WINDOW, "priority": 2, "method": 2, "cursor": False,
-                                          "capture_audio": False}),
-            "game": ("game_capture", {"capture_mode": "window", "window": APEX_WINDOW, "priority": 2,
-                                      "capture_cursor": False, "capture_audio": False}),
-            "display": ("monitor_capture", {"capture_cursor": False}),
-        }[s.capture]
-        c.create_input(SCENE, SOURCE, kind, settings, True)
+        # the picture source (SOURCE) is not made here: add_capture() makes it when a game recording starts (Apex's
+        # game window is there by then) and remove_capture() takes it away when the recording stops
         # sound: one source per track, each recorded on its own track only
         #   game    = Apex's sound only (application audio capture), never the rest of the PC
         #   discord = the voice app's sound only (Discord, TeamSpeak or the program picked; key kept from when
@@ -602,6 +664,21 @@ class OBS:
                     pass
         c.set_profile_parameter("AdvOut", "RecTracks", str(rec_tracks(s)))
         self.tracks = tracks
+
+    def add_capture(self) -> None:
+        """The picture source, right before a game recording starts."""
+        c = self.c
+        if SOURCE in {i["inputName"] for i in c.get_input_list().inputs}:
+            return
+        kind, settings = capture_input(self.s.capture)
+        c.create_input(SCENE, SOURCE, kind, settings, True)
+
+    def remove_capture(self) -> None:
+        """No picture source between games: nothing of our OBS waits for an Apex window (the anticheat's start-up
+        window, the last windows while Apex closes), and no capture runs while nothing records."""
+        c = self.c
+        if SOURCE in {i["inputName"] for i in c.get_input_list().inputs}:
+            c.remove_input(SOURCE)
 
     def version(self) -> tuple[int, ...]:
         """The running OBS's version (e.g. (33, 0, 1)); () if it can't be read."""

@@ -1075,6 +1075,7 @@
  "Wait for the recorder set-up to finish.": "Wait for the recorder set-up to finish.",
  "Waiting": "Waiting",
  "Waiting for Apex": "Waiting for Apex",
+ "Apex is starting": "Apex is starting",
  "Waiting for Apex. Recording starts by itself when the game opens.": "Waiting for Apex. Recording starts by itself when the game opens.",
  "waiting for {game} to close": "waiting for {game} to close",
  "Waiting: Apex may restart": "Waiting: Apex may restart",
