@@ -245,7 +245,7 @@ class Backend:
         self.auto = auto                                   # pcs_recorder.runtime.AutoRecorder or None
         self.messages = collections.deque(maxlen=200)      # shown on the Home page
         self.youtube = "checking"                          # ok | expired | none | checking: the YouTube sign-in
-        self.update = None                                 # (tag, exe_url, page) when a new version exists
+        self.update = None                                 # (tag, exe_url, page, size, digest[, hub]) when one exists
         self._update_lock = threading.Lock()               # one update download at a time
         self.update_state = None                           # the window's "Updating" screen (see install_update)
         self.on_update_change = lambda: None               # the tray menu redraws its Update item
@@ -272,11 +272,13 @@ class Backend:
         self.messages.append({"t": time.time(), "text": str(text)})
 
     def check_update(self, min_age_s: float = 0) -> None:
-        """Ask GitHub for a newer release (60 requests/hour allowed without sign-in: far below what this uses)."""
+        """Ask the team hub for a newer build (when a hub address and key are set and the hub has builds), else GitHub
+        for a newer release (60 requests/hour allowed without sign-in: far below what this uses)."""
         if time.time() - getattr(self, "update_checked", 0) < min_age_s:
             return
         self.update_checked = time.time()
-        u = core.check_update()
+        url = getattr(getattr(self.auto, "s", None), "hub_url", "") if self.auto else ""
+        u = core.check_update(url) if url else core.check_update()
         if u and (not self.update or self.update[0] != u[0]):
             self.update = u
             self.say(f'Version {u[0]} is available: press "Update" at the top right.')
@@ -351,7 +353,8 @@ class Backend:
         try:
             u = self.update
             if core.install_update(u[1], self.say, u[3] if len(u) > 3 else None, show=show,
-                                   digest=u[4] if len(u) > 4 else None, step=self._set_update_step):
+                                   digest=u[4] if len(u) > 4 else None, step=self._set_update_step,
+                                   **({"hub": u[5]} if len(u) > 5 and u[5] else {})):   # from the team hub
                 done = True
                 st = self.update_state or {}
                 self._set_update_step("restart", st.get("done", 0), st.get("total", 0))

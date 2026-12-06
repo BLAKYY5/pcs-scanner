@@ -246,18 +246,55 @@ def vtuple(v):
     try: return tuple(int(x) for x in v.lstrip('v').split('.'))
     except Exception: return (0,)
 
-def check_update():
-    """Latest GitHub release of the app repo; returns (version, exe_url, page) or None."""
-    repo = BUILD.get('repo')
+def _older_or_same():
+    """-> f(tag): True when that version is not newer than this app; None when this build is offered nothing (a test
+    build without its `base`). A test build is offered a real release made from the same code or newer."""
     current = str(BUILD.get('version', 'dev'))
     if current.startswith('dev'):
-        # a test build is offered a real release made from the same code or newer (never an older one)
         current = BUILD.get('base')
-        if not repo or not current: return None
-        older_or_same = lambda tag: vtuple(tag) < vtuple(current)
-    else:
-        older_or_same = lambda tag: vtuple(tag) <= vtuple(current)
-    if not repo: return None
+        if not current: return None
+        return lambda tag: vtuple(tag) < vtuple(current)
+    return lambda tag: vtuple(tag) <= vtuple(current)
+
+# Updates from the team hub (Dec 2026): the scanner repo is going private, players then get the app only from the
+# hub. With a hub address and a key, the hub's GET /api/app/latest decides: a newer build = the update (downloaded
+# from the hub with the key in the header, resumable, must match the hub's SHA-256), not newer = nothing. The hub
+# without the route (an older hub: 404 / 405), without a build (404 no_build), unreachable or refusing the key =
+# GitHub releases exactly as before (until the repo is private).
+HUB_UPDATE = object()       # check_update_hub's "ask GitHub instead"
+
+def check_update_hub(hub_url):
+    """The hub's newest app build: (tag, download_url, page, size, "sha256:<hex>", hub_url), None when it isn't newer
+    than this app, or HUB_UPDATE when the hub can't say (then GitHub is asked, as before)."""
+    import re as _r
+    if not hub_url: return HUB_UPDATE
+    try:
+        from pcs_recorder import hub
+        if not hub.get_key(): return HUB_UPDATE
+        r = hub.request(hub_url, 'GET', '/api/app/latest', timeout=8)
+        if r.status_code != 200: return HUB_UPDATE           # older hub (404 / 405), no build yet (404 no_build), errors
+        d = r.json()
+        version, sha, size = str(d.get('version') or ''), str(d.get('sha256') or '').lower(), d.get('size')
+        if not (_r.fullmatch(r'\d{1,4}\.\d{1,4}\.\d{1,4}', version) and _r.fullmatch(r'[0-9a-f]{64}', sha)
+                and isinstance(size, int) and not isinstance(size, bool) and size > 0):
+            logging.info('update check: the hub gave no usable build')
+            return HUB_UPDATE
+    except Exception as e:                                   # no answer, key refused, not JSON
+        logging.info('update check: hub not asked (%s)', type(e).__name__)
+        return HUB_UPDATE
+    older_or_same = _older_or_same()
+    if older_or_same is None or older_or_same(version): return None
+    return f'v{version}', f'{hub_url}/api/app/download/{version}', hub_url + '/', size, 'sha256:' + sha, hub_url
+
+def check_update(hub_url=''):
+    """The newest version: from the team hub when it has builds (check_update_hub), else the latest GitHub release of
+    the app repo. -> (tag, exe_url, page, size, digest[, hub_url]) or None."""
+    if hub_url:
+        u = check_update_hub(hub_url)
+        if u is not HUB_UPDATE: return u
+    repo = BUILD.get('repo')
+    older_or_same = _older_or_same()
+    if not repo or older_or_same is None: return None
     try:
         req = urllib.request.Request(f'https://api.github.com/repos/{repo}/releases/latest', headers={'Accept': 'application/vnd.github+json', 'User-Agent': APP})
         rel = json.load(urllib.request.urlopen(req, timeout=8))
@@ -313,6 +350,61 @@ def download(url, dest, progress=None, size=None):
             if progress: progress(done, total)
     return h.hexdigest()
 
+def hub_update_url_ok(url, hub_url):
+    """A download address of the configured team hub's app builds (http allowed: Tailscale / home network, as every
+    hub request): same scheme, host and port as the hub address, path /api/app/download/<version>, nothing else."""
+    import re as _r, urllib.parse
+    try: u, h = urllib.parse.urlsplit(str(url or '')), urllib.parse.urlsplit(str(hub_url or ''))
+    except ValueError: return False
+    if h.scheme not in ('http', 'https') or not h.hostname or u.username or u.password or u.query or u.fragment: return False
+    try:
+        if (u.scheme, (u.hostname or '').lower(), u.port) != (h.scheme, h.hostname.lower(), h.port): return False
+    except ValueError: return False
+    if not str(url).startswith(str(hub_url) + '/api/app/download/'): return False
+    return bool(_r.fullmatch(_r.escape(h.path.rstrip('/')) + r'/api/app/download/\d{1,4}\.\d{1,4}\.\d{1,4}', u.path))
+
+def hub_download(url, hub_url, dest, progress=None, size=None, tries=4):
+    """Download an app build from the team hub to dest, with the key in the header (pcs_recorder.hub.request: never in
+    the address, never logged). Resumable: a dest left by an earlier try goes on from its end (Range); a lost
+    connection is tried again from where it stopped, up to `tries` times. -> SHA-256 (hex) of the whole file."""
+    import hashlib
+    from pcs_recorder import hub
+    for attempt in range(tries):
+        have = os.path.getsize(dest) if os.path.exists(dest) else 0
+        if size and have > size:
+            os.remove(dest); have = 0
+        if size and have == size: break
+        headers = {'Range': f'bytes={have}-'} if have else {}
+        try:
+            r = hub.request(hub_url, 'GET', url[len(hub_url):], timeout=60, stream=True, headers=headers)
+            with r:
+                if r.status_code == 200: have, mode = 0, 'wb'            # the hub sent it all: start over
+                elif r.status_code == 206 and str(r.headers.get('Content-Range', '')).startswith(f'bytes {have}-'): mode = 'ab'
+                elif r.status_code == 416 and size and have == size: break
+                else: raise RuntimeError(f"The team hub didn't send the update (error {r.status_code}). Try Update again later.")
+                total = int(size or 0) or (have + int(r.headers.get('Content-Length') or 0))
+                done = have
+                if progress: progress(done, total)
+                with open(dest, mode) as out:
+                    for chunk in r.iter_content(1 << 16):      # small pieces: little lost when it breaks
+                        if not chunk: continue
+                        out.write(chunk)
+                        done += len(chunk)
+                        if progress: progress(done, total)
+            if not size or done >= size: break
+        except hub.HubError as e:
+            if e.kind != 'network' or attempt + 1 >= tries: raise
+            ulog(f'hub download stopped at {os.path.getsize(dest) if os.path.exists(dest) else 0} bytes: {e.reach or "network"}; going on')
+            time.sleep(min(8, 2 ** attempt))
+        except OSError as e:                                  # requests' connection errors mid-file are OSErrors too
+            if attempt + 1 >= tries: raise
+            ulog(f'hub download stopped ({type(e).__name__}); going on')
+            time.sleep(min(8, 2 ** attempt))
+    h = hashlib.sha256()
+    with open(dest, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''): h.update(block)
+    return h.hexdigest()
+
 def ulog(msg):
     try:
         with open(UPDATE_LOG, 'a', encoding='utf-8') as f: f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {msg}\n')
@@ -322,47 +414,72 @@ def staged_path(cur=None):
     cur = cur or sys.executable
     return os.path.join(os.path.dirname(cur), 'PCS-Scanner.update.exe')
 
-def install_update(url, log, size=None, show=False, digest=None, step=None):
+def install_update(url, log, size=None, show=False, digest=None, step=None, hub=None):
     """Download the new exe next to the current one and start it with --finish-update: once this app has
     closed, the new exe copies itself over the old one and starts it (log in update.log). show = the player pressed
     Update in the open window: the new version opens its window; otherwise it starts in the tray. digest = GitHub's
-    "sha256:<hex>" of the release file: the download must match it. step(name, done=0, total=0) tells the window's
-    "Updating" screen where it is: 'download' (bytes so far, of total), 'check' (size + SHA-256), 'restart'."""
+    (or the hub's) "sha256:<hex>" of the release file: the download must match it. step(name, done=0, total=0) tells
+    the window's "Updating" screen where it is: 'download' (bytes so far, of total), 'check' (size + SHA-256),
+    'restart'. hub = the team hub address the update comes from (check_update_hub): only that hub's download address,
+    the key in the header, resumable, and a SHA-256 is required (no size-only fallback)."""
     step = step or (lambda name, done=0, total=0: None)
     if not getattr(sys, 'frozen', False): return False
-    if not update_url_ok(url):
-        ulog(f'refused: not a release address of this app: {url}')
-        raise RuntimeError("The update address isn't this app's GitHub release. Download it from the release page.")
     want = str(digest or '').lower()
     want = want[7:] if want.startswith('sha256:') else ''
+    if hub:
+        if not hub_update_url_ok(url, hub):
+            ulog(f'refused: not a download address of the team hub: {redact(str(url))}')
+            raise RuntimeError("The update address isn't your team hub's. Try Update again later.")
+        if not _re.fullmatch(r'[0-9a-f]{64}', want):
+            ulog('refused: the hub gave no SHA-256 for the update')
+            raise RuntimeError("The team hub didn't say how to check the update. Try Update again later.")
+    elif not update_url_ok(url):
+        ulog(f'refused: not a release address of this app: {url}')
+        raise RuntimeError("The update address isn't this app's GitHub release. Download it from the release page.")
     cur = sys.executable
     new = staged_path(cur)
     log('Downloading the update…')
-    ulog(f'download {url} -> {new}')
-    tmp = new + '.part'
-    try:
-        sha = download(url, tmp, progress=lambda done, total: step('download', done, total), size=size)
-    except Exception:
-        if os.path.exists(tmp): os.remove(tmp)
-        raise
+    ulog(f'download {redact(str(url))} -> {new}' + (' (team hub)' if hub else ''))
+    if hub:
+        tmp = f'{new}.{want[:16]}.part'                       # kept after a broken download: the next try goes on
+        _drop_other_parts(new, tmp)
+        sha = hub_download(url, hub, tmp, progress=lambda done, total: step('download', done, total), size=size)
+    else:
+        tmp = new + '.part'
+        try:
+            sha = download(url, tmp, progress=lambda done, total: step('download', done, total), size=size)
+        except Exception:
+            if os.path.exists(tmp): os.remove(tmp)
+            raise
     got = os.path.getsize(tmp)
     step('check', got, size or got)
     with open(tmp, 'rb') as f: head = f.read(2)
     if head != b'MZ' or (size and got != size):
-        os.remove(tmp)
+        if not (hub and head == b'MZ' and size and got < size): os.remove(tmp)   # a hub download goes on next time
         ulog(f'bad download: {got} bytes (expected {size}), header {head!r}')
         raise RuntimeError('The download was incomplete. Try Update again.')
     if want and sha != want:
         os.remove(tmp)
-        ulog(f'bad download: SHA-256 {sha}, the release says {want}')
+        ulog(f'bad download: SHA-256 {sha}, the {"hub" if hub else "release"} says {want}')
         raise RuntimeError("The download doesn't match the release. Try Update again later.")
-    ulog(f'SHA-256 {sha}' + (' matches the release' if want else ' (the release lists none: size checked only)'))
+    ulog(f'SHA-256 {sha}' + ((' matches the hub' if hub else ' matches the release') if want else ' (the release lists none: size checked only)'))
     os.replace(tmp, new)
     ulog(f'downloaded {got} bytes; starting the finisher')
     step('restart', got, size or got)
     spawn_detached([new, '--finish-update', cur, str(os.getpid())] + (['--show'] if show else []))
     log('Update downloaded: PCS Scanner restarts in a few seconds.')
     return True
+
+def _drop_other_parts(new, keep):
+    """Unfinished hub downloads of another build (another SHA-256) next to the app: removed."""
+    folder, base = os.path.dirname(new), os.path.basename(new) + '.'
+    try: names = os.listdir(folder)
+    except OSError: return
+    for n in names:
+        p = os.path.join(folder, n)
+        if n.startswith(base) and n.endswith('.part') and os.path.abspath(p) != os.path.abspath(keep):
+            try: os.remove(p)
+            except OSError: pass
 
 def spawn_detached(cmd):
     """Start a process that outlives this one, even if this app runs inside a Windows job that closes its

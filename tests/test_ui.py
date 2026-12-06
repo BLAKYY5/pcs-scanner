@@ -1160,6 +1160,248 @@ def test_single_instance():
     pcs_app._MUTEX = first
 
 
+
+class FakeAppHub:
+    """A hub with app builds (hub 0.12+ `/api/app/latest`, `/api/app/download/<v>` with Range). `mode`: "builds",
+    "none" (404 no_build), "old" (404 Not Found, no such route), "405". `cut` = the first download stops after that
+    many bytes (a lost connection). Every request kept: (method, path, Authorization, Range)."""
+
+    def __init__(self, body, version="99.0.0", mode="builds", cut=0, sha=None):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import hashlib
+        self.body, self.version, self.mode, self.cut, self.seen = body, version, mode, cut, []
+        self.sha = sha if sha is not None else hashlib.sha256(body).hexdigest()
+        hub = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def _json(self, code, obj):
+                data = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                auth, rng = self.headers.get("Authorization", ""), self.headers.get("Range", "")
+                hub.seen.append(("GET", self.path, auth, rng))
+                if hub.mode == "old":
+                    return self._json(404, {"detail": "Not Found"})
+                if hub.mode == "405":
+                    return self._json(405, {"detail": "Method Not Allowed"})
+                if auth != "Bearer " + GOOD_KEY:
+                    return self._json(401, {"detail": "This key is not valid.", "error": "bad_key"})
+                if self.path == "/api/app/latest":
+                    if hub.mode == "none":
+                        return self._json(404, {"detail": "No app build on the hub yet.", "error": "no_build"})
+                    return self._json(200, {"version": hub.version, "size": len(hub.body), "sha256": hub.sha,
+                                            "notes": "", "uploaded_at": "2026-12-06T12:00:00Z"})
+                if self.path != f"/api/app/download/{hub.version}":
+                    return self._json(404, {"detail": "No such app build on the hub.", "error": "no_build"})
+                start = int(rng[6:-1]) if rng.startswith("bytes=") and rng.endswith("-") else 0
+                data = hub.body[start:]
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                if start:
+                    self.send_header("Content-Range", f"bytes {start}-{len(hub.body) - 1}/{len(hub.body)}")
+                self.end_headers()
+                if hub.cut:                                # a lost connection part way through
+                    self.wfile.write(data[:hub.cut])
+                    self.wfile.flush()
+                    hub.cut = 0
+                    self.close_connection = True
+                    import socket
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
+                self.wfile.write(data)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def _no_github():
+    """core.check_update's GitHub request, counted and answered with an older release (nothing to offer)."""
+    asked = []
+
+    class _R:
+        def read(self, *a):
+            return json.dumps({"tag_name": "v0.0.1", "assets": []}).encode()
+    real = core.urllib.request.urlopen
+    core.urllib.request.urlopen = lambda req, timeout=0: (asked.append(req.full_url), _R())[1]
+    return asked, real
+
+
+def test_update_check_asks_the_hub_first():
+    """With a hub address and a key, the hub's newest build is the update; an older hub, a hub without builds, no key
+    or no answer = GitHub releases as before. A dev build keeps its `base` rule."""
+    import hashlib
+    hub = _fresh_hub()
+    body = b"MZ" + b"hub build" * 50
+    real_build = dict(core.BUILD)
+    asked, real_open = _no_github()
+    fake = FakeAppHub(body)
+    try:
+        core.BUILD.update({"repo": "BLAKYY5/pcs-scanner", "version": "1.0.0"})
+        # no key: GitHub, the hub isn't asked
+        assert core.check_update(fake.url) is None and len(asked) == 1 and not fake.seen
+        hub.set_key(GOOD_KEY)
+        u = core.check_update(fake.url)
+        assert u == ("v99.0.0", fake.url + "/api/app/download/99.0.0", fake.url + "/", len(body),
+                     "sha256:" + hashlib.sha256(body).hexdigest(), fake.url), u
+        assert len(asked) == 1                                    # the hub answered: GitHub not asked
+        assert fake.seen[-1][:3] == ("GET", "/api/app/latest", "Bearer " + GOOD_KEY)
+        core.BUILD["version"] = "99.0.0"                          # already on the hub's build: nothing, no GitHub
+        assert core.check_update(fake.url) is None and len(asked) == 1
+        core.BUILD.update({"version": "dev-12", "base": "99.0.0"})   # a test build of the same code: offered it
+        assert core.check_update(fake.url)[0] == "v99.0.0"
+        core.BUILD.update({"version": "dev-12", "base": "99.0.1"})
+        assert core.check_update(fake.url) is None
+        core.BUILD.pop("base")                                   # a test build without base: nothing at all
+        assert core.check_update(fake.url) is None
+        core.BUILD["version"] = "1.0.0"
+        for mode in ("none", "old", "405"):                       # no build, older hub: GitHub as before
+            fake.mode, n = mode, len(asked)
+            assert core.check_update(fake.url) is None and len(asked) == n + 1, mode
+        fake.mode = "builds"
+        fake.sha = "not a digest"                                 # a build without a usable digest: GitHub
+        n = len(asked)
+        assert core.check_update(fake.url) is None and len(asked) == n + 1
+        n = len(asked)
+        assert core.check_update("http://127.0.0.1:9") is None and len(asked) == n + 1   # hub down: GitHub
+        assert core.check_update() is None and len(asked) == n + 2                     # no hub: GitHub
+    finally:
+        fake.stop()
+        core.urllib.request.urlopen = real_open
+        core.BUILD.clear()
+        core.BUILD.update(real_build)
+        _fresh_hub()
+
+
+def test_update_from_the_hub_downloads_resumes_and_checks():
+    """A hub update: only that hub's download address, the key in the header (never in the address or update.log),
+    a broken download goes on where it stopped (Range), the SHA-256 must match the hub's (none = refused), then the
+    same --finish-update command line as a GitHub update."""
+    import hashlib
+    hub = _fresh_hub()
+    hub.set_key(GOOD_KEY)
+    folder = TMP / "dl-hub"
+    folder.mkdir(exist_ok=True)
+    cur = folder / "PCS-Scanner.exe"
+    staged = Path(core.staged_path(str(cur)))
+    body = b"MZ" + bytes(range(256)) * 4000                       # ~1 MB: more than one chunk
+    sha = hashlib.sha256(body).hexdigest()
+    fake = FakeAppHub(body, cut=300_000)
+    real = (sys.executable, core.spawn_detached, getattr(sys, "frozen", None), dict(core.BUILD))
+    spawned, steps = [], []
+    sys.executable, core.spawn_detached, sys.frozen = str(cur), spawned.append, True
+    core.BUILD.update({"repo": "BLAKYY5/pcs-scanner", "version": "1.0.0"})
+    good = fake.url + "/api/app/download/99.0.0"
+    try:
+        # addresses: only the configured hub's download path (http is fine for a Tailscale / home hub)
+        assert core.hub_update_url_ok(good, fake.url)
+        port = fake.url.rsplit(":", 1)[1]
+        for bad in (f"http://127.0.0.2:{port}/api/app/download/99.0.0", f"https://127.0.0.1:{port}/api/app/download/99.0.0",
+                    f"http://127.0.0.1:1/api/app/download/99.0.0", fake.url + "/api/app/download/99.0.0?x=1",
+                    fake.url + "/api/app/download/../../x", fake.url + "/_blob/abc", f"http://u:p@127.0.0.1:{port}/api/app/download/99.0.0",
+                    "https://github.com/BLAKYY5/pcs-scanner/releases/download/v9.9.9/PCS-Scanner.exe", "", None):
+            assert not core.hub_update_url_ok(bad, fake.url), bad
+        try:
+            core.install_update("https://evil.example/api/app/download/99.0.0", lambda m: None, len(body),
+                                digest="sha256:" + sha, hub=fake.url)
+            raise AssertionError("foreign address accepted")
+        except RuntimeError as e:
+            assert "team hub" in str(e)
+        try:                                                      # no digest from the hub: refused, nothing fetched
+            core.install_update(good, lambda m: None, len(body), digest=None, hub=fake.url)
+            raise AssertionError("no digest accepted")
+        except RuntimeError as e:
+            assert "check the update" in str(e)
+        assert not fake.seen and not spawned
+        # the download breaks after 300 kB and goes on from there; the key only in the header
+        assert core.install_update(good, lambda m: None, len(body), show=True, digest="sha256:" + sha,
+                                   step=lambda name, done=0, total=0: steps.append((name, done, total)), hub=fake.url)
+        assert staged.read_bytes() == body
+        assert spawned == [[str(staged), "--finish-update", str(cur), str(os.getpid()), "--show"]], spawned
+        gets = [s for s in fake.seen if s[1].startswith("/api/app/download/")]
+        assert len(gets) == 2 and gets[0][3] == "" and gets[1][3].startswith("bytes=") and gets[1][3].endswith("-"), gets
+        assert 0 < int(gets[1][3][6:-1]) <= 300_000, gets          # went on from what had arrived
+        assert all(s[2] == "Bearer " + GOOD_KEY for s in gets) and all(GOOD_KEY not in s[1] for s in fake.seen)
+        assert ("check", len(body), len(body)) in steps and steps[-1][0] == "restart"
+        assert any(n == "download" and d == len(body) for n, d, t in steps)
+        log = Path(core.UPDATE_LOG).read_text(encoding="utf-8")
+        assert "matches the hub" in log and "going on" in log and GOOD_KEY not in log
+        assert not list(folder.glob("*.part"))
+        # wrong SHA-256 from the hub: refused, removed, nothing started
+        staged.unlink()
+        fake.sha = "0" * 64
+        spawned.clear()
+        try:
+            core.install_update(good, lambda m: None, len(body), digest="sha256:" + "0" * 64, hub=fake.url)
+            raise AssertionError("wrong digest accepted")
+        except RuntimeError as e:
+            assert "doesn't match" in str(e)
+        assert not spawned and not staged.exists() and not list(folder.glob("*.part"))
+        # a part left by an earlier try (same build) is carried on; one of another build is removed
+        other = Path(f"{staged}.{'1' * 16}.part")
+        other.write_bytes(b"MZold")
+        mine = Path(f"{staged}.{sha[:16]}.part")
+        mine.write_bytes(body[:500_000])
+        n = len(fake.seen)
+        assert core.install_update(good, lambda m: None, len(body), digest="sha256:" + sha, hub=fake.url)
+        assert [s[3] for s in fake.seen[n:]] == ["bytes=500000-"] and staged.read_bytes() == body
+        assert not other.exists() and not mine.exists()
+    finally:
+        fake.stop()
+        sys.executable, core.spawn_detached = real[:2]
+        core.BUILD.clear()
+        core.BUILD.update(real[3])
+        if real[2] is None:
+            del sys.frozen
+        else:
+            sys.frozen = real[2]
+        _fresh_hub()
+
+
+def test_backend_updates_from_the_hub():
+    """The Backend asks the hub when the recorder has a hub address, and passes the hub on to the download only for
+    a hub update (a GitHub update calls install_update exactly as before)."""
+    b = pcs_server.Backend(_Auto(str(TMP / "recs-hubupd")))
+    b.auto.s.hub_url = "http://127.0.0.1:1"
+    got, installs = [], []
+    real_check, real_install, real_blocked = core.check_update, core.install_update, b.update_blocked
+    core.check_update = lambda *a: (got.append(a), ("v9.9.9", "http://127.0.0.1:1/api/app/download/9.9.9",
+                                                    "http://127.0.0.1:1/", 5, "sha256:" + "a" * 64, "http://127.0.0.1:1"))[1]
+    core.install_update = lambda url, log, size=None, show=False, digest=None, step=None, **k: (
+        installs.append((url, size, digest, k)), False)[1]
+    b.update_blocked = lambda: None
+    try:
+        b.check_update()
+        assert got == [("http://127.0.0.1:1",)] and b.update[0] == "v9.9.9"
+        assert b.install_update() is None
+        assert installs == [("http://127.0.0.1:1/api/app/download/9.9.9", 5, "sha256:" + "a" * 64,
+                             {"hub": "http://127.0.0.1:1"})], installs
+        b.update = ("v9.9.8", "https://github.com/x", "https://github.com/x", 5, None)   # from GitHub: no hub argument
+        assert b.install_update() is None and installs[-1][3] == {}
+        b.auto.s.hub_url = ""
+        b.update_checked = 0
+        b.check_update()
+        assert got[-1] == ()                                      # no hub: asked as before (GitHub only)
+    finally:
+        core.check_update, core.install_update, b.update_blocked = real_check, real_install, real_blocked
+
+
 def test_update_button_and_checks():
     """The Update button appears once a newer release is found; installing waits while Apex/recording/scan runs."""
     from pcs_recorder import core as rcore

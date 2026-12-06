@@ -258,6 +258,18 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   bytes done / total, error) drives a full-window "Updating PCS Scanner" screen that locks the whole UI (also when
   the window is opened or reloaded mid-update), and the tray's Update item is greyed "Updating…". One download at a
   time (`_update_lock`); failed = the reason + Back (`/api/update/back`).
+- **Updates from the team hub** (Dec 2026; the repo goes private later and players then get the app only from the
+  hub; hub PR BLAKYY5/pcs-hub#115). With a hub address and a key, `core.check_update(hub_url)` asks the hub first
+  (`check_update_hub`: `GET /api/app/latest` through `hub.request`, key in the header). A newer build = the update
+  (tuple's 6th item = the hub address), not newer = nothing (GitHub not asked). No key, an older hub (404 / 405),
+  `404 no_build`, a build without a usable SHA-256, no answer or key refused = GitHub releases exactly as above.
+  `install_update(..., hub=<address>)`: only that hub's `/api/app/download/<version>` (same scheme, host, port;
+  http allowed for Tailscale / home hubs, `hub_update_url_ok`), the hub's SHA-256 required (no size-only fallback),
+  downloaded by `hub_download` (key in the header, never in the address or update.log; resumable: the part file is
+  `PCS-Scanner.update.exe.<sha 16>.part`, kept after a broken download, carried on with `Range`; up to 4 tries per
+  press; parts of other builds removed). Then the same `--finish-update` command line and `updateState` screen. A
+  GitHub update calls `install_update` without `hub` (unchanged). The coach puts each release on the hub with
+  `tools/publish_to_hub.py` (below); the hub's health page says who already updates from the hub.
 - **Quiet window** (a slower Apex session, 17 Nov 2026): WebView2 does not stop drawing when its window goes to the
   tray. A hidden window with the old pulsing dots drew 358 frames/s on a 360 Hz screen (~70 % of a CPU core plus GPU)
   for whole sessions. Now: no endless CSS animation (a test checks `app.css`), the web view is set invisible and
@@ -966,6 +978,13 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.14.0 is
   files (`client.json`, token files, the hub key file), private keys, text that looks like a real secret (Google, GitHub,
   a full hub key / invite code), and any other binary or > 1 MB file not in its `ALLOWED_BINARY` list (our icons,
   `rank_rp.npy`). Prints paths and kinds only. A new icon or derived-numbers file goes into that list on purpose.
+
+- **Publish a release to the hub** (`tools/publish_to_hub.py`, Dec 2026): `--tag v1.15.0` downloads the release's exe
+  with gh and checks it against GitHub's digest (none = refused), or `--exe <file> --version 1.15.0` (with `--tag` it
+  must match that release); dry run unless `--write`; then hub `/api/uploads` kind `app` in parts of 50 MB, the hub
+  checks the SHA-256 again. Hub address: `--hub` or the app's `recorder.json`. Coach key: `PCS_HUB_KEY`, else the app's
+  `hub_key.dat` (DPAPI, this Windows user), else a prompt; header only, never printed. No key on GitHub: the coach
+  runs it after each release, before players' apps look (they look every few hours).
 
 - **Region cache** (`tools/region_cache.py`): decodes a recording once with the scanner's own `keyframes()` and keeps,
   per keyframe, the small boxes the readers look at (`BOXES`: debug overlay, HUD minimap (`minimap`), top-left block for legend select /
