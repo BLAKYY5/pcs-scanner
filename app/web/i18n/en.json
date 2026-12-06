@@ -34,7 +34,6 @@
  "a teammate's mic": "a teammate's mic",
  "About": "About",
  "about {n} damage": "about {n} damage",
- "Active only while Apex is being recorded. A short beep confirms (two low tones = muted).": "Active only while Apex is being recorded. A short beep confirms (two low tones = muted).",
  "Activity": "Activity",
  "Add": "Add",
  "Add a game that isn't listed by its program name (Task Manager → Details). Remove = never counted as a game.": "Add a game that isn't listed by its program name (Task Manager → Details). Remove = never counted as a game.",
@@ -102,7 +101,6 @@
  "banner crafted": "banner crafted",
  "banner picked up": "banner picked up",
  "beacon": "beacon",
- "Beep on hotkeys": "Beep on hotkeys",
  "Before": "Before",
  "before the jump": "before the jump",
  "Being copied out of the recording. It starts by itself when ready.": "Being copied out of the recording. It starts by itself when ready.",
@@ -1266,5 +1264,9 @@
  "Firing Range only": "Firing Range only",
  "A short clip of each moment you marked is saved in the Clips folder. Then this recording is deleted like one with no game.": "A short clip of each moment you marked is saved in the Clips folder. Then this recording is deleted like one with no game.",
  "Firing Range: {n} clip(s) of your marked moments saved in the Clips folder.": "Firing Range: {n} clip(s) of your marked moments saved in the Clips folder.",
- "Lobby: {n} clip(s) of your marked moments saved in the Clips folder.": "Lobby: {n} clip(s) of your marked moments saved in the Clips folder."
+ "Lobby: {n} clip(s) of your marked moments saved in the Clips folder.": "Lobby: {n} clip(s) of your marked moments saved in the Clips folder.",
+ "Active only while Apex is being recorded. A soft sound confirms (falling tones = muted).": "Active only while Apex is being recorded. A soft sound confirms (falling tones = muted).",
+ "Hotkey sound": "Hotkey sound",
+ "Quiet": "Quiet",
+ "Normal": "Normal"
 }

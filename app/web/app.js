@@ -1718,14 +1718,15 @@ function renderSettings() {
       </div>
       ${switchHTML('f-transcript_consent', s.transcript_consent, t('Comms transcripts'), TRANSCRIPT_HINT + transcriptState())}
       <h3>${t('Hotkeys while recording')}</h3>
-      <p class="muted" style="margin:-6px 0 0">${t('Active only while Apex is being recorded. A short beep confirms (two low tones = muted).')}
+      <p class="muted" style="margin:-6px 0 0">${t('Active only while Apex is being recorded. A soft sound confirms (falling tones = muted).')}
         ${t('Controller players can use a single key like F5 or a numpad key. While recording, a key used for a hotkey doesn\'t reach the game, so keyboard players should pick keys they don\'t play with.')}</p>
       <div class="form">
         ${hotkeyField('f-hk_mark', s.hk_mark, t('Mark this moment'))}
         ${hotkeyField('f-hk_mute_game', s.hk_mute_game, t('Mute / unmute game sound'))}
         ${hotkeyField('f-hk_mute_discord', s.hk_mute_discord, t('Mute / unmute {app}', {app: voiceName(s)}))}
         ${hotkeyField('f-hk_mute_mic', s.hk_mute_mic, t('Mute / unmute microphone'))}
-        <div class="field">${switchHTML('f-hk_sounds', s.hk_sounds, t('Beep on hotkeys'), t('Only you hear it; it isn\'t recorded'))}</div>
+        <label class="field"><span>${t('Hotkey sound')}</span><select id="f-hk_sound">${[['off', t('Off')], ['quiet', t('Quiet')], ['normal', t('Normal')]].map(([v, l]) => `<option value="${v}" ${v === (s.hk_sounds ? (s.hk_sound_volume || 'quiet') : 'off') ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <small>${t('Only you hear it; it isn\'t recorded')}</small></label>
       </div></section>
     ${S.youtube && S.youtube.available ? `<section class="card section"><h2>YouTube</h2>
       <p class="muted" style="margin:0">${t('One video per scrim block: your recordings of the block joined together, with a chapter for each game and your marked moments in the description. Uploads only while Apex is closed. Old recordings are not uploaded unless you press “YouTube” on them.')}</p>
@@ -1856,8 +1857,10 @@ function settingsBody() {
   if (S.recorder) {
     for (const k of ['folder', 'hub_url', 'capture', 'yt_privacy', 'yt_audio', 'yt_when', 'yt_team', 'mic_device', 'voice_app', 'voice_exe']) { const el = $('#f-' + k); if (el) body[k] = el.value.trim(); }
     for (const k of ['keep_days', 'max_gb', 'bitrate_mbps', 'scan_delay_s', 'yt_gap_min', 'night_from', 'night_to', 'night_idle_min', 'yt_wait_eec_h', 'nogame_keep_h', 'min_record_min', 'hl_chain_s', 'hl_multi_min', 'hl_double_s']) { const el = $('#f-' + k); const n = el ? parseInt(el.value, 10) : NaN; if (Number.isFinite(n)) body[k] = n; }   // empty box: not sent, the setting stays
-    for (const k of ['game_pause', 'game_fullscreen', 'start_with_windows', 'game_audio', 'auto_scan', 'comms_consent', 'discord_audio', 'mic_audio', 'send_mic', 'share_tracks', 'share_clips', 'transcript_consent', 'crash_reports', 'server_scan', 'hk_sounds', 'yt_enabled', 'yt_scrims_only', 'night_shutdown', 'yt_wait_eec']) { const el = $('#f-' + k); if (el) body[k] = el.checked; }
+    for (const k of ['game_pause', 'game_fullscreen', 'start_with_windows', 'game_audio', 'auto_scan', 'comms_consent', 'discord_audio', 'mic_audio', 'send_mic', 'share_tracks', 'share_clips', 'transcript_consent', 'crash_reports', 'server_scan', 'yt_enabled', 'yt_scrims_only', 'night_shutdown', 'yt_wait_eec']) { const el = $('#f-' + k); if (el) body[k] = el.checked; }
     for (const k of ['hk_mark', 'hk_mute_game', 'hk_mute_discord', 'hk_mute_mic']) body[k] = $('#f-' + k).dataset.v || '';
+    const hks = $('#f-hk_sound');                     // Off / Quiet / Normal: off keeps the volume chosen before
+    if (hks) { body.hk_sounds = hks.value !== 'off'; if (hks.value !== 'off') body.hk_sound_volume = hks.value; }
     const hk = $('#f-hub_key'); if (hk && hk.value.trim()) body.hub_key = hk.value.trim();   // empty = key unchanged
     if (gamesEdit) { body.game_exes = gamesEdit.exes.slice(); body.game_ignore = gamesEdit.ignore.slice(); }
     const bd = $('#f-hub_backup_dir'); if (bd) { body.hub_backup_dir = bd.value.trim(); const n = parseInt($('#f-hub_backup_keep').value, 10); if (Number.isFinite(n)) body.hub_backup_keep = n; }

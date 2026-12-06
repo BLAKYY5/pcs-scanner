@@ -383,6 +383,54 @@ def test_hotkeys_marks_and_mutes():
     assert settings.Settings(hk_mark="shift+x").clamp().hk_mark == ""
 
 
+def test_hotkey_sounds_are_soft():
+    """Hotkey sounds (coach, 6 Dec 2026: "less aggressive on the ears"): short, quiet, no click at either end, nothing
+    sharp, each sound different; Quiet by default; the sound plays after the hotkey's action, never before it."""
+    import io
+    import math
+    import wave
+    from pcs_recorder import chimes, runtime
+    assert settings.Settings().hk_sound_volume == "quiet" and settings.Settings().hk_sounds
+    assert settings.Settings(hk_sound_volume="LOUD").clamp().hk_sound_volume == "quiet"
+    assert settings.Settings(hk_sound_volume="normal").clamp().hk_sound_volume == "normal"
+    assert set(chimes.NOTES) == {"mark", "muted", "unmuted"}
+    assert len({tuple(f for f, _, _ in n) for n in chimes.NOTES.values()}) == 3      # three different sounds
+    peaks = {}
+    for what in chimes.NOTES:
+        for vol in chimes.VOLUMES:
+            pcm = chimes.samples(what, vol)
+            peak = max(abs(v) for v in pcm)
+            peaks[what, vol] = 20 * math.log10(peak / 32767)
+            assert peak < 32767 and peaks[what, vol] <= -17.5, (what, vol, peaks[what, vol])   # no clipping, quiet
+            sound = [i for i, v in enumerate(pcm) if abs(v) > 3]
+            length = (sound[-1] - sound[0]) / chimes.RATE
+            assert 0.08 <= length <= 0.2, (what, vol, length)
+            assert len(pcm) / chimes.RATE <= 0.25
+            assert abs(pcm[0]) <= 3 and abs(pcm[-1]) <= 3                         # soft start and end: no click
+            assert max(abs(pcm[i + 1] - pcm[i]) for i in range(len(pcm) - 1)) < 0.25 * peak   # no step anywhere
+            assert all(f * 2 < 3000 for f, _, _ in chimes.NOTES[what])           # mid-high, not piercing
+            with wave.open(io.BytesIO(chimes.wav(what, vol))) as w:              # what PlaySound gets
+                assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, chimes.RATE)
+                assert w.getnframes() == len(pcm)
+        assert abs(peaks[what, "quiet"] - -26) < 0.1 and abs(peaks[what, "normal"] - -18) < 0.1
+    # the hotkey thread: action first, then the sound at the chosen volume; Off = no sound
+    order = []
+    s = settings.Settings(hk_sound_volume="normal")
+    rec = type("R", (), {"hotkey": lambda self, a: order.append(("action", a)) or "mark"})()
+    saved = chimes.play
+    try:
+        chimes.play = lambda what, vol="quiet": order.append(("sound", what, vol))
+        hk = runtime.Hotkeys(s, rec)
+        hk._fire("mark")
+        assert order == [("action", "mark"), ("sound", "mark", "normal")], order
+        order.clear(); s.hk_sounds = False
+        hk._fire("mark")
+        assert order == [("action", "mark")], order
+    finally:
+        chimes.play = saved
+    chimes.play("nothing")                                                        # unknown sound: nothing, no error
+
+
 def test_youtube_blocks():
     """Recordings close together form one block -> one video with chapters; uploads wait for Apex to close."""
     import json
