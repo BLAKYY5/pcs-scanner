@@ -1,6 +1,7 @@
 ﻿"""Tests for the recorder's logic with a fake OBS, fake Apex process and fake scanner.
 Run:  python tests/test_recorder.py
 """
+import itertools
 import json
 import os
 import sys
@@ -9,6 +10,14 @@ import time
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp())
+_UNIQ = itertools.count(1)
+
+
+def _uniq():
+    """A name part no other test file or folder uses: time_ns alone can repeat within one Windows clock tick."""
+    return f"{time.time_ns()}-{next(_UNIQ)}"
+
+
 os.environ["PCS_DATA_DIR"] = str(TMP / "appdata")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 
@@ -77,7 +86,7 @@ def test_retention_moves_to_recycle_bin():
     """Retention (coach, 29 Nov: "Yes, Recycle Bin") moves a recording to the Recycle Bin, not deleted for good:
     the video first, then its side files. The .scan results folder stays on disk (coach, 29 Nov: "Keep scans on
     disk"), and so do the Clips folder and files the player put there by hand."""
-    folder = TMP / f"bin-{time.time_ns()}"
+    folder = TMP / f"bin-{_uniq()}"
     folder.mkdir()
     v, side, scan, e = _recording_with_everything(folder, "Apex Legends_old", 30)
     clips = folder / "Clips"
@@ -106,7 +115,7 @@ def test_retention_moves_to_recycle_bin():
 def test_retention_recycle_bin_file_in_use():
     """A file that can't be moved (open in a player): nothing more of that recording is touched, it stays listed and
     goes next time; the other recordings still go."""
-    folder = TMP / f"bin-busy-{time.time_ns()}"
+    folder = TMP / f"bin-busy-{_uniq()}"
     folder.mkdir()
     v, side, scan, e = _recording_with_everything(folder, "busy", 30)
     v2, side2, scan2, e2 = _recording_with_everything(folder, "free", 29)
@@ -134,7 +143,7 @@ def test_retention_keeps_scan_folder():
     """Coach, 29 Nov: "Keep scans on disk". Every rule (keep days, no game, size cap) moves the video and its side
     files only; the <recording>.scan results folder and what's in it stay, and nothing inside it is handed to the
     Recycle Bin."""
-    folder = TMP / f"bin-keepscan-{time.time_ns()}"
+    folder = TMP / f"bin-keepscan-{_uniq()}"
     folder.mkdir()
     old = _recording_with_everything(folder, "old", 30)
     nogame = _recording_with_everything(folder, "nogame", 2)
@@ -164,7 +173,7 @@ def test_retention_default_is_recycle_bin():
     assert REAL_RECYCLE.__module__ == "pcs_recorder.retention" and REAL_RECYCLE.__name__ == "to_recycle_bin"
     assert "SHFileOperationW" in src and "FOF_ALLOWUNDO" in src
     assert inspect.signature(retention.enforce).parameters["delete"].default is None
-    folder = TMP / f"bin-default-{time.time_ns()}"
+    folder = TMP / f"bin-default-{_uniq()}"
     folder.mkdir()
     v, side, scan, e = _recording_with_everything(folder, "dflt", 30)
     RECYCLED.clear()
@@ -174,7 +183,7 @@ def test_retention_default_is_recycle_bin():
     # the Recorder: its recycle starts as retention.to_recycle_bin and its cleanup hands it to retention
     retention.INDEX_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder, s.keep_days = str(TMP / f"bin-rec-{time.time_ns()}"), 7
+    s.folder, s.keep_days = str(TMP / f"bin-rec-{_uniq()}"), 7
     r = Recorder(s, FakeOBS(s.folder_path), FakeHub(), FakeUI(), fake_scan, is_apex_running=lambda: False)
     assert r.recycle is retention.to_recycle_bin
     v, side, scan, e = _recording_with_everything(s.folder_path, "Apex Legends_rec", 30)
@@ -189,7 +198,7 @@ def test_retention_moves_only_the_apps_own_side_files():
     """CLAUDE.md rule 6 (5 Dec 2026): a recording's side files are the exact names the app writes for it, not "every
     file whose name starts with the recording's name". A player's own edit or clip with a name like the recording's,
     and OBS's next recording of the same minute, stay where they are; the .scan folder and Clips stay too."""
-    folder = TMP / f"bin-own-{time.time_ns()}"
+    folder = TMP / f"bin-own-{_uniq()}"
     folder.mkdir()
     name = "Apex Legends_2026.12.04-11.02"
     v = make_file(folder, f"{name}.mp4", UNIT)
@@ -287,7 +296,7 @@ def fake_scan(video, out):
 def run_session(scan_answer=True, hub_down=False):
     retention.INDEX_FILE.unlink(missing_ok=True)      # each test starts with an empty recordings list
     s = settings.load()
-    s.folder = str(TMP / f"vids-{time.time_ns()}")
+    s.folder = str(TMP / f"vids-{_uniq()}")
     s.enabled = True
     apex = {"on": False}
     hub, ui = FakeHub(), FakeUI(scan_answer)
@@ -347,7 +356,7 @@ def test_hotkeys_marks_and_mutes():
     import json
     retention.INDEX_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder = str(TMP / f"vids-{time.time_ns()}")
+    s.folder = str(TMP / f"vids-{_uniq()}")
     s.enabled, s.comms_consent = True, True
     assert s.tracks() == ["game", "discord", "mic"]
     apex = {"on": False}
@@ -438,7 +447,7 @@ def test_youtube_blocks():
     import subprocess
     from pcs_recorder import youtube
     youtube.STATE_FILE.unlink(missing_ok=True)
-    folder = TMP / f"yt-{time.time_ns()}"
+    folder = TMP / f"yt-{_uniq()}"
     folder.mkdir()
     base = time.time() - 4 * 3600
     have_ffmpeg = shutil.which("ffmpeg") is not None
@@ -617,7 +626,7 @@ def test_eec_results():
     assert [eec.ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 22)] == ["1st", "2nd", "3rd", "4th", "11th", "12th",
                                                                           "13th", "21st", "22nd"]
     # attach to the block recorded at that time
-    folder = TMP / f"eec-{time.time_ns()}"
+    folder = TMP / f"eec-{_uniq()}"
     folder.mkdir()
     v = folder / "Apex Legends_x.mp4"
     v.write_bytes(b"x")
@@ -708,7 +717,7 @@ def test_eec_drops_confirm_scrims():
     assert eec.compare_drop("WE", "Nowhere Plaza", "we-staging")[0] is None         # not in our map table: no verdict
     assert eec.compare_drop("WE", "", "we-staging")[0] is None
 
-    folder = TMP / f"eecdrops-{time.time_ns()}"
+    folder = TMP / f"eecdrops-{_uniq()}"
     folder.mkdir()
     # 4 games 30 min apart; the third one landed somewhere else than EEC says (EEC wins, ours kept)
     # game 2 has no drop screen read (mode unknown): EEC still counts it
@@ -861,7 +870,7 @@ def test_eec_drops_refuse_tournament():
     t0 = time.time() - 10 * 3600
     lobby = eec.from_export(_eec_export(t0, ("STAGING (3)", "CITY HALL (1)")), "lobbies_4_abc123_scores.json")
     res = eec.results(lobby, "PCS")
-    folder = TMP / f"eectour-{time.time_ns()}"
+    folder = TMP / f"eectour-{_uniq()}"
     folder.mkdir()
     # tournament block: 2 WE games, jumps 10 min before the EEC games 1 and 2, landed at Thermal Station
     tour = _eec_rec(folder, "t", t0, t0 + 1500, [_scrim_game(800, "WE", "we-thermal"), _scrim_game(1340, "WE", "we-thermal")])
@@ -918,7 +927,7 @@ def test_eec_drops_missing_fallback():
     assert lobby["drops"] == "" and all(not g["drops"] for g in lobby["games"])
     res = eec.results(lobby, "PCS")
     assert all(g["drop"] == "" for g in res["games"])
-    folder = TMP / f"eecnone-{time.time_ns()}"
+    folder = TMP / f"eecnone-{_uniq()}"
     folder.mkdir()
     # landed somewhere else than the (unknown) drop: no verdict without EEC drops
     games = [_scrim_game(1440, "WE", "we-thermal"), _scrim_game(5040, "ED", "ed-old-town")]
@@ -1029,7 +1038,7 @@ def test_no_game_recordings():
     nogame_keep_h and first when space is needed; a recording with a single feed line is kept."""
     import json
     from pcs_recorder.core import no_game
-    folder = TMP / f"nogame-{time.time_ns()}"
+    folder = TMP / f"nogame-{_uniq()}"
     folder.mkdir()
     now = time.time()
 
@@ -1074,7 +1083,7 @@ def test_hybrid_mp4_recording():
             assert f"RecFormat2={fmt}\n" in ini and "AutoRemux=true" in ini, ini
     finally:
         obsmod.exe_version = real
-    folder = TMP / f"hybrid-{time.time_ns()}"
+    folder = TMP / f"hybrid-{_uniq()}"
     folder.mkdir()
     mp4 = folder / "Apex Legends_x.mp4"
     mp4.write_bytes(b"\0" * UNIT)
@@ -1097,7 +1106,7 @@ def test_half_written_mp4_is_never_scanned():
     """OBS copies the .mkv into an .mp4 after the session; a half-written .mp4 that stops growing for a moment
     must not be taken (a 2-hour session was once scanned as 'no game' that way). The .mkv is used instead."""
     import json
-    folder = TMP / f"final-{time.time_ns()}"
+    folder = TMP / f"final-{_uniq()}"
     folder.mkdir()
     mkv, mp4 = folder / "Apex Legends_x.mkv", folder / "Apex Legends_x.mp4"
     mkv.write_bytes(b"\0" * 10 * UNIT)
@@ -1369,7 +1378,7 @@ def test_upload_part_never_delays_a_recording():
     try:
         retention.INDEX_FILE.unlink(missing_ok=True)
         s = settings.load()
-        s.folder, s.enabled = str(TMP / f"vids-{time.time_ns()}"), True
+        s.folder, s.enabled = str(TMP / f"vids-{_uniq()}"), True
         s.hub_url = f"http://127.0.0.1:{srv.server_address[1]}"
         v = make_file(s.folder_path, "Apex Legends_slow.mp4", UNIT)
         out = v.with_suffix(".scan")
@@ -1669,7 +1678,7 @@ def test_labels_and_youtube_queue():
     from pcs_recorder import labels, youtube
     youtube.STATE_FILE.unlink(missing_ok=True)
     labels.FILE.unlink(missing_ok=True)
-    folder = TMP / f"ytq-{time.time_ns()}"
+    folder = TMP / f"ytq-{_uniq()}"
     folder.mkdir()
     base = time.time() - 6 * 3600
     idx = {}
@@ -2564,7 +2573,7 @@ def test_mode_from_playlist_emblem():
 
     # labels: pubs / wildcard reach the block label, with the sign that told it; by hand wins
     labels.FILE.unlink(missing_ok=True)
-    folder = TMP / f"emb-{time.time_ns()}"
+    folder = TMP / f"emb-{_uniq()}"
     folder.mkdir()
     pa, pb = str(folder / "a.mp4"), str(folder / "b.mp4")
     sa = {"games": [{"mode": "pubs", "modeSeen": {"mode": "pubs", "from": ["emblem"]}}]}
@@ -4123,7 +4132,7 @@ def test_repo_check_refuses_private_files():
     if str(root / "tools") not in sys.path:
         sys.path.insert(0, str(root / "tools"))
     import repo_check as R
-    t = TMP / f"repo-{time.time_ns()}"
+    t = TMP / f"repo-{_uniq()}"
     files = {
         "app/ok.py": b"x = 1\nKEY = 'pcs_' + 'K' * 43   # built at run time: fine\n",
         "app/assets/pcs.png": b"\x89PNG\r\n\x1a\n\0\0",
@@ -4164,7 +4173,7 @@ def test_checksets_event_scorers():
     if str(root / "tools") not in sys.path:
         sys.path.insert(0, str(root / "tools"))
     import checksets as C
-    folder, scans = TMP / f"cs-{time.time_ns()}", TMP / f"cs-scans-{time.time_ns()}"
+    folder, scans = TMP / f"cs-{_uniq()}", TMP / f"cs-scans-{_uniq()}"
     folder.mkdir()
     scans.mkdir()
 
@@ -4339,7 +4348,7 @@ def test_hub_answer_shown_on_recording():
             return out
     retention.INDEX_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder = str(TMP / f"vids-{time.time_ns()}")
+    s.folder = str(TMP / f"vids-{_uniq()}")
     v = make_file(s.folder_path, "Apex Legends_hub.mp4", UNIT)
     out = v.with_suffix(".scan")
     out.mkdir()
@@ -4388,7 +4397,7 @@ def _hub_recorder(n=1, status="scanned", age_days=0.0, note=""):
     retention.INDEX_FILE.unlink(missing_ok=True)
     retention.SENT_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder, s.hub_url = str(TMP / f"vids-{time.time_ns()}"), "http://hub.test:8420"
+    s.folder, s.hub_url = str(TMP / f"vids-{_uniq()}"), "http://hub.test:8420"
     idx = {}
     for i in range(n):
         v = make_file(s.folder_path, f"Apex Legends_h{i}.mp4", UNIT)
@@ -4594,7 +4603,7 @@ def _silence_recorder(levels, tracks=("game", "discord", "mic"), consent=True, m
     import numpy as np
     retention.INDEX_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder = str(TMP / f"vids-{time.time_ns()}")
+    s.folder = str(TMP / f"vids-{_uniq()}")
     s.comms_consent = consent
     s.game_audio, s.discord_audio, s.mic_audio = "game" in tracks, "discord" in tracks, "mic" in tracks
     s.voice_app, s.mic_device = "teamspeak", "default"
@@ -4683,7 +4692,7 @@ def test_youtube_cuts_firing_range():
     if shutil.which("ffmpeg") is None:
         print("  (no ffmpeg: cutting not tested)")
         return
-    folder = TMP / f"ytcut-{time.time_ns()}"
+    folder = TMP / f"ytcut-{_uniq()}"
     folder.mkdir()
     real_margin = Y.GAME_MARGIN_S
     Y.GAME_MARGIN_S = (10, 5)                                    # short test videos
@@ -4764,7 +4773,7 @@ def test_youtube_video_map_to_hub():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from pcs_recorder import hub, youtube
     youtube.STATE_FILE.unlink(missing_ok=True)
-    folder = TMP / f"ytmap-{time.time_ns()}"
+    folder = TMP / f"ytmap-{_uniq()}"
     folder.mkdir()
     idx = {}
     for key, jump in (("a", 300.5), ("b", 120.0)):
@@ -4903,7 +4912,7 @@ def _crash_setup(hub_url="http://hub.test:8420", on=True, key=True):
     from pcs_recorder import crash, hub
     s = settings.Settings(hub_url=hub_url, crash_reports=on, encoder="jim_nvenc")
     s.obs_password = "Obs-Pw-" + "q7" * 6
-    log_f = TMP / f"app-{time.time_ns()}.log"
+    log_f = TMP / f"app-{_uniq()}.log"
     log_f.write_text("".join(f"2026-11-17 20:00:00 INFO recorder: line {i} " + "x" * 600 + "\n" for i in range(500)),
                      encoding="utf-8")
     crash.R.__init__()
@@ -5017,7 +5026,7 @@ def test_crash_reports_from_the_recorder():
     crash, s, sent = _crash_setup()
     try:
         retention.INDEX_FILE.unlink(missing_ok=True)
-        s.folder = str(TMP / f"vids-{time.time_ns()}")
+        s.folder = str(TMP / f"vids-{_uniq()}")
         s.folder_path.mkdir(parents=True, exist_ok=True)
         apex = {"on": False}
         clock = {"t": time.time()}
@@ -5066,7 +5075,7 @@ def test_crash_reports_from_the_recorder():
 def test_failed_recording_never_deletes_other_files():
     """A recording without a file (path "") is older than the keep limit: retention removes the entry only, never the
     files of the folder the app runs in (Path("") is the working folder; its glob matched every file there)."""
-    work = TMP / f"workdir-{time.time_ns()}"
+    work = TMP / f"workdir-{_uniq()}"
     work.mkdir()
     keep = [make_file(work, n, 10) for n in ("PCS-Scanner.exe", "notes.txt", ".gitignore")]
     old_cwd = os.getcwd()
@@ -5166,7 +5175,7 @@ def test_wildcard_games_left_out():
 
     # the app: labels set by hand
     from pcs_recorder import comms, labels, runtime
-    v = make_file(TMP, f"Apex Legends_wc-{time.time_ns()}.mp4", 10)
+    v = make_file(TMP, f"Apex Legends_wc-{_uniq()}.mp4", 10)
     assert labels.scan_mode(str(v)) is None and not labels.skips_scan(str(v))
     seen = []
     real_popen = runtime.subprocess.Popen
@@ -5185,7 +5194,7 @@ def test_wildcard_games_left_out():
 
     # a recording labelled Wildcard by hand is never scanned (nor scanned again)
     retention.INDEX_FILE.unlink(missing_ok=True)
-    s = settings.load(); s.folder = str(TMP / f"vids-{time.time_ns()}"); s.folder_path.mkdir(parents=True, exist_ok=True)
+    s = settings.load(); s.folder = str(TMP / f"vids-{_uniq()}"); s.folder_path.mkdir(parents=True, exist_ok=True)
     starts = []
     r = Recorder(s, FakeOBS(s.folder_path), FakeHub(), FakeUI(), lambda p, o: starts.append(p), is_apex_running=lambda: False)
     w = make_file(s.folder_path, "Apex Legends_wild.mp4", UNIT)
@@ -5287,7 +5296,7 @@ def test_firing_range_left_out():
     # the app: a Firing Range-only recording has no game; its feed lines don't count; a hand mark keeps it
     from pcs_recorder import labels, youtube
     from pcs_recorder.core import no_game, hand_marks
-    folder = TMP / f"range-{time.time_ns()}"
+    folder = TMP / f"range-{_uniq()}"
     folder.mkdir()
     fr = [{"t0": 30.0, "t1": 900.0, "reads": 700}]
 
@@ -5347,7 +5356,7 @@ def test_firing_range_snippets_around_marks():
     cmd = RC.cut_cmd("v.mp4", 69.0, 105.0, "o.part", ["-map", "0:a:0?"])
     assert cmd[cmd.index("-ss") + 1] == "69.000" and cmd[cmd.index("-to") + 1] == "105.000" and "copy" in cmd
 
-    folder = TMP / f"frsnip-{time.time_ns()}"
+    folder = TMP / f"frsnip-{_uniq()}"
     folder.mkdir()
     votes = {"layoutVotes": {"16:9": 900}}
     fr = [{"t0": 5.0, "t1": 118.0, "reads": 100}]
@@ -5499,7 +5508,7 @@ def test_lobby_marks_keep_clips_only():
     assert RC.kind(None) is None and RC.kind({"games": [], "perf": {"feedLines": "x"}}) is None
     assert RC.clip_name(r"C:\r\Apex Legends_1.mp4", 70.0, 105.0, RC.LOBBY_NAME) == "Apex Legends_1 Lobby clip 1m10s-1m45s.mp4"
 
-    folder = TMP / f"lobbysnip-{time.time_ns()}"
+    folder = TMP / f"lobbysnip-{_uniq()}"
     folder.mkdir()
 
     def rec(name, scan, events):
@@ -5580,7 +5589,7 @@ def test_scan_resumes_from_finished_chunks():
     pieces are the same as before (results depend on the cuts), whatever the number of worker processes."""
     import numpy as np
     SCAN = _scanner()
-    video = TMP / f"resume-{time.time_ns()}.mp4"
+    video = TMP / f"resume-{_uniq()}.mp4"
     video.write_bytes(b"x" * 100)
     ran = []
 
@@ -5603,7 +5612,7 @@ def test_scan_resumes_from_finished_chunks():
         SCAN._segment = seg
         ev, sm, lb, perf = SCAN.scan_video(str(video), workers=1, chunks=6)            # reference: no stop
         whole = (ev, sm, lb.export(), perf["_feed"], perf["_rank"])
-        folder = TMP / f"resume-{time.time_ns()}.partial"
+        folder = TMP / f"resume-{_uniq()}.partial"
         SCAN._segment = lambda j: seg(j, fail_at=3)
         ran.clear()
         try:
@@ -5636,7 +5645,7 @@ def test_scan_resumes_from_finished_chunks():
 def test_scan_result_files_skip_kept_chunks():
     """The chunks an unfinished scan keeps are never sent with the results."""
     from pcs_recorder.core import result_files
-    out = TMP / f"res-{time.time_ns()}.scan"
+    out = TMP / f"res-{_uniq()}.scan"
     (out / "x.partial").mkdir(parents=True)
     (out / "x.partial" / "chunk00.pkl").write_bytes(b"1")
     (out / "x.scan.json").write_text("{}")
@@ -5649,7 +5658,7 @@ def test_stop_tree_ends_scan_and_workers():
     """Stopping a scan for Apex ends it and every process it started (frees their memory), not a pause."""
     import psutil
     from pcs_recorder.core import stop_tree
-    out = TMP / f"stop-{time.time_ns()}"
+    out = TMP / f"stop-{_uniq()}"
     out.mkdir()
     p = fake_scan("v.mp4", str(out))
     root = psutil.Process(p.pid)
@@ -5682,7 +5691,7 @@ def test_keyframes_same_frames_unbuffered():
     import hashlib
     import subprocess
     SCAN = _scanner()
-    v = TMP / f"kf-{time.time_ns()}.mp4"
+    v = TMP / f"kf-{_uniq()}.mp4"
     if not _test_video(v):
         print("  (no ffmpeg: keyframes test skipped)")
         return
@@ -5710,7 +5719,7 @@ def test_chunk_cut_short_is_not_kept():
     and the 18 Nov 22.28 Broken Moon game ended at 4155 s instead of 4310 s, the next game and every feed line up to the
     next chunk (4613 s) were lost. Here the first chunk's ffmpeg is killed after one frame."""
     SCAN = _scanner()
-    v = TMP / f"kf-cut-{time.time_ns()}.mp4"
+    v = TMP / f"kf-cut-{_uniq()}.mp4"
     if not _test_video(v, secs=6):
         print("  (no ffmpeg: chunk test skipped)")
         return
@@ -5731,7 +5740,7 @@ def test_chunk_cut_short_is_not_kept():
         if "nokey" in cmd and not cut:             # the first keyframe reader only
             cut.append(cmd); pr.stdout = Cut(pr)
         return pr
-    res = TMP / f"kf-cut-{time.time_ns()}.partial"
+    res = TMP / f"kf-cut-{_uniq()}.partial"
     try:
         SCAN.DECODER = ("CPU", [])
         whole = [t for t, _ in SCAN.keyframes(str(v), 0.0, None)]
@@ -5926,7 +5935,7 @@ def test_clean_old_unpacked_copies():
     import shutil
     import subprocess
     import pcs_core as core
-    tmp = TMP / f"temp-{time.time_ns()}"
+    tmp = TMP / f"temp-{_uniq()}"
     tmp.mkdir()
     src = Path(sys.base_prefix) / "python3.dll"
     if not src.exists():
@@ -6000,7 +6009,7 @@ def _crash_recorder(real=False, minutes=5):
     retention.INDEX_FILE.unlink(missing_ok=True)
     stitch.STATE_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder = str(TMP / f"crash-{time.time_ns()}")
+    s.folder = str(TMP / f"crash-{_uniq()}")
     s.enabled, s.min_record_min, s.comms_consent = True, minutes, False
     clock, apex = {"t": 1_800_000_000.0}, {"on": False}
     ui, obs = ActivityUI(False), VideoOBS(s.folder_path, real)
@@ -6476,7 +6485,7 @@ def test_server_scan_light_copy_and_clips_give_the_same_frames():
     import numpy as np
     import pcs_hud
     from pcs_recorder import serverscan
-    folder = TMP / f"ss-{time.time_ns()}"
+    folder = TMP / f"ss-{_uniq()}"
     folder.mkdir()
     v = _ss_video(folder)
     light = folder / "light" / v.name
@@ -6577,7 +6586,7 @@ def _ss_run(runs):
 def test_server_scan_round_trip_with_clips():
     import json
     from pcs_recorder import serverscan
-    folder = TMP / f"ssr-{time.time_ns()}"
+    folder = TMP / f"ssr-{_uniq()}"
     folder.mkdir()
     v = folder / "Apex Legends_2026.11.15-17.09.mp4"
     v.write_bytes(b"x" * 1000)
@@ -6608,7 +6617,7 @@ def test_server_scan_falls_back_to_this_pc():
     """Off, no hub, worker off on the hub, an old hub or a bug: None, and the app scans here."""
     import json
     from pcs_recorder import hub, serverscan, settings as st
-    folder = TMP / f"ssf-{time.time_ns()}"
+    folder = TMP / f"ssf-{_uniq()}"
     folder.mkdir()
     v = folder / "rec.mp4"
     v.write_bytes(b"x")
@@ -6650,7 +6659,7 @@ def test_server_scan_picks_up_its_job_after_a_stop():
     """Stopped while Apex ran: the next try asks the hub for the same job instead of sending the recording again."""
     import json
     from pcs_recorder import serverscan
-    folder = TMP / f"ssp-{time.time_ns()}"
+    folder = TMP / f"ssp-{_uniq()}"
     folder.mkdir()
     v = folder / "rec.mp4"
     v.write_bytes(b"x")
@@ -6743,7 +6752,7 @@ def test_server_scan_only_scrim_and_ranked():
     assert PROBE_FILTER_OK(SCAN)
 
     # the app: not sent = nothing made, nothing sent, scanned here; the answer kept for the same file
-    folder = TMP / f"ssm-{time.time_ns()}"
+    folder = TMP / f"ssm-{_uniq()}"
     folder.mkdir()
     rec = folder / "rec.mp4"
     rec.write_bytes(b"x" * 100)
@@ -6914,7 +6923,7 @@ def test_server_scan_decoder_family_follows_this_pc():
             f.write_text(keep)
 def _check_settings(**kw):
     kw = {"encoder": "av1_texture_amf", "comms_consent": True, **kw}
-    s = settings.Settings(folder=str(TMP / f"vids-{time.time_ns()}"), **kw)
+    s = settings.Settings(folder=str(TMP / f"vids-{_uniq()}"), **kw)
     return s.clamp()
 
 
@@ -7084,7 +7093,7 @@ def test_rec_check_at_apex_start():
     crash, s, sent = _crash_setup()
     try:
         retention.INDEX_FILE.unlink(missing_ok=True)
-        s.folder = str(TMP / f"vids-{time.time_ns()}")
+        s.folder = str(TMP / f"vids-{_uniq()}")
         s.comms_consent = True
         apex = {"on": False}
         obs, ui = FakeOBS(s.folder_path), FakeUI(False)
@@ -7122,7 +7131,7 @@ def test_rec_check_in_failed_start_report():
     crash, s, sent = _crash_setup()
     try:
         retention.INDEX_FILE.unlink(missing_ok=True)
-        s.folder = str(TMP / f"vids-{time.time_ns()}")
+        s.folder = str(TMP / f"vids-{_uniq()}")
         apex, now = {"on": False}, {"t": 1000.0}
         obs, ui = FakeOBS(s.folder_path), FakeUI(False)
         ui.lines = []
@@ -7282,9 +7291,9 @@ def test_rec_check_recordings_folder():
     from pcs_recorder import precheck as pc
     from pcs_recorder import obs as obsmod
     # write test: a missing folder is made (only that one), the test file removed
-    f = TMP / f"recf-{time.time_ns()}" / "My Apex VODs"
+    f = TMP / f"recf-{_uniq()}" / "My Apex VODs"
     assert pc.write_test(f) == "" and f.is_dir() and list(f.iterdir()) == []
-    blocker = TMP / f"afile-{time.time_ns()}"
+    blocker = TMP / f"afile-{_uniq()}"
     blocker.write_text("x")
     assert pc.write_test(blocker / "sub") == "create"
     # the items
@@ -7359,7 +7368,7 @@ def test_start_checks_the_folder_first():
     crash, s, sent = _crash_setup()
     try:
         retention.INDEX_FILE.unlink(missing_ok=True)
-        blocker = TMP / f"afile-{time.time_ns()}"
+        blocker = TMP / f"afile-{_uniq()}"
         blocker.write_text("x")
         s.folder = str(blocker / "My Apex VODs")                  # can't be made
         apex, now = {"on": False}, {"t": 1000.0}
@@ -7374,7 +7383,7 @@ def test_start_checks_the_folder_first():
         now["t"] += 31; r.tick()
         assert asked == []                                            # tried again (the app's own test), still no OBS
         # OBS couldn't open the file (Controlled folder access lets the app write, not OBS)
-        s.folder = str(TMP / f"vids-{time.time_ns()}")
+        s.folder = str(TMP / f"vids-{_uniq()}")
 
         def refused():
             raise obsmod.FolderError("Can't write to the recordings folder")
@@ -7383,7 +7392,7 @@ def test_start_checks_the_folder_first():
         assert len(asked) == 1 and r.start_retry_at == float("inf")
         now["t"] += 3600; r.tick()
         assert len(asked) == 1                                        # not again in this Apex session
-        s.folder = str(TMP / f"vids-{time.time_ns()}")                 # another folder chosen: at once
+        s.folder = str(TMP / f"vids-{_uniq()}")                 # another folder chosen: at once
         obs.start = lambda: setattr(obs, "rec", True)
         r.tick()
         assert len(asked) == 2 and obs.rec and r.status == "Recording Apex"
@@ -8320,7 +8329,7 @@ def test_other_game_holds_heavy_work_apex_still_records():
     is uploaded; a running scan is stopped and goes on once the game closes. Apex is still recorded."""
     retention.INDEX_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder = str(TMP / f"vids-{time.time_ns()}")
+    s.folder = str(TMP / f"vids-{_uniq()}")
     s.enabled = True
     apex, other = {"on": False}, {"g": ""}
     hub, ui = FakeHub(), FakeUI(True)
