@@ -6049,6 +6049,21 @@ def test_settings_page_has_games_section():
     assert "gaming()" in js and "S.game" in js
 
 
+def test_settings_hotkey_sound_volume():
+    """Settings -> Hotkeys: one "Hotkey sound" choice Off / Quiet / Normal (coach, 6 Dec 2026), Quiet by default, saved
+    as hk_sounds + hk_sound_volume (Off keeps the volume chosen before)."""
+    from pcs_recorder import settings as st
+    js = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
+    for k in ("id=\"f-hk_sound\"", "t('Hotkey sound')", "['off', t('Off')]", "['quiet', t('Quiet')]",
+              "['normal', t('Normal')]", "body.hk_sounds = hks.value !== 'off'", "body.hk_sound_volume = hks.value"):
+        assert k in js, k
+    assert "f-hk_sounds" not in js and "Beep on hotkeys" not in js
+    assert "hk_sounds" in pcs_server.REC_FIELDS and "hk_sound_volume" in pcs_server.REC_FIELDS
+    assert st.Settings().hk_sound_volume == "quiet" and st.Settings().hk_sounds is True
+    fr = _i18n_tables()["fr"]
+    assert fr["Hotkey sound"] and fr["Quiet"] and fr["Normal"]
+
+
 if __name__ == "__main__":
     try:
         code = run_all([(n, f) for n, f in list(globals().items()) if n.startswith("test_")])
