@@ -384,7 +384,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   "Paused while a game runs (<name>)"; the window goes quiet (`S.game`) as for Apex. Tests replace the detector's reads.
 - **Single instance**: named mutex + a local port to ask the running instance to show its window.
 - **Hotkeys**: `RegisterHotKey`, only while recording. Letters/digits need a modifier; F-keys, numpad and a few
-  others may be used alone (controller players).
+  others may be used alone (controller players). Sounds (`pcs_recorder/chimes.py`, coach 6 Dec 2026: "less aggressive
+  on the ears"): two soft sine notes made in code (mark up A5 -> E6, unmuted up D5 -> G5, muted down G5 -> C5), ~0.17 s,
+  faded in / out, peak -26 dBFS (Quiet, default) or -18 (Normal); Settings "Hotkey sound" Off / Quiet / Normal
+  (`hk_sounds` + `hk_sound_volume`). PlaySound from memory in the hotkey's thread after the action (no window, no focus,
+  never delays the mark). `tools/make_hotkey_sounds.py <folder>` writes them as .wav to listen to.
 - **Coach role**: unlocked when the team hub says the hub key is the coach's (`/api/me` role, via `hubbackup.role`).
   No coach address or account name is built into the exe (a security review found one in `build.json`; removed
   18 Nov 2026, `test_no_personal_email_in_app` guards it). The Settings field "Coach's Google email" (`coach_email`)
