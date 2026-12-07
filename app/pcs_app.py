@@ -511,7 +511,22 @@ def main():
     quit_app()
 
 
+def fill_missing_streams():
+    """The windowed exe has no console: sys.stdout / sys.stderr are None in it and in every process it starts (the
+    scanner's worker processes, --scan, --finish-update). Anything printing an error there then fails, and that second
+    error made the exe show an error box on the player's screen (6 Dec 2026: a scan worker found its parent gone after
+    the scan was stopped for a game). Only missing streams get os.devnull: a real one (the --scan process's pipe the
+    app reads progress from) is kept."""
+    for name in ('stdout', 'stderr'):
+        if getattr(sys, name, None) is None:
+            try:
+                setattr(sys, name, open(os.devnull, 'w', encoding='utf-8'))
+            except OSError:
+                pass
+
+
 if __name__ == '__main__':
+    fill_missing_streams()             # before freeze_support: worker processes start from here and never return
     multiprocessing.freeze_support()   # the scanner splits recordings into parallel chunks
     if '--selftest' in sys.argv:
         selftest(sys.argv[sys.argv.index('--selftest') + 1]); sys.exit(0)
