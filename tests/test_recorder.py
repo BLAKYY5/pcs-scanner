@@ -7451,7 +7451,7 @@ def test_recording_waits_for_apex_window():
     from pcs_recorder import core
     retention.INDEX_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder = str(TMP / f"vids-win-{time.time_ns()}")
+    s.folder = str(TMP / f"vids-win-{_uniq()}")
     s.enabled = True
     apex, win, now = {"on": False}, {"on": False}, {"t": 1000.0}
     obs, ui = FakeOBS(s.folder_path), FakeUI(False)
