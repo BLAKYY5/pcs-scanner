@@ -1160,6 +1160,32 @@ def test_single_instance():
     pcs_app._MUTEX = first
 
 
+def test_missing_streams_filled():
+    """The windowed exe's processes have no stdout / stderr: they get a stand-in (a worker writing its error there
+    must not fail and pop an error box); a real stream (the --scan process's progress pipe) is kept."""
+    import io
+    import pcs_app
+    real_out, real_err = sys.stdout, sys.stderr
+    try:
+        mine = io.StringIO()
+        sys.stdout, sys.stderr = mine, None
+        pcs_app.fill_missing_streams()
+        assert sys.stdout is mine
+        assert sys.stderr is not None
+        sys.stderr.write("Traceback ... BrokenPipeError\n"); sys.stderr.flush()
+        sys.stderr.close()
+        sys.stdout = sys.stderr = None
+        pcs_app.fill_missing_streams()
+        assert sys.stdout is not None and sys.stderr is not None and sys.stdout is not sys.stderr
+        print("worker output goes nowhere", file=sys.stdout)
+        sys.stdout.close(); sys.stderr.close()
+    finally:
+        sys.stdout, sys.stderr = real_out, real_err
+    src = (Path(__file__).resolve().parent.parent / "app" / "pcs_app.py").read_text(encoding="utf-8")
+    main = src[src.index("if __name__ == '__main__':"):]
+    assert main.index("fill_missing_streams()") < main.index("multiprocessing.freeze_support()")
+
+
 
 class FakeAppHub:
     """A hub with app builds (hub 0.12+ `/api/app/latest`, `/api/app/download/<v>` with Range). `mode`: "builds",
