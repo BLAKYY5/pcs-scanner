@@ -15,7 +15,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from . import crash
+from . import chimes, crash
 from . import hub as hubmod
 from . import obs as obsmod
 from . import settings as st
@@ -216,7 +216,6 @@ class Hotkeys:
 
     ACTIONS = (("hk_mute_game", "mute_game"), ("hk_mute_discord", "mute_discord"), ("hk_mute_mic", "mute_mic"),
                ("hk_mark", "mark"))
-    SOUNDS = {"mark": (1320, 90), "muted": (440, 140), "unmuted": (880, 90)}
 
     def __init__(self, s: st.Settings, rec: Recorder):
         self.s, self.rec = s, rec
@@ -270,14 +269,8 @@ class Hotkeys:
         except Exception:
             log.exception("hotkey failed")
             return
-        if what and self.s.hk_sounds:
-            try:
-                import winsound
-                winsound.Beep(*self.SOUNDS[what])
-                if what == "muted":
-                    winsound.Beep(330, 140)                   # two low tones = muted
-            except Exception:
-                pass
+        if what and self.s.hk_sounds:                         # after the action: the sound never delays it
+            chimes.play(what, self.s.hk_sound_volume)
 
 
 class Sent(list):

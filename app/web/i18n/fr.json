@@ -34,7 +34,6 @@
  "a teammate's mic": "le micro d'un coéquipier",
  "About": "À propos",
  "about {n} damage": "environ {n} de dégâts",
- "Active only while Apex is being recorded. A short beep confirms (two low tones = muted).": "Actifs seulement pendant l'enregistrement d'Apex. Un bip court confirme (deux sons graves = coupé).",
  "Activity": "Activité",
  "Add": "Ajouter",
  "Add a game that isn't listed by its program name (Task Manager → Details). Remove = never counted as a game.": "Ajoute un jeu qui n'est pas dans la liste par le nom de son programme (Gestionnaire des tâches → Détails). Retirer = jamais compté comme un jeu.",
@@ -102,7 +101,6 @@
  "banner crafted": "banner fabriquée",
  "banner picked up": "banner récupérée",
  "beacon": "beacon",
- "Beep on hotkeys": "Bip sur les raccourcis",
  "Before": "Avant",
  "before the jump": "avant le saut",
  "Being copied out of the recording. It starts by itself when ready.": "Copie depuis l'enregistrement en cours. Ça démarre tout seul quand c'est prêt.",
@@ -1266,5 +1264,9 @@
  "Firing Range only": "Firing Range uniquement",
  "A short clip of each moment you marked is saved in the Clips folder. Then this recording is deleted like one with no game.": "Un court clip de chaque moment que tu as marqué est enregistré dans le dossier Clips. Ensuite cet enregistrement est supprimé comme ceux sans partie.",
  "Firing Range: {n} clip(s) of your marked moments saved in the Clips folder.": "Firing Range : {n} clip(s) de tes moments marqués enregistrés dans le dossier Clips.",
- "Lobby: {n} clip(s) of your marked moments saved in the Clips folder.": "Lobby : {n} clip(s) de tes moments marqués enregistrés dans le dossier Clips."
+ "Lobby: {n} clip(s) of your marked moments saved in the Clips folder.": "Lobby : {n} clip(s) de tes moments marqués enregistrés dans le dossier Clips.",
+ "Active only while Apex is being recorded. A soft sound confirms (falling tones = muted).": "Actifs seulement pendant l'enregistrement d'Apex. Un son doux confirme (notes descendantes = coupé).",
+ "Hotkey sound": "Son des raccourcis",
+ "Quiet": "Discret",
+ "Normal": "Normal"
 }
