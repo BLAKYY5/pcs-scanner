@@ -28,7 +28,7 @@ jobs:
       - name: Install Python packages
         run: |
           python -m pip install --upgrade pip
-          pip install -r app/requirements.txt pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.8
+          pip install -r app/requirements.txt pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.8 Cython==3.0.11 setuptools
 
       # A fixed ffmpeg, checked by its SHA-256: the scanner parses ffmpeg's text output (pts_time) and relies on its GPU
       # decoding, so every build ships the same one. BtbN keeps its month-end builds; the daily ones are deleted after
@@ -72,6 +72,16 @@ jobs:
           if ($env:GOOGLE_OAUTH_CLIENT) { $env:GOOGLE_OAUTH_CLIENT | Set-Content -Encoding utf8 client.json } else { Write-Warning "No GOOGLE_OAUTH_CLIENT secret: the app will scan but cannot upload." }
           "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+      # Compile the scanner's reader modules to native .pyd with Cython before PyInstaller, so an unpacked exe
+      # yields opaque machine code for the readers instead of decompilable .pyc. This deletes the compiled modules'
+      # .py from the build checkout (the repo and the `python scanner/pcs_scan.py` dev path are untouched); VERSION
+      # was already read from source by the step above, and stays readable at runtime as pcs_scan.VERSION on the .pyd.
+      - name: Compile scanner readers to native .pyd (Cython)
+        shell: pwsh
+        run: |
+          python tools/cythonize_scanner.py scanner
+          if ($LASTEXITCODE) { exit 1 }
+
       - name: Build the .exe
         shell: pwsh
         run: |
@@ -88,6 +98,16 @@ jobs:
           $r = Get-Content selftest.txt -Raw
           Write-Host $r
           if (-not $r.StartsWith("OK")) { throw "Self-test failed" }
+
+      # Unpack the built exe and prove the scanner readers ship as native .pyd, not decompilable .pyc/.py.
+      - name: Prove scanner readers are native in the exe
+        shell: pwsh
+        run: |
+          pip install pyinstxtractor-ng
+          pyinstxtractor-ng dist/PCS-Scanner.exe
+          if ($LASTEXITCODE) { throw "unpack failed" }
+          python tools/check_compiled.py PCS-Scanner.exe_extracted
+          if ($LASTEXITCODE) { throw "readers are not native-only" }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
         with:
