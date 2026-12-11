@@ -234,6 +234,51 @@ def foreground_fullscreen() -> int | None:
     return int(pid.value) or None
 
 
+APEX_CLASS = "Respawn001"       # the game window's class (what our OBS captures, obs.APEX_WINDOW)
+APEX_MIN_SIZE = (1024, 576)     # smaller = a splash or start-up window, not the game yet
+
+
+def game_window(pids: set[int], cls: str = APEX_CLASS, min_size: tuple[int, int] = APEX_MIN_SIZE) -> bool:
+    """Has one of these processes its game window yet: a visible top-level window of class `cls`, at least
+    `min_size` (or minimised: the player tabbed out)? Window class, size and owner only: nothing is opened or read in
+    the game. At Apex's start the EA anticheat runs r5apex first for a few seconds, then the game starts again: the
+    recorder waits for this window (6 Dec 2026, see `core.WINDOW_STABLE_S`)."""
+    if sys.platform != "win32" or not pids:
+        return False
+    from ctypes import wintypes
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    u32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    u32.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    u32.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+    u32.IsWindowVisible.argtypes = u32.IsIconic.argtypes = (wintypes.HWND,)
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        pid = wintypes.DWORD()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value not in pids or not u32.IsWindowVisible(hwnd):
+            return True
+        buf = ctypes.create_unicode_buffer(64)
+        u32.GetClassNameW(hwnd, buf, 64)
+        if buf.value != cls:
+            return True
+        r = wintypes.RECT()
+        if u32.IsIconic(hwnd) or (u32.GetClientRect(hwnd, ctypes.byref(r))
+                                  and r.right - r.left >= min_size[0] and r.bottom - r.top >= min_size[1]):
+            found.append(hwnd)
+            return False
+        return True
+    u32.EnumWindows(each, 0)
+    return bool(found)
+
+
+def apex_window() -> bool:
+    """Apex's own game window is there (not only its process: see `game_window`)."""
+    pids = {pid for pid, n in DETECTOR.names().items() if n in APEX_EXES}
+    return game_window(pids)
+
+
 # ------------------------------------------------------------------ the detector
 class Detector:
     """Shared by every part of the app (`DETECTOR`): one process snapshot per `SNAPSHOT_S` for all of them."""

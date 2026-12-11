@@ -93,6 +93,15 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   encoder test restarts OBS per candidate; only encoders of GPU vendors actually present are tried (otherwise a
   "missing encoder" dialog blocks). AV1 only on RTX 40/50, RX 7000/9000, Arc (judged per vendor). Other capture software running
   (Medal, etc.) can make recording start fail. Sources removed are awaited before being re-created.
+  **Apex start / close flicker** (6 Dec 2026, coach's RX 9070 XT, 360 Hz): the EA anticheat runs r5apex ~3 s at launch,
+  then the game starts again; recording on the process alone made a 3 s recording and our window capture (priority 2 =
+  any window of r5apex, always in the scene) followed every Apex window: black flickers at start and close. Now the
+  recorder starts only when Apex's game window (class `Respawn001`, >= 1024 x 576 or minimised, `games.apex_window`:
+  window class, size and owner only) has been there for `core.WINDOW_STABLE_S` (5 s); the picture source exists only
+  while a game records (`OBS.add_capture` in `ObsAdapter.start`, `remove_capture` after the stop; `prepare` makes the
+  sound sources only) and matches the window by class (priority 0). OBS 31+ reads its window settings from `user.ini`,
+  not `global.ini`: `write_config` sets them in both (`obs.ini_set`, other keys kept). Capture "game" (OBS game
+  capture) puts OBS's graphics hook into Apex: against rule 4.
   **Which chip** (20 Nov 2026, a player's RTX 5070 + Ryzen 7800X3D got AMD's encoder on the CPU's Radeon chip:
   "Wrong adapter", then a slow `fallback-amf`): the order follows the chip OBS draws on, read from OBS's own log
   (`obs.log_adapters`: "Adapter N", "Dedicated VRAM", "Loading up D3D11 on adapter … (N)"), then other cards;
