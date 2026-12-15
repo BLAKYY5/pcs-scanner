@@ -8785,6 +8785,20 @@ def test_youtube_comms_need_everyones_yes():
                                           {"player": "Sub2", "record_call": None}], "all": False}
     assert Y.comms_allowed([team]) == (False, ["Sub2"])
     assert Y.comms_allowed([{**team, "all": True}]) == (False, ["Sub2"])                     # a listed no wins anyway
+    # squad members expected in the game but without timings: listed as missing (record_call null) -> no
+    gone = {"gameKey": "g1", "players": [{"player": "Moe", "record_call": True},
+                                         {"player": "Kai", "record_call": None, "missing": True}], "all": False}
+    assert Y.comms_allowed([gone]) == (False, ["Kai"])
+    assert Y.comms_allowed([{**gone, "all": True}]) == (False, ["Kai"])
+    assert Y.comms_allowed([{"gameKey": "g1", "players": [{"player": "Moe", "record_call": True, "missing": True}],
+                             "all": True}]) == (False, ["Moe"])                             # missing wins over a yes
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "missing": 1}])[0] is False                # a count of missing ones
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "expected": 3}])[0] is False               # more expected than listed
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "missing": 0, "expected": 1}]) == (True, [])
+    assert Y.comms_allowed([{"gameKey": "g1", "players": [], "all": True}]) == (False, [])   # empty list
+    for bad in ("x", [], {"players": "x", "all": True}, {"players": [None], "all": True},
+                {"players": [{"player": "Moe", "record_call": "yes"}], "all": True}):
+        assert Y.comms_allowed([bad])[0] is False, bad                                      # malformed: a no
     assert Y.comms_allowed([]) == (False, [])
     assert Y.comms_allowed([{"gameKey": "g1", "players": [], "all": True}]) == (False, [])   # nobody listed: not a yes
     assert Y.comms_allowed([{**yes("g1", "Moe"), "all": False}])[0] is False
@@ -8860,6 +8874,13 @@ def test_youtube_comms_need_everyones_yes():
         answers["g1"] = (200, {"gameKey": "g1", "all": False, "players": [{"player": "Moe", "record_call": True},
                                                                             {"player": "Sub2", "record_call": None}]})
         assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "players", "missing": ["Sub2"]}
+        # a squad member expected in the game without timings (hub lists him as missing), and an empty list
+        answers["g1"] = (200, {"gameKey": "g1", "all": False, "players": [{"player": "Moe", "record_call": True},
+                                                                            {"player": "Kai", "record_call": None,
+                                                                             "missing": True}]})
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "players", "missing": ["Kai"]}
+        answers["g1"] = (200, {"gameKey": "g1", "all": True, "players": []})
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "hub", "missing": []}
         answers["g1"] = (200, yes("g1", "Moe", "Zed"))
         # the queue shows it, the description says it
         up.state["a"] = {"keys": ["a", "b"], "status": "done", "sound": {"mode": "mic", "why": "players", "missing": ["Kai"]}}

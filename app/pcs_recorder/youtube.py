@@ -430,14 +430,21 @@ def game_keys(rows, stems: list[str], counts: list[int], me: str = "") -> list[s
 def comms_allowed(answers: list) -> tuple[bool, list[str]]:
     """The hub's `GET /api/comms-consent` answer for each game of the block (None = not known: hub down, older hub,
     not a game of ours) -> (every player of every game said yes to the voice call being recorded, the names of those
-    who said no or never answered). Guests the hub doesn't know about are not in it (the setting's text says so)."""
+    who said no or never answered). Anything not a clear yes is a no: a listed player whose record_call isn't exactly
+    true or who is marked `missing` (expected in the game, no timings), a count of expected players above the list, an
+    empty list, a malformed answer. Guests the hub doesn't know about are not in it (the setting's text says so)."""
     ok, missing = bool(answers), []
     for a in answers:
         players = a.get("players") if isinstance(a, dict) and isinstance(a.get("players"), list) else []
         if not isinstance(a, dict) or a.get("all") is not True or not players:
             ok = False
+        for k in ("expected", "count", "squad", "squadSize", "missing"):   # more players expected than listed
+            n = a.get(k) if isinstance(a, dict) else None
+            if (isinstance(n, int) and not isinstance(n, bool) and n > (0 if k == "missing" else len(players))) or \
+                    (k == "missing" and n not in (None, 0, False, [])):
+                ok = False
         for p in players:
-            if not isinstance(p, dict) or p.get("record_call") is not True:
+            if not isinstance(p, dict) or p.get("record_call") is not True or p.get("missing"):
                 ok = False
                 name = str((p or {}).get("player") or "?") if isinstance(p, dict) else "?"
                 if name not in missing:
