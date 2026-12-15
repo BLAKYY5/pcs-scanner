@@ -1268,5 +1268,8 @@
  "Active only while Apex is being recorded. A soft sound confirms (falling tones = muted).": "Active only while Apex is being recorded. A soft sound confirms (falling tones = muted).",
  "Hotkey sound": "Hotkey sound",
  "Quiet": "Quiet",
- "Normal": "Normal"
+ "Normal": "Normal",
+ "Theatre (T)": "Theatre (T)",
+ "Normal view (T)": "Normal view (T)",
+ "Exit full screen (F)": "Exit full screen (F)"
 }
