@@ -6908,6 +6908,44 @@ def test_settings_hotkey_sound_volume():
     assert fr["Hotkey sound"] and fr["Quiet"] and fr["Normal"]
 
 
+
+def test_player_buttons_on_picture():
+    """Theatre and Full screen buttons on the player itself, bottom right (coach, 15 Dec 2026): icons with a tooltip and an
+    aria-label through t(), keyboard reachable (real buttons), theatre remembered (pcs-theatre), full screen = the player
+    box (the video's own full-screen button stays hidden so drawings show)."""
+    web = Path(__file__).resolve().parent.parent / "app" / "web"
+    js = (web / "app.js").read_text(encoding="utf-8")
+    css = (web / "app.css").read_text(encoding="utf-8")
+    for k in ('id="pctl"', '<button type="button" class="pbtn" id="pTheatre">', '<button type="button" class="pbtn" id="pFull">',
+              "t('Theatre (T)')", "t('Normal view (T)')", "t('Full screen (F)')", "t('Exit full screen (F)')",
+              "b.setAttribute('aria-label', label)", "b.title = label", "'aria-pressed'",
+              "addEventListener('fullscreenchange', playerButtons)", "$('#pTheatre').onclick", "$('#pFull').onclick",
+              "controlslist=\"nofullscreen\"", "localStorage.setItem('pcs-theatre'", "p.requestFullscreen()"):
+        assert k in js, k
+    assert "else if (k === 't' || k === 'T') theatre();" in js and "else if (k === 'f' || k === 'F') fullScreen();" in js
+    for k in (".pctl{position:absolute;right:10px;bottom:", ".player:hover .pctl,.pctl:focus-within{opacity:1}",
+              ".pbtn:focus-visible"):
+        assert k in css, k
+    fr = _i18n_tables()["fr"]
+    for k in ("Theatre (T)", "Normal view (T)", "Full screen (F)", "Exit full screen (F)"):
+        assert fr.get(k), k
+
+
+def test_review_never_scrolls_the_page_by_itself():
+    """While a recording plays (and is being scanned) the page stayed put only in full screen: the Events list followed
+    the video with scrollIntoView, which also scrolled the whole window (coach, 15 Dec 2026). The list now scrolls
+    inside its own box only, and nothing on the poll or time-update path calls scrollIntoView."""
+    js = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
+    assert "scrollIntoView" not in js
+    i = js.index("function onTime(force)")
+    body = js[i:js.index("\n}\n", i)]
+    assert "keepInBox(body, best)" in body and "scrollTo" not in body
+    k = js.index("function keepInBox(box, el)")
+    assert "box.scrollTop" in js[k:js.index("\n}\n", k)]
+    i = js.index("async function poll()")
+    body = js[i:js.index("\n}\n", i)]
+    assert "renderReview" not in body and "scroll" not in body.lower()
+
 if __name__ == "__main__":
     try:
         code = run_all([(n, f) for n, f in list(globals().items()) if n.startswith("test_")])
