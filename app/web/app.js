@@ -625,10 +625,12 @@ function gameHeadHTML(g, i, total) {
   const own = g.own, sl = g.squadsLeft || [], stats = [];
   if (own) {
     const v = (k, tip, label) => `<span class="gstat"${tip ? ` title="${esc(tip)}"` : ''}><small>${label || k[0].toUpperCase() + k.slice(1)}</small><b>${own[k] != null ? own[k] : '–'}</b></span>`;
-    // the strip's third number is "participation" (scans before it had that name only have 'knocks', same number);
+    // the strip's third number is "team assists" (squad kills the player did not take part in); older scans have it as
+    // 'participation' or only as 'knocks' (legacy name: this is team assists, not knocks), same number.
     // Ranked only: pubs and scrims show no such plate, so no column there
     stats.push(v('kills'), v('assists'));
-    if (own.knocks != null) stats.push(v('knocks', t("Ranked only: your squad's kills you took part in, without the kill or an assist"), t('Participation')));
+    const ta = ['teamAssists', 'participation', 'knocks'].find(k => own[k] != null);
+    if (ta) stats.push(v(ta, t("Ranked only: kills your squad made without you (no kill, no assist from you)"), t('Team assists')));
     stats.push(v('damage', own.damageSingleRead ? t('Read once, at the very end of the game') : ''));
   }
   const lv = livesOf(g);

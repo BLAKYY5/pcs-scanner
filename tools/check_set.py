@@ -15,7 +15,10 @@ File format (JSON):
 Optional 'split' per truth (e.g. "dev" for the truths a reader may be tuned on, "held" for truths kept back to test
 it on unseen games; decide the split before tuning). Any subset of fields per truth. Fields and the reader that answers each:
   squadsLeft            SquadsLeft.read
-  kills assists knocks  OwnStats.read
+  kills assists knocks  OwnStats.read ('knocks' is a legacy name: this is the strip's third number, Ranked "team
+                        assists" = squad kills without the player (coach, 15 Dec 2026), never the player's knocks;
+                        kept as the field name so the existing truth files and scores stay as they are)
+  teamAssists           the same number under its right name (OwnStats.read key 'knocks')
   damage                OwnStats.read (key 'damage')
   legends               Legends.read: the legend in each slot, in slot order (None = slot not named)
   self                  Legends.read: the slot (1..3) of the recording player
@@ -35,7 +38,8 @@ FIELDS = {   # field -> (reader in region_cache.READERS, function(read value) ->
     'squadsLeft': ('squads', lambda v: v),
     'kills':      ('own', lambda v: v.get('kills')),
     'assists':    ('own', lambda v: v.get('assists')),
-    'knocks':     ('own', lambda v: v.get('knocks')),
+    'knocks':     ('own', lambda v: v.get('knocks')),        # legacy name: this is team assists
+    'teamAssists': ('own', lambda v: v.get('knocks')),       # same number, right name
     'damage':     ('own', lambda v: v.get('damage')),
     'legends':    ('legends', lambda v: [s['legend'] for s in sorted(v['squad'], key=lambda s: s['slot'])]),
     'self':       ('legends', lambda v: next((s['slot'] for s in v['squad'] if s['self']), None)),
