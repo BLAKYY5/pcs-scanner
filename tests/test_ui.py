@@ -4639,7 +4639,7 @@ def test_hub_backup_folder_rules():
         assert hubbackup.check_folder("  ") == "" and hubbackup.check_folder("E:\\PCS Hub backups") == "E:\\PCS Hub backups"
         hubbackup.system_drive = lambda: "E:"                  # Windows on E: -> no default there either
         assert hubbackup.default_folder(lambda p: True) == ""
-        for k in (0, 366, "x"):
+        for k in (0, 15, 366, "x"):
             try:
                 hubbackup.validate(None, k)
             except ValueError:
@@ -4648,6 +4648,30 @@ def test_hub_backup_folder_rules():
                 raise AssertionError(k)
     finally:
         hubbackup.system_drive = real
+
+
+def test_hub_backup_copies_kept_14_days_at_most():
+    """Coach's decision 8 (15 Dec 2026): deleted data leaves backups within 14 days. At most 14 copies, none dated 14
+    or more days before the newest; a higher "keep" saved by an older version counts as 14. Only pcs-hub-<8>.zip."""
+    from pcs_recorder import hubbackup
+    folder = TMP / f"hb14-{_uniq()}"
+    folder.mkdir()
+    for d in range(1, 31):                                        # 1..30 Nov 2026, one a day
+        (folder / f"pcs-hub-202611{d:02d}.zip").write_text("copy")
+    (folder / "pcs-hub-20260101.zip.bak").write_text("mine")
+    hubbackup.prune(folder, 30)
+    left = sorted(p.name for p in hubbackup.own_zips(folder))
+    assert left == [f"pcs-hub-202611{d:02d}.zip" for d in range(17, 31)], left
+    assert (folder / "pcs-hub-20260101.zip.bak").exists()
+    for p in folder.glob("pcs-hub-2026*.zip"):                     # gaps: the PC was off for weeks
+        p.unlink()
+    for d in ("20261001", "20261020", "20261125", "20261130"):
+        (folder / f"pcs-hub-{d}.zip").write_text("copy")
+    hubbackup.prune(folder, 14)
+    assert sorted(p.name for p in hubbackup.own_zips(folder)) == ["pcs-hub-20261125.zip", "pcs-hub-20261130.zip"]
+    b = hubbackup.HubBackup.__new__(hubbackup.HubBackup)
+    b.st = {"keep": 60}
+    assert b.keep == 14
 
 
 def test_hub_backup_download_skip_and_keep():
