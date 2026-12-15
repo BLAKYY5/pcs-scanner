@@ -1300,5 +1300,14 @@
  "comms: everyone agreed": "comms: everyone agreed",
  "your mic only: {why}": "your mic only: {why}",
  "The call goes on YouTube only when the team hub says every player of the games agreed to it being recorded, and you too. Guests in the call the hub can't know about must agree too. Otherwise: game + your mic.": "The call goes on YouTube only when the team hub says every player of the games agreed to it being recorded, and you too. Guests in the call the hub can't know about must agree too. Otherwise: game + your mic.",
- "a recording without a known game": "a recording without a known game"
+ "a recording without a known game": "a recording without a known game",
+ "Talk not recorded: {name} hasn't agreed": "Talk not recorded: {name} hasn't agreed",
+ "Talk not recorded: {names} haven't agreed": "Talk not recorded: {names} haven't agreed",
+ "Talk not recorded: a player hasn't agreed": "Talk not recorded: a player hasn't agreed",
+ "Talk not recorded: the team hub doesn't say who agreed (update the hub)": "Talk not recorded: the team hub doesn't say who agreed (update the hub)",
+ "It goes on when everyone in the session agreed.": "It goes on when everyone in the session agreed.",
+ "It records only while every player in this session agreed to the call being recorded. Someone in your call who is not in the session is not checked.": "It records only while every player in this session agreed to the call being recorded. Someone in your call who is not in the session is not checked.",
+ "Talk paused": "Talk paused",
+ "Talk stopped: OBS didn't go on recording": "Talk stopped: OBS didn't go on recording",
+ "Talk paused: connection to the hub lost": "Talk paused: connection to the hub lost"
 }
