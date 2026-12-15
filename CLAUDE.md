@@ -101,6 +101,16 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   reorders after its first OBS start. A candidate whose test shows "Wrong adapter" / a fallback encoder in the log is
   skipped (kept only when nothing else records). The recording check's Encoder item is red "Uses the wrong graphics
   chip" for such an encoder (fix: Test encoder again).
+- **Canvas and picture fit** (15 Dec 2026, a 4:3 stretched teammate's 1.15.0 recording was a 4:3 video holding only
+  the left part of the screen: the canvas was read while Apex had the screen at 1440 x 1080 in exclusive fullscreen,
+  and the wider source sat at 0, 0 unscaled): the canvas (`runtime.screen_size` -> `canvas_size`) is the desktop size
+  saved in Windows (`desktop_mode`, EnumDisplaySettings ENUM_REGISTRY_SETTINGS), never the mode a fullscreen game set;
+  a desktop itself at 4:3 / 5:4 on a screen offering 16:9 sizes gets the 16:9 size of the same height. The canvas is
+  part of `ObsAdapter`'s restart signature, so an OBS running with another canvas restarts (and basic.ini is rewritten)
+  before the next recording. The picture source is stretched over the canvas (`obs.canvas_transform`: bounds
+  OBS_BOUNDS_STRETCH, top left 0, 0, no crop; `OBS.fit_capture` after the source is made and at every recording start).
+  OBS re-fits it itself when the source's size changes. A source already at the canvas size (16:9) is drawn at scale 1:
+  the same pixels as before.
 - **Recordings folder** (same player: `Unable to open file` in OBS's log; Windows Defender's Controlled folder access
   keeps unknown programs, our portable OBS included, from writing in Videos / Documents…): before every start
   `Recorder._folder_ready` makes the folder in Settings if missing (nothing else) and writes + removes a small file;
@@ -229,6 +239,14 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   Wildcard / pubs games (69 to 369 reads each, never the other one) and was read once in 38 ranked games.
 - **YouTube**: blocks = recordings less than `yt_gap_min` apart, one video per block per player, ffmpeg concat
   with stream copy, chapters per game. State in `youtube.json` keyed by the block's first recording.
+  Sound (`game_sound_maps`): "Game only" = the game track; a recording without one ("Game sound" off) gets silence,
+  never track 1 (that is the voice app: teammates' voices on YouTube). "Game + comms" mixes every track, but only
+  when everyone agreed (coach's decision 1, 15 Dec 2026): the uploader's own `record_call` yes, and for every game of
+  the block the hub's `GET /api/comms-consent?gameKey=` says `all` (game keys from `/api/db/timings` by recording file
+  name, `game_keys`; a scanned game without one = not known). Otherwise, also hub down / older hub (404), the video gets
+  game + the uploader's own mic (`game_sound_maps(..., "mic")`), never the voice app's track. `youtube.json` keeps
+  `sound` per block ({mode mix | mic, why own | hub | nogames | nokey | players, missing: names}; a recording of the block without a scanned game, or any player the hub lists for a game (his team, either roster) without a yes = the fallback); the queue shows "comms:
+  everyone agreed" / "your mic only: <names>", the description (`sound_line`) "Sound: game + team comms" / "game + my mic" ("my mic only" where game sound was off).
   Firing Range minutes are cut out (coach, 27 Nov 2026: "Yes, cut them") when a recording has games and scan
   `firingRange` stretches (`range_cuts`; older scans: no cut): never within 150 s before / 30 s after a game
   (`GAME_MARGIN_S`) or 60 s of a hand mark, pieces of 60 s or more; the next kept piece starts on the keyframe at or
@@ -279,16 +297,31 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   coach's sign-in link → `/api/hub/join`: address + key saved, tested at once; the link's address replaces an old one; or a single-use invite link `<hub>/join#code=pcsi_…`: `hub.redeem` POSTs the code in the body, no key, and keeps the key the hub gives once; `400 invalid_code` also says to paste the app link the browser showed, if the link was opened there first; the code is never logged, and `pcs_core.redact` masks `pcs_` / `pcsi_` strings in app.log).
   No Google step (no Drive). Choices (coach's decisions 18 Nov 2026), each applied at once by
   `/api/setup/choice`: auto-record On / Off (on by default for a new install: no `recorder.json` yet, and the first
-  start runs the OBS download + encoder test), "Share mic tracks with my team" Yes / No (yes = `comms_consent`,
-  mic recorded, "Send my mic track" on, `share_tracks`), comms transcripts Yes / No (`transcript_consent`, default
-  off; see "Comms transcripts"). Shown until name + hub + both questions answered
-  (`share_asked`, `transcript_asked`; changing either switch in Settings counts too), or hidden.
+  start runs the OBS download + encoder test), "Share my mic with my team" Yes / No (yes = `comms_consent`,
+  mic recorded, "Send my mic track" on, `share_tracks`), "Record the voice call (Discord / TeamSpeak)" Yes / No
+  (`record_call`, coach's decision 2, 15 Dec 2026: "split"; track 2 is recorded only with it; yes also turns
+  `comms_consent` on but doesn't start recording a mic that wasn't; Settings shows it in place of the old "Voice app"
+  switch), comms transcripts Yes / No (`transcript_consent`, default off; see "Comms transcripts"). Shown until name +
+  hub + the three questions answered (`share_asked`, `record_call_asked`, `transcript_asked`; changing the switch in
+  Settings counts too), or hidden. A settings file from before the call question gets `record_call` = it recorded the
+  voice app (`comms_consent` and `discord_audio`), so nothing changes until he answers; the question then shows on
+  Home alone ("One new question"), also when the setup was done or hidden.
 - **Teammates' mic tracks** (`pcs_recorder/teamtracks.py`, hub `/api/team-tracks`, `PUT /api/me/sharing`): with
   `share_tracks` (plus comms consent, mic on, "Send my mic track" on) the answer goes to the hub and the teammates'
   shared mic tracks of the app's own uploaded recordings (last 7 days; asked again hourly for 3 days) are downloaded
   into `team-tracks/<recording>/<player>-<scan id>.mic.m4a` in the data folder: one at a time, background priority,
   never while Apex runs, records or scans (Apex starting stops the download, partial removed). Said no = the hub is
   told (teammates then get 403 for this player's track); never answered = no (coach, 21 Nov 2026, like transcripts and clips: the hub is told no too). Removed with the recording.
+  A teammate who stops sharing: the copies here are removed at the next look (`WITHDRAWN_CHECK_S`, daily, for as long as
+  copies exist, any recording status, also when this player no longer shares: then nothing new is downloaded), only
+  when the hub names him in that game's `skipped` as `not_shared` / `no_track` (`GONE_REASONS`); a game not listed
+  keeps the copy; a copy in use is retried at the next look; key refused = asked again a day later; no hub address
+  or key for `NO_HUB_DAYS` (7) = every teammate's copy removed.
+  The same PUT carries `voice` (comms consent + "Send my mic track") and `record_call` (hub PR #129, decisions 1, 2, 4 of
+  15 Dec 2026). `voice: false` makes the hub delete all his mic tracks and transcripts, so it is sent only after a
+  real no (`voice_asked`: the setup mic question answered, or comms consent / "Send my mic track" changed in
+  Settings; the UI says "Turning this off deletes your mic tracks from the team hub"); `record_call` only once
+  answered. An older hub ignores both.
   The review player plays them in the mixer ("<name> mic"), each game of the recording with its own offset
   (their jump − own jump), only inside that game. A Tailscale hub (100.64.0.0/10, `*.ts.net`) that doesn't answer gets `tailscale_state`: missing /
   off / on, looked up on this PC only (install folder, a 100.x address), never a request.
@@ -328,8 +361,12 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   second only while hotkeys are registered, else 1 (`Hotkeys.delay`); Tk message pump 5 a second for 10 s after a
   message, else 1 (`UI._pump_ms`).
 - **No secrets in app.log**: `obsws_python` logs its password at INFO; it is set to WARNING and every log line goes
-  through `pcs_core.redact`. `scrub_log` cleans old lines at start; the obs-websocket password is renewed once
-  (`obs.renew_password`, only while our OBS is closed).
+  through `pcs_core.redact` (message, traceback and stack: `RedactFilter` + `RedactFormatter`). `scrub_log` cleans
+  a whole old log once at start (mark `app.log.redacted` = the cleaner's `VERSION`: bump it when the rules change;
+  a log over 50 MB keeps only its last 5 MB, cleaned);
+  the obs-websocket password is renewed once (`obs.renew_password`, only while our OBS is closed). One cleaner for
+  app.log and crash reports: `pcs_recorder/redaction.py` (keys, invite codes, tokens, e-mails, user folder, IPs
+  except loopback, link hosts except public services, Discord names, device names as `dev#a1b2`).
 - **Secrets at rest**: the hub key (`hub_key.dat`) and the Google / YouTube sign-ins (`google_token.json`,
   `youtube_token.json`, via `pcs_core.read_token` / `write_token`) are encrypted for the Windows user (DPAPI); a
   sign-in file in clear from an older version is encrypted when first read. Never write them any other way.
@@ -485,7 +522,10 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   feed lines (so far) and the coach's notes, both placed where the player was at that moment, and with the Squad switch
   the teammates' paths (`pcs_recorder/squadpaths.py`, `/api/squadpaths`): only from what the hub already gives any key
   (`/api/db/timings` gameKey + `recording.jumpAt`, `/api/scans` + `/api/scans/<id>/file` samples), in game time, cached
-  in `squad-cache/` for offline. Watch together shows the large view's player on the same map (`wtMapSetup` /
+  in `squad-cache/` for offline. Rosters (hub with rosters, Dec 2026: two equal squads of one team): only the
+  player's own roster's paths (`/api/rosters` `me.roster` + members, or the document's `roster`; coach = roster 0 =
+  everyone; an older hub = everyone); Settings → Team hub and the Team tab show "Roster: <name>" from `/api/me`
+  (`hub.roster_of_me`). Teammates' mic tracks are filtered by the hub (`/api/team-tracks`). Watch together shows the large view's player on the same map (`wtMapSetup` /
   `wtMapTick` from `session.js`'s 4-per-second tick). Redraws: at most 4 per second, none while the window is hidden.
 - **Hub backup copy** (`pcs_recorder/hubbackup.py`, coach's hub key only, hub 0.5.4 `GET`/`HEAD /api/backup/latest`):
   a second copy of the hub's nightly zip (`pcs-hub-<yyyymmdd>.zip`) on the coach's main PC (coach's decision, 17 Nov
@@ -494,7 +534,7 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   drive (refused). Once a day from 04:00 (or the next app start after), only while Apex is closed and nothing records,
   scans or records review talk (not even a request then): HEAD, skip if that date is there, download at background
   priority to `.partial`, check size + zip, rename; Apex starting meanwhile stops it (not a failure). Keeps the newest
-  N (14) files named exactly `pcs-hub-<8 digits>.zip`, nothing else touched. No pop-up: one Activity line
+  N (14, at most 14, none 14+ days older than the newest: decision 8, 15 Dec 2026) files named exactly `pcs-hub-<8 digits>.zip`, nothing else touched. No pop-up: one Activity line
   "Hub backup copy failed: <reason>" after failures on 3 days in a row. State in `hub-backup.json` (never the key).
 - **Scanner robustness**: never trust a single read. Ring clock via countdown consistency, harvesters only if
   seen in ≥ 25 % of map opens, feed lines matched by time AND names. 4:3 stretched recordings are supported.
@@ -524,7 +564,8 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   in `.partial`, and the rerun lost a game's last 7 minutes, the next game and every feed line up to the next chunk).
 - **Scan on the team server** (`pcs_recorder/serverscan.py`, hub `hub/scanjobs.py`, setting `server_scan`, off by
   default; prototype 19 Nov 2026): the headless scan process (`pcs_app.py --scan`) first tries the hub. It makes a
-  light copy (stream copy of the keyframe packets + track 1, `-copyts`: ~0.7-0.95 GB per hour, seconds, no decoding),
+  light copy (stream copy of the keyframe packets + the game track, never another track: none when "Game sound" was
+  off, `serverscan.game_track`; `-copyts`: ~0.7-0.95 GB per hour, seconds, no decoding),
   sends it through `/api/uploads` kind `scan-source` with the recording's length, this PC's chunk count, decoder family
   and scanner version (results depend on all four), and polls `/api/scan-jobs/<id>`. The scanner's 60 fps reads
   (`pcs_hud._corner`: frame-exact jump, landing, ring 1) need frames between keyframes: with `--clips DIR` the scanner

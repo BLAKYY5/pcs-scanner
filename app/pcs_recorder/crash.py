@@ -9,8 +9,10 @@ for files. Only when:
 What a report holds: the kind of failure, the error, the app and scanner versions, the Windows version, the
 graphics card(s), other capture programs running (Medal, ShadowPlay…), the last 200 lines of app.log, and for
 recordings / scans / OBS crashes the end of the OBS log, scan.log or OBS crash file. Every line is cleaned first
-(`redact`): the hub key, the OBS password, Google tokens, any `password=` / `token=` value, e-mail addresses, the
-Windows user name and PC name, the user folder in paths. The hub cleans it again on arrival.
+(`redact`, the same cleaner as app.log: pcs_recorder/redaction.py): the hub key, invite codes, the OBS password, Google
+tokens, any `password=` / `token=` value, e-mail addresses, the Windows user name and PC name, the user folder in
+paths, IP addresses (127.0.0.1 kept), the hub's and other private hosts in links, Discord names, audio device names
+(as a short stable tag, dev#a1b2). The hub cleans it again on arrival.
 
 Sending happens on a background thread and never raises. The same error is sent at most once every 30 minutes,
 at most 10 reports per day; reports that couldn't be sent (hub not reachable) are kept in memory (up to 5) and
@@ -30,6 +32,7 @@ import time
 import traceback
 from pathlib import Path
 
+from . import redaction
 from .settings import APP_DIR
 
 log = logging.getLogger("crash")
@@ -50,27 +53,12 @@ CAPTURE_APPS = ("medal.exe", "medalencoder.exe", "overwolf.exe", "outplayed.exe"
 
 # ------------------------------------------------------------------ cleaning
 
-_PATTERNS = [
-    (re.compile(r"pcs_[A-Za-z0-9_-]{20,}"), "pcs_<key>"),                                     # hub keys
-    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 <token>"),
-    (re.compile(r"ya29\.[\w.-]+"), "<google-token>"),
-    (re.compile(r"1//[\w-]{20,}"), "<google-token>"),
-    (re.compile(r"GOCSPX-[\w-]+"), "<google-secret>"),
-    (re.compile(r"eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+"), "<token>"),                             # JWT
-    (re.compile(r"(?i)\b([\w-]*(?:password|passwd|pwd|secret|token|api_?key|hub_?key|auth)[\w-]*)"
-                r"(\s*[\"']?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;&)\"']+)"), r"\1\2***"),
-    (re.compile(r"(?i)([?&#](?:key|token|access_token|refresh_token|code|sig|signature|password)=)[^&\s#\"']+"),
-     r"\1***"),
-    (re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+"), "<email>"),
-    (re.compile(r"(?i)\b([a-z]:[\\/]+(?:users|documents and settings)[\\/]+)([^\\/:*?\"<>|\r\n]+)"), r"\1<user>"),
-    (re.compile(r"(?i)\b(onedrive - )([^\\/\r\n]+)"), r"\1<name>"),
-    (re.compile(r"(?i)(drive\.google\.com/\S*?/d/|[?&]id=)[\w-]{20,}"), r"\1<id>"),
-]
+_PATTERNS = redaction.PATTERNS           # kept for older callers: the shared list
 
 
 def own_secrets(settings=None) -> list[tuple[str, str]]:
     """Values of this PC that must never leave it, with what replaces them: the hub key, the OBS password, the
-    Windows user name, the PC's name."""
+    team hub's host, the PC's microphone names, the Windows user name, the PC's name."""
     out = []
     try:
         from . import hub
@@ -82,6 +70,17 @@ def own_secrets(settings=None) -> list[tuple[str, str]]:
     pw = getattr(settings, "obs_password", "") if settings is not None else ""
     if pw and len(pw) >= 4:
         out.append((pw, "***"))
+    url = getattr(settings, "hub_url", "") if settings is not None else ""
+    if url:
+        redaction.remember_host(url)
+    try:
+        from .obs import mic_devices
+        for d in mic_devices():
+            name = str(d.get("name") or "")
+            if len(name) >= 6:
+                out.append((name, redaction.tag("dev", name)))
+    except Exception:
+        pass
     names = {os.environ.get("USERNAME", ""), Path.home().name}
     for n in names:
         if n and len(n) >= 3 and n.lower() not in ("user", "admin", "public", "default"):
@@ -93,15 +92,9 @@ def own_secrets(settings=None) -> list[tuple[str, str]]:
 
 
 def redact(text, secrets: list[tuple[str, str]] | None = None) -> str:
-    """One line (or block) of text with keys, tokens, passwords, e-mail addresses and personal names taken out.
-    `secrets`: exact values to replace as well (own_secrets())."""
-    t = str(text if text is not None else "")
-    for value, rep in secrets or ():
-        if value:
-            t = re.sub(re.escape(value), rep, t, flags=re.IGNORECASE)
-    for rx, rep in _PATTERNS:
-        t = rx.sub(rep, t)
-    return t
+    """One line (or block) of text with keys, tokens, passwords, e-mail addresses, personal names, addresses and
+    device names taken out (redaction.redact). `secrets`: exact values to replace as well (own_secrets())."""
+    return redaction.redact(text, secrets)
 
 
 def clean_lines(lines, secrets=None, keep: int = LOG_LINES) -> list[str]:
