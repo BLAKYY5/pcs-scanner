@@ -4430,7 +4430,7 @@ def test_review_talk_recording():
             raise AssertionError("started without consent")
         except RuntimeError:
             pass
-        s.comms_consent = True
+        s.comms_consent = s.record_call = True
         r.apex = True
         assert "Close Apex" in t.why_not() and not r.obs.obs.c.calls
         r.apex, r.current = False, "k"                                          # Apex being recorded
@@ -4887,6 +4887,98 @@ def test_setup_choices():
     assert st.Settings().transcript_consent is False and st.Settings().share_tracks is False   # off until yes
 
 
+def test_setup_call_question():
+    """Coach's decision 2 (15 Dec 2026, "split"): sharing the mic and recording the voice call are two questions.
+    Mic yes no longer records the voice app; call yes records it (comms consent on, a mic not recorded before stays
+    off); call no stops it. Settings: the switch counts as an answer and turns the voice app's track back on. The
+    page: both questions in the setup step, the call question alone once the rest is done or hidden."""
+    from pcs_recorder import settings as st
+    st_save = st.save
+    st.save = lambda s: None
+    a = _Auto(str(TMP / "callrecs"))
+    a.s = st.Settings(folder=str(TMP / "callrecs"))
+    b = pcs_server.Backend(a)
+    b._sync_sharing = lambda: None
+    srv = pcs_server.Server(b)
+    srv.start()
+    try:
+        s = a.s
+        assert not s.record_call and not s.record_call_asked and "discord" not in s.tracks()
+        code, r, _ = call(srv, "/api/setup/choice", {"choice": "share", "on": True})
+        assert code == 200 and s.comms_consent and s.mic_audio and s.voice_asked
+        assert s.tracks() == ["game", "mic"] and not s.record_call_asked              # mic only: no voice call
+        code, r, _ = call(srv, "/api/setup/choice", {"choice": "call", "on": True})
+        assert code == 200 and s.record_call and s.record_call_asked and s.tracks() == ["game", "discord", "mic"]
+        assert r["recorder"]["settings"]["record_call_asked"] is True and r["recorder"]["settings"]["record_call"] is True
+        call(srv, "/api/setup/choice", {"choice": "call", "on": False})
+        assert not s.record_call and s.record_call_asked and s.tracks() == ["game", "mic"]
+        # call yes from a fresh start: comms consent on, but the mic isn't recorded by that yes
+        a.s = s2 = st.Settings(folder=str(TMP / "callrecs"))
+        call(srv, "/api/setup/choice", {"choice": "call", "on": True})
+        assert s2.comms_consent and s2.record_call and s2.tracks() == ["game", "discord"]
+        # Settings: switching the call off and on counts as an answer; on brings the voice app's track back
+        a.s = s3 = st.Settings(folder=str(TMP / "callrecs"), comms_consent=True, discord_audio=False)
+        b.save_settings({"record_call": True})
+        assert s3.record_call_asked and s3.discord_audio and "discord" in s3.tracks()
+        assert not s3.voice_asked                                                     # consent / send mic unchanged
+        b.save_settings({"comms_consent": False})
+        assert s3.voice_asked and s3.tracks() == ["game"]                             # a real no: told to the hub
+    finally:
+        srv.stop()
+        st.save = st_save
+    js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
+    assert "choiceHTML('call'" in js and "st.call !== null" in js and "(setupHidden() || rest) && st.call === null" in js
+    assert "'f-record_call'" in js and "'record_call', 'mic_audio'" in js and "'f-discord_audio'" not in js
+    assert js.count("t('Turning this off deletes your mic tracks from the team hub.')") == 2   # consent + send mic
+    assert "guests too" in js
+
+
+def test_voice_and_call_answers_to_hub():
+    """With the sharing answer the hub gets `voice` (his mic recorded and sent) and `record_call` (his yes to the
+    voice call). voice false deletes his mic tracks on the hub, so it goes only after a real no (`voice_asked`);
+    record_call only once answered. Each change is sent once."""
+    from pcs_recorder import settings as st, teamtracks
+    hub = _fresh_hub()
+    hub.set_key(GOOD_KEY)
+    real_up = hub.internet_up
+    hub.internet_up = lambda: True
+    fake = TeamHub("none")
+    s = st.Settings()
+    s.hub_url = fake.url
+    tt = teamtracks.TeamTracks(lambda: s, lambda: {}, lambda: None)
+    try:
+        assert teamtracks.voice_answer(s) is None and teamtracks.call_answer(s) is None
+        tt.sync_sharing()
+        assert fake.bodies[-1] == {"share_tracks": False, "share_clips": False}           # never answered: nothing
+        s.comms_consent = True                                                          # mic recorded and sent
+        tt.sync_sharing()
+        assert fake.bodies[-1] == {"share_tracks": False, "share_clips": False, "voice": True}
+        n = len(fake.bodies)
+        tt.sync_sharing()
+        assert len(fake.bodies) == n                                                    # unchanged: not sent again
+        s.comms_consent = False                                                         # not a said no: no voice false
+        tt.sync_sharing()
+        assert "voice" not in fake.bodies[-1]
+        s.voice_asked = True                                                            # switched off by the player
+        tt.sync_sharing()
+        assert fake.bodies[-1]["voice"] is False
+        s.comms_consent, s.send_mic = True, False                                       # "Send my mic track" off: no
+        assert teamtracks.voice_answer(s) is False
+        s.send_mic = True
+        s.record_call_asked, s.record_call = True, True
+        tt.sync_sharing()
+        assert fake.bodies[-1]["record_call"] is True and fake.bodies[-1]["voice"] is True
+        s.record_call = False
+        tt.sync_sharing()
+        assert fake.bodies[-1]["record_call"] is False
+        s.record_call, s.comms_consent = True, False                                    # no team consent: a no
+        assert teamtracks.call_answer(s) is False
+    finally:
+        fake.stop()
+        hub.internet_up = real_up
+        _fresh_hub()
+
+
 def test_new_install_autorecord_on():
     """Auto-record is on for a new install (no recorder.json yet); an existing install keeps its own choice."""
     from pcs_recorder import settings as st
@@ -5108,7 +5200,7 @@ def test_team_tracks_download():
         assert tt.tick()
         _tt_wait(tt)
         assert fake.shared == [False, True]
-        assert fake.bodies[-1] == {"share_tracks": True, "share_clips": False}   # clips: a separate yes, off by default
+        assert fake.bodies[-1] == {"share_tracks": True, "share_clips": False, "voice": True}   # clips: a separate yes
         asked = [c[1] for c in fake.calls if c[1].startswith("/api/team-tracks")]
         assert asked == ["/api/team-tracks?recording=" + rec.stem], asked   # not the old one, not the missing one
         got = teamtracks.base_dir() / rec.stem / "Zed-7.mic.m4a"
@@ -5128,7 +5220,7 @@ def test_team_tracks_download():
         assert len([c for c in fake.calls if c[1] == "/api/scans/7/file"]) == 1
         # "Allow my voice in teammates' clips" on: the hub is told again, with the clips answer
         s.share_clips = True
-        assert tt.sync_sharing() is True and fake.bodies[-1] == {"share_tracks": True, "share_clips": True}
+        assert tt.sync_sharing() is True and fake.bodies[-1] == {"share_tracks": True, "share_clips": True, "voice": True}
         n = len(fake.bodies)
         assert tt.sync_sharing() is True and len(fake.bodies) == n             # unchanged: not sent again
         s.share_clips = False

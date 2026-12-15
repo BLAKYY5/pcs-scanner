@@ -1284,5 +1284,14 @@
  "one download every 10 minutes: try again in {n} min": "un téléchargement toutes les 10 minutes : réessaie dans {n} min",
  "your team hub doesn't have this yet (it needs an update)": "le hub de ton équipe n'a pas encore cette fonction (il doit être mis à jour)",
  "can't save in your Downloads folder": "impossible d'enregistrer dans ton dossier Téléchargements",
- "something went wrong": "quelque chose n'a pas marché"
+ "something went wrong": "quelque chose n'a pas marché",
+ "Share my mic with my team": "Partager mon micro avec mon équipe",
+ "Only if your team agreed that comms are recorded. Records your mic, sends it to your teammates, and gets theirs by itself while Apex is closed.": "Seulement si ton équipe est d'accord pour enregistrer les comms. Enregistre ton micro, l'envoie à tes coéquipiers et récupère les leurs tout seul quand Apex est fermé.",
+ "Record the voice call (Discord / TeamSpeak)": "Enregistrer l'appel vocal (Discord / TeamSpeak)",
+ "Records everyone in the call. Yes only if everyone in your calls agreed, guests too: the team hub can't know about them.": "Enregistre tout le monde dans l'appel. Oui seulement si tout le monde dans tes appels est d'accord, les invités aussi : le hub de l'équipe ne peut pas les connaître.",
+ "One new question": "Une nouvelle question",
+ "Recording the voice call is now its own choice, apart from sharing your mic. Until you answer, nothing changes.": "Enregistrer l'appel vocal est maintenant un choix à part, séparé du partage de ton micro. Tant que tu n'as pas répondu, rien ne change.",
+ "Record the voice call": "Enregistrer l'appel vocal",
+ "{app}'s sound: everyone in the call. Everyone must agree, guests too: the team hub can't know about them.": "Le son de {app} : tout le monde dans l'appel. Tout le monde doit être d'accord, les invités aussi : le hub de l'équipe ne peut pas les connaître.",
+ "Turning this off deletes your mic tracks from the team hub.": "Le couper supprime tes pistes micro du hub de l'équipe."
 }

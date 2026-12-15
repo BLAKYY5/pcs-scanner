@@ -281,10 +281,15 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   coach's sign-in link → `/api/hub/join`: address + key saved, tested at once; the link's address replaces an old one; or a single-use invite link `<hub>/join#code=pcsi_…`: `hub.redeem` POSTs the code in the body, no key, and keeps the key the hub gives once; `400 invalid_code` also says to paste the app link the browser showed, if the link was opened there first; the code is never logged, and `pcs_core.redact` masks `pcs_` / `pcsi_` strings in app.log).
   No Google step (no Drive). Choices (coach's decisions 18 Nov 2026), each applied at once by
   `/api/setup/choice`: auto-record On / Off (on by default for a new install: no `recorder.json` yet, and the first
-  start runs the OBS download + encoder test), "Share mic tracks with my team" Yes / No (yes = `comms_consent`,
-  mic recorded, "Send my mic track" on, `share_tracks`), comms transcripts Yes / No (`transcript_consent`, default
-  off; see "Comms transcripts"). Shown until name + hub + both questions answered
-  (`share_asked`, `transcript_asked`; changing either switch in Settings counts too), or hidden.
+  start runs the OBS download + encoder test), "Share my mic with my team" Yes / No (yes = `comms_consent`,
+  mic recorded, "Send my mic track" on, `share_tracks`), "Record the voice call (Discord / TeamSpeak)" Yes / No
+  (`record_call`, coach's decision 2, 15 Dec 2026: "split"; track 2 is recorded only with it; yes also turns
+  `comms_consent` on but doesn't start recording a mic that wasn't; Settings shows it in place of the old "Voice app"
+  switch), comms transcripts Yes / No (`transcript_consent`, default off; see "Comms transcripts"). Shown until name +
+  hub + the three questions answered (`share_asked`, `record_call_asked`, `transcript_asked`; changing the switch in
+  Settings counts too), or hidden. A settings file from before the call question gets `record_call` = it recorded the
+  voice app (`comms_consent` and `discord_audio`), so nothing changes until he answers; the question then shows on
+  Home alone ("One new question"), also when the setup was done or hidden.
 - **Teammates' mic tracks** (`pcs_recorder/teamtracks.py`, hub `/api/team-tracks`, `PUT /api/me/sharing`): with
   `share_tracks` (plus comms consent, mic on, "Send my mic track" on) the answer goes to the hub and the teammates'
   shared mic tracks of the app's own uploaded recordings (last 7 days; asked again hourly for 3 days) are downloaded
@@ -296,6 +301,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   when the hub names him in that game's `skipped` as `not_shared` / `no_track` (`GONE_REASONS`); a game not listed
   keeps the copy; a copy in use is retried at the next look; key refused = asked again a day later; no hub address
   or key for `NO_HUB_DAYS` (7) = every teammate's copy removed.
+  The same PUT carries `voice` (comms consent + "Send my mic track") and `record_call` (hub PR #129, decisions 1, 2, 4 of
+  15 Dec 2026). `voice: false` makes the hub delete all his mic tracks and transcripts, so it is sent only after a
+  real no (`voice_asked`: the setup mic question answered, or comms consent / "Send my mic track" changed in
+  Settings; the UI says "Turning this off deletes your mic tracks from the team hub"); `record_call` only once
+  answered. An older hub ignores both.
   The review player plays them in the mixer ("<name> mic"), each game of the recording with its own offset
   (their jump − own jump), only inside that game. A Tailscale hub (100.64.0.0/10, `*.ts.net`) that doesn't answer gets `tailscale_state`: missing /
   off / on, looked up on this PC only (install folder, a 100.x address), never a request.
