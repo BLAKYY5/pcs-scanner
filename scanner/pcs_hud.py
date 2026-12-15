@@ -881,7 +881,8 @@ def ring_intel(lines, t0, t1, same_s=20.0):
 
 
 # ---------- legend select screen: start of a game + each squad member's legend ----------
-LEGEND_NAMES = {'madmaggie': 'Mad Maggie', 'dummie': 'DUMMIE'}
+# legend keys are the game's internal names; public names where they differ (others: the key capitalised)
+LEGEND_NAMES = {'nova': 'Horizon', 'madmaggie': 'Mad Maggie', 'overdrive': 'Axle', 'dummie': 'Dummy (Firing Range)'}
 class Legends:
     """The legend select screen before a game: the squad roster at the top left has one slot per player (a portrait
     in a coloured frame, numbered in pick order). Seeing it marks the start of a game; the portrait in each slot is
@@ -1248,11 +1249,12 @@ def _lin(n, m):
 
 class OwnStats:
     """The recording player's own numbers in the strip under "SQUADS LEFT": kills (skull), assists (handshake),
-    knocks (dark digits on a white plate, ranked) and damage (its own plate, right).
-    'knocks' is the reader's old name for the third number: in Ranked it is not the player's knocks but "participation",
-    the squad's kills the player took part in without the kill or an assist (by eye on the 17 / 18 Nov Ranked
-    recordings: it never moved on the player's own knocks, and rose with each teammate kill that gave neither a kill nor
-    an assist). The scan keeps 'knocks' and adds the same value as games[].own.participation.
+    team assists (dark digits on a white plate, ranked; key 'knocks') and damage (its own plate, right).
+    'knocks' is a legacy name: this is team assists. The third number is not the player's knocks but "team assists",
+    the squad's kills the player did not take part in (no kill, no assist) that his team eliminated (coach, 15 Dec 2026;
+    by eye on the 17 / 18 Nov Ranked recordings it never moved on the player's own knocks, and rose with each teammate
+    kill that gave him neither a kill nor an assist). Real knocks show only on the end-of-game stat recap / credits.
+    The scan keeps 'knocks' (and 'participation', the 21 Nov name) and adds the same value as games[].own.teamAssists.
 
     Nothing is at a fixed place: the strip is built from the right (the damage plate's digits end at x = 2336, the
     plate grows to the left with the number), and the other plates come and go (kills + assists once one is not zero,
@@ -1262,7 +1264,7 @@ class OwnStats:
     found next to its icon: damage right of the damage icon (37 x 24, digits ending at 2330..2342), assists right of
     the handshake (38 x 27), kills ending 16..34 px before the handshake and right of the skull, knocks right of the
     dark knocks icon (36 x 26). Three digit sizes: 'B' 22 px white (ranked kills / assists), 'S' 17 px white (damage,
-    pubs kills / assists), 'K' 16 px dark (knocks).
+    pubs kills / assists), 'K' 16 px dark (team assists; 'K' and 'knocks' are the legacy names).
 
     Each digit is cut at its own contrast (ink between the plate behind it and the brightest stroke, so thin strokes
     survive a bright scene behind the translucent plate), squeezed to 12 x 18 grey cells and compared with the shapes in
@@ -1379,7 +1381,7 @@ class OwnStats:
             if b[1] > dic[0]: break
             if cls._icon(b, 33, 38, 24, 28, True) and j + 1 < len(Dl) and cls.kind(Dl[j + 1], True) == 'K' and Dl[j + 1][0] - b[1] <= 6:
                 ch = cls._chain(Dl, j + 1, 1, 'K', True, maxn=2)
-                if ch[-1][1] < dic[0]: out['knocks'] = ('K', ch)
+                if ch[-1][1] < dic[0]: out['knocks'] = ('K', ch)   # legacy name: this is team assists
         return out
     @classmethod
     def patch(cls, a, b, font):
