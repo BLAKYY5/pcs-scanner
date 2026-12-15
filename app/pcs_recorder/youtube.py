@@ -76,6 +76,45 @@ def is_scrim(g: dict) -> bool:
     return g.get("mode") == "scrim" and bool(g.get("drop"))
 
 
+# Automatic uploads need two proofs (coach, 15 Dec 2026: "only scrim games are published on youtube, after it is
+# verified by scan that the game is indeed a scrim game (eec lobby data and matches the scanned recording) to not
+# flood the channel"): a game the scan itself saw as a scrim (scrim_proof) AND the block's EEC lobby attached with
+# eec.check_block == match. Upload now (by hand) skips both. Ranked can show a 20-team drop screen too, so a scrim =
+# the drop screen and no ranked sign in that game (same numbers as pcs_scan.RP_DROP_READS / RP_DROP_SHARE /
+# SELECT_DROP_FRAMES); checked again here on the saved scan, so scans made before that rule count the same way.
+RP_DROP_READS, RP_DROP_SHARE, SELECT_DROP_FRAMES = 3, 0.05, 2
+NOT_UPLOADED = "Not uploaded: "
+WHY_NO_SCRIM = "the scan found no scrim game"
+WHY_NO_EEC = "no EEC lobby to confirm it's a scrim"
+WHY_EEC_DIFFERS = "EEC lobby doesn't match this recording"
+WHY_EEC_UNSURE = "EEC lobby couldn't be checked against this recording"
+
+
+def scrim_proof(g: dict) -> bool:
+    """The scan's own proof of a scrim game: the scrim drop screen read, and no ranked sign in that game (RANKED on
+    the loading banner, the Ranked drop-point screen, rank badges at legend select, the RP panel at the top right).
+    A label set by hand is not proof."""
+    if not is_scrim(g):
+        return False
+    if (g.get("drop") or {}).get("ranked") or g.get("rankedDrop"):
+        return False
+    sel, ban = g.get("select") or {}, g.get("banner") or {}
+    if sel.get("ranked") or sel.get("rankedFrames", 0) >= SELECT_DROP_FRAMES:
+        return False
+    if ban.get("mode") == "ranked" or ban.get("rankedFrames"):
+        return False
+    share = g.get("rankedShare") or 0
+    rp = (g.get("modeSeen") or {}).get("rpReads")
+    if share >= RP_DROP_SHARE and (rp is None or rp >= RP_DROP_READS):   # older scans: the share alone
+        return False
+    return True
+
+
+def scan_scrim(idx, keys: list[str]) -> bool:
+    """At least one game of the block is a scrim by the scan's own proof (scrim_proof)."""
+    return any(scrim_proof(g) for k in keys for g in scan_of(idx[k]).get("games", []))
+
+
 def block_label(idx, keys: list[str], eec_check: dict | None = None) -> tuple[str | None, bool]:
     """(scrims / ranked / pubs / wildcard / None, set by hand?) for a block of recordings."""
     return labels.of_block([idx[k].path for k in keys], [scan_of(idx[k]) for k in keys], eec_check)
@@ -553,6 +592,8 @@ class Uploader:
                 st["eec_res"] = res
                 if res.get("url") and res["url"] not in st.get("eec", []):
                     st["eec"] = st.get("eec", []) + [res["url"]]
+                if st.get("status") == "skipped" and not st.get("by_hand"):
+                    st["status"] = None                    # skipped for want of EEC proof: judged again with it
                 save_state(self.state)
                 return {"block": keys, **res, "check": chk}
         if refused:
@@ -565,6 +606,15 @@ class Uploader:
         rej = [r for r in st.get("eec_rejected", []) if r.get("url") != res.get("url")]
         st["eec_rejected"] = (rej + [{"url": res.get("url", ""), "why": chk["why"]}])[-5:]
         save_state(self.state)
+
+    @staticmethod
+    def _eec_why(st: dict, chk: dict | None) -> str:
+        """Why the block's EEC lobby doesn't confirm it (plain words for the queue)."""
+        if (chk and chk["verdict"] == "mismatch") or st.get("eec_rejected"):
+            return WHY_EEC_DIFFERS
+        if chk:                                            # lobby attached, nothing to decide on (e.g. no drops)
+            return WHY_EEC_UNSURE
+        return WHY_NO_EEC
 
     def usable(self, keys: list[str]) -> tuple[dict | None, dict | None]:
         """(EEC results to use for this block, the check against its scans): no results when the drops say the
@@ -652,11 +702,18 @@ class Uploader:
                 self._set(bid, keys=keys, status="skipped", why=f"labelled {kind}")
                 save_state(self.state)
                 continue                                   # labelled by hand: no need to ask for EEC results
+            verify = self.s.yt_eec_verified and not requested
+            if verify and not scan_scrim(idx, keys):       # ranked, pubs, Wildcard: never uploaded by themselves
+                self._set(bid, keys=keys, status="skipped", why=NOT_UPLOADED + WHY_NO_SCRIM)
+                save_state(self.state)
+                continue                                   # no need to ask for EEC results either
             self._try_hub(keys)
             st = self.state.get(bid, {})
             res, chk = self.usable(keys)
             kind, by_hand = block_label(idx, keys, chk)
-            if self.s.yt_wait_eec and not (st.get("eec") or st.get("eec_res")) and not requested:
+            matched = bool(chk and chk["verdict"] == "match")
+            have = matched if verify else (st.get("eec") or st.get("eec_res"))
+            if self.s.yt_wait_eec and not have and not requested:
                 waited = self.clock() - end_of(idx[keys[-1]])
                 if waited < self.s.yt_wait_eec_h * 3600:
                     if not st.get("asked"):
@@ -667,6 +724,10 @@ class Uploader:
                                        "paste the lobby link (Recordings → EEC). The upload waits for it up to "
                                        f"{self.s.yt_wait_eec_h} h.", sticky=True, action="eeclink")
                     continue                               # waiting for the link (at most yt_wait_eec_h)
+            if verify and not matched:                     # waited long enough: not proven, not uploaded
+                self._set(bid, keys=keys, status="skipped", why=NOT_UPLOADED + self._eec_why(st, chk))
+                save_state(self.state)
+                continue
             if not requested and self.s.yt_scrims_only and kind != "scrims" and not res:
                 self._set(bid, keys=keys, status="skipped", why="no scrim game")
                 save_state(self.state)
@@ -972,7 +1033,17 @@ class Uploader:
             if g:
                 return f"uploads as soon as {g} is closed"
             return "uploads in a moment"
-        if self.s.yt_wait_eec and not (st.get("eec") or st.get("eec_res")):
+        if self.s.yt_eec_verified:
+            if not scan_scrim(idx, keys):
+                return NOT_UPLOADED + WHY_NO_SCRIM
+            chk = self.usable(keys)[1]
+            if not (chk and chk["verdict"] == "match"):
+                if not self.s.yt_wait_eec:
+                    return NOT_UPLOADED + self._eec_why(st, chk)
+                if self._eec_why(st, chk) == WHY_EEC_DIFFERS:
+                    return f"EEC lobby doesn't match this recording: waiting for the right one (up to {self.s.yt_wait_eec_h} h)"
+                return f"waiting for the EEC lobby to confirm it's a scrim (up to {self.s.yt_wait_eec_h} h)"
+        elif self.s.yt_wait_eec and not (st.get("eec") or st.get("eec_res")):
             return f"waiting for the EEC results (up to {self.s.yt_wait_eec_h} h)"
         if self.night and not self.night.upload_allowed():
             return f"waiting for the night ({self.s.night_from}:00 to {self.s.night_to}:00, PC idle)"
@@ -1011,7 +1082,9 @@ class Uploader:
             if item["status"] in ("waiting", "uploading"):
                 item["progress"] = self.status
             elif item["status"] == "skipped":
-                item["why"] = "skipped by you" if st.get("by_hand") else f"skipped: {st.get('why') or '?'}"
+                why = st.get("why") or "?"
+                item["why"] = ("skipped by you" if st.get("by_hand") else
+                               why if why.startswith(NOT_UPLOADED) else f"skipped: {why}")
             elif item["status"] in ("failed", "waiting-retry"):
                 item["why"] = f"failed: {st.get('error') or '?'}" + (" (trying again soon)" if item["status"] == "waiting-retry" else "")
             elif item["status"] in ("pending", "requested"):
