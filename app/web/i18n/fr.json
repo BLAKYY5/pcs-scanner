@@ -1312,5 +1312,8 @@
  "It records only while every player in this session agreed to the call being recorded. Someone in your call who is not in the session is not checked.": "Il n'enregistre que tant que chaque joueur de cette session a accepté que l'appel soit enregistré. Quelqu'un dans ton appel qui n'est pas dans la session n'est pas vérifié.",
  "Talk paused": "Commentaire en pause",
  "Talk stopped: OBS didn't go on recording": "Commentaire arrêté : OBS n'a pas repris l'enregistrement",
- "Talk paused: connection to the hub lost": "Commentaire en pause : connexion au hub perdue"
+ "Talk paused: connection to the hub lost": "Commentaire en pause : connexion au hub perdue",
+ "Updates": "Mises à jour",
+ "Experimental updates": "Mises à jour expérimentales",
+ "Get test versions early. They can be unstable.": "Reçois les versions de test en avance. Elles peuvent être instables."
 }

@@ -1312,5 +1312,8 @@
  "It records only while every player in this session agreed to the call being recorded. Someone in your call who is not in the session is not checked.": "It records only while every player in this session agreed to the call being recorded. Someone in your call who is not in the session is not checked.",
  "Talk paused": "Talk paused",
  "Talk stopped: OBS didn't go on recording": "Talk stopped: OBS didn't go on recording",
- "Talk paused: connection to the hub lost": "Talk paused: connection to the hub lost"
+ "Talk paused: connection to the hub lost": "Talk paused: connection to the hub lost",
+ "Updates": "Updates",
+ "Experimental updates": "Experimental updates",
+ "Get test versions early. They can be unstable.": "Get test versions early. They can be unstable."
 }

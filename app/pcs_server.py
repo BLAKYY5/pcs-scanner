@@ -1004,6 +1004,7 @@ class Backend:
                 "icons": os.path.getmtime(core.ICONS_F) if os.path.exists(core.ICONS_F) else None,
                 "iconsFromHub": self.icons_from_hub(),     # then the team link is optional
                 "update": {"tag": self.update[0], "page": self.update[2]} if self.update else None,
+                "experimentalUpdates": core.experimental_updates(),   # Settings, at the very bottom
                 "updateState": dict(self.update_state) if self.update_state else None,   # the "Updating" screen
                 "recorder": rec, "messages": list(self.messages)[-60:],
                 "hub": self.hub_state(),
@@ -1571,6 +1572,16 @@ class Backend:
                     icon.update_menu()                       # the tray menu's words
                 except Exception:
                     pass
+        if "experimental_updates" in body:                  # Settings → Experimental updates (prereleases too)
+            on = body.pop("experimental_updates") is True
+            if on != core.experimental_updates():
+                core.SETTINGS["experimental_updates"] = on
+                core.save_settings()
+                if not on and self.update and core.is_prerelease(self.update[0]) and not self.updating():
+                    self.update = None                       # off: a test version on offer goes; nothing is undone
+                    self._update_changed()
+                self.update_checked = 0                      # look again now, with the new choice
+                threading.Thread(target=self.check_update, daemon=True).start()
         body.pop("coach_email", None)       # field removed (coach role = hub key); an old page may still send it
         if "team_link" in body:
             link = str(body["team_link"]).strip()

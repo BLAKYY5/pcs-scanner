@@ -1828,7 +1828,9 @@ function renderSettings() {
     <section class="card section"><h2>${t('About')}</h2>
       <div class="row between"><span class="muted">PCS Scanner ${esc(S.version)}${r && r.encoder ? ' · ' + t('encoder {name}', {name: esc(r.encoder)}) : ''}</span>
         <span class="row">${r ? '<button class="btn small ghost" id="f-retest" title="' + t('Test the graphics card\'s encoders again, e.g. after a driver or graphics card change') + '">' + t('Test encoder again') + '</button><button class="btn small ghost" id="f-obslogs" title="' + t('The recorder\'s log files, to send to your coach if recording fails') + '">' + t('Recorder logs') + '</button>' : ''}<button class="btn small ghost" id="f-results">${t('Open results folder')}</button><button class="btn small ghost" id="f-quit">${t('Quit PCS Scanner')}</button></span></div></section>
-    ${hubSet() ? myDataHTML() : ''}`;
+    ${hubSet() ? myDataHTML() : ''}
+    <section class="card section"><h2>${t('Updates')}</h2>
+      ${switchHTML('f-experimental_updates', !!S.experimentalUpdates, t('Experimental updates'), t('Get test versions early. They can be unstable.'))}</section>`;
   const q = $('#f-bitrate_mbps');
   const qh = () => { if (!q) return; $('#q-val').textContent = q.value + ' Mb/s'; $('#q-hint').textContent = t('≈ {n} GB per hour', {n: gbHour(q.value)}); };
   if (q) { q.oninput = qh; qh(); }
@@ -1904,6 +1906,7 @@ function askUnsaved(target) {
 }
 function settingsBody() {
   const body = {player: $('#f-player').value.trim(), role: $('#f-role').value};
+  const xu = $('#f-experimental_updates'); if (xu) body.experimental_updates = xu.checked;   // off = normal releases only
   for (const k of ['team_link']) { const el = $('#f-' + k); if (el) body[k] = el.value.trim(); }   // hidden when icons come from the hub
   if (S.recorder) {
     for (const k of ['folder', 'hub_url', 'capture', 'yt_privacy', 'yt_audio', 'yt_when', 'yt_team', 'mic_device', 'voice_app', 'voice_exe']) { const el = $('#f-' + k); if (el) body[k] = el.value.trim(); }
