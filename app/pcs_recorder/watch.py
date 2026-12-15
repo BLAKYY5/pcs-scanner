@@ -50,7 +50,8 @@ class Watch:
         self.gen = 0                               # a newer session stops the older websocket thread
         self._list: tuple[float, dict] | None = None
         self.pointer_at: dict | None = None        # the coach's pointer: {x, y, at} or {hide, at}
-        self.on_state = None                       # called with each new state (review talk timeline)
+        self.on_state = None                       # called with each new state and members push (review talk:
+                                                   # timeline, and who in the session agreed to be recorded)
         # Apex started while a session is open: this app leaves it (the hub session goes on for the others), so a
         # review never shares the PC with a game. Set by the app: () -> bool; on_apex_left: () -> None.
         self.is_apex_running = None
@@ -391,8 +392,9 @@ class Watch:
                     self.state = {**st, "strokes": strokes, "rev": m["rev"]}
                 elif m.get("rev", 0) > st.get("rev", 0) + 1:
                     refetch = True                    # missed one: take the whole state
-            elif kind == "members" and st is not None:
-                self.state = {**st, "members": m.get("members") or {}}
+            elif kind == "members" and st is not None:     # with who agreed to the call being recorded (hub)
+                self.state = {**st, "members": m.get("members") or {},
+                              **{k: m[k] for k in ("recordOk", "recordMissing") if k in m}}
             elif kind == "ended":
                 self.ended = m.get("reason") or "ended"
             elif kind == "pointer":
@@ -409,7 +411,7 @@ class Watch:
                 return
             st = self.state
         self._bump()
-        if self.on_state and st is not None and kind == "state":
+        if self.on_state and st is not None and kind in ("state", "members"):
             try:
                 self.on_state(st, self.offset)
             except Exception:

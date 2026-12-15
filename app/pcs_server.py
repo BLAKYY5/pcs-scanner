@@ -1400,6 +1400,7 @@ class Backend:
         t = self.talk
         if t is not None and t.active and st.get("id") == t.sid:
             t.offset = offset
+            t.consent(st)                            # someone without a yes to being recorded: pause (decision 7)
             t.event(st)
 
     def talk_state(self) -> dict:

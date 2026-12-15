@@ -129,6 +129,7 @@ async function renderWatch() {
     <div class="wt-own" id="wtOwn" hidden></div>
     <div class="wt-stage" id="wtStage"><canvas class="wt-ink" id="wtInk"></canvas><div class="wt-dot" id="wtDot" hidden></div></div>
     <div class="card wt-bar" id="wtControls"></div>
+    <div class="wt-own wt-hold" id="wtTalkHold" hidden></div>
     <div class="wt-side">
       <div id="wtMap"></div>
       <div class="wt-members" id="wtMembers"></div>
@@ -213,6 +214,7 @@ function drawAll() {
   drawPlan(st);
   drawOwn(st);
   drawControls(st);
+  drawTalkHold(st);
   drawMembers(st);
   drawLists(st);
   drawPointer();
@@ -674,27 +676,51 @@ function paint() {
 }
 
 /* ------------------------------------------------------------------ review talk (coach's app only, with consent) */
+/* Coach's decision 7 (15 Dec 2026): talk is recorded only while every player in the session said yes to the voice
+   call being recorded (the hub's recordOk / recordMissing, pushed at once when someone joins, leaves or answers). */
+function talkHold(st) {
+  if (!st || !('recordOk' in st)) return t("Talk not recorded: the team hub doesn't say who agreed (update the hub)");
+  if (st.recordOk) return '';
+  const names = (st.recordMissing || []).map(String);
+  if (names.length === 1) return t("Talk not recorded: {name} hasn't agreed", {name: names[0]});
+  if (names.length) return t("Talk not recorded: {names} haven't agreed", {names: names.join(', ')});
+  return t("Talk not recorded: a player hasn't agreed");
+}
+function drawTalkHold(st) {
+  const box = $('#wtTalkHold'); if (!box) return;
+  const hold = isCoach() && WT.talk && WT.talk.active ? talkHold(st) : '';
+  box.hidden = !hold;
+  if (hold && box.dataset.text !== hold) { box.dataset.text = hold; box.innerHTML = `<span><b>${esc(hold)}</b></span><span class="faint">${t('It goes on when everyone in the session agreed.')}</span>`; }
+  // the talk card follows (Recording / Paused) once the app has acted on the same news
+  const sig = hold + '|' + (WT.talk && WT.talk.active);
+  if (WT.talkHoldSig !== undefined && WT.talkHoldSig !== sig && WT.talk && WT.talk.active) setTimeout(loadTalk, 300);
+  WT.talkHoldSig = sig;
+}
 async function loadTalk() {
   const box = $('#wtTalk'); if (!box || !isCoach()) { if (box) box.innerHTML = ''; return; }
   try { WT.talk = await api('/api/watch/talk'); } catch (e) { WT.talk = null; }
   drawTalk();
+  if (WT.snap && WT.snap.state) drawTalkHold(WT.snap.state);
 }
 function drawTalk() {
   const box = $('#wtTalk'), tk = WT.talk; if (!box || !isCoach()) return;
   if (!tk) { box.innerHTML = ''; return; }
-  const on = tk.active;
+  const on = tk.active, held = on && tk.held;
   box.innerHTML = `<section class="card section wt-talk"><h2>${t('Review talk')}</h2>
-    <p class="muted">${t('Records your microphone and your voice app while this session runs, on this PC only, and sends it to the team hub when you stop. Your players can then play it over their own recording of this game. The voice app records everyone in your call: only with your team\'s agreement to record comms (Settings → Recording).')}</p>
-    <div class="row">${on ? `<span class="pill bad">${t('● Recording talk')}</span><button class="btn small" id="wtTalkBtn">${t('Stop and send')}</button>`
+    <p class="muted">${t('Records your microphone and your voice app while this session runs, on this PC only, and sends it to the team hub when you stop. Your players can then play it over their own recording of this game. The voice app records everyone in your call: only with your team\'s agreement to record comms (Settings → Recording).')}
+      ${t('It records only while every player in this session agreed to the call being recorded. Someone in your call who is not in the session is not checked.')}</p>
+    <div class="row">${on ? `${held ? `<span class="pill warn">${t('Talk paused')}</span>` : `<span class="pill bad">${t('● Recording talk')}</span>`}<button class="btn small" id="wtTalkBtn">${t('Stop and send')}</button>`
       : `<button class="btn small brand" id="wtTalkBtn" ${tk.why ? 'disabled' : ''}>${t('Record talk')}</button>`}
       <span class="faint">${esc(tx(tk.why) || (tk.tracks && tk.tracks.length ? t('Tracks: {list}', {list: tk.tracks.map(x => x === 'mic' ? t('your mic') : t('your voice app')).join(' + ')}) : ''))}${tk.pending ? ' · ' + t('{pending} waiting for the hub', {pending: tk.pending}) : ''}</span></div>
+    ${held ? `<small class="faint">${esc(tx(tk.held))}</small>` : ''}
     ${tk.status && !on ? `<small class="faint">${esc(tx(tk.status))}</small>` : ''}</section>`;
   const b = $('#wtTalkBtn');
   if (b) b.onclick = async () => {
     b.disabled = true;
-    try { WT.talk = await api('/api/watch/talk', {on: !on}); toast(on ? t('Review talk saved: it goes to the hub now.') : t('Recording your review talk.')); }
+    try { WT.talk = await api('/api/watch/talk', {on: !on}); toast(on ? t('Review talk saved: it goes to the hub now.') : WT.talk.held ? tx(WT.talk.held) : t('Recording your review talk.')); }
     catch (e) { toast(e.message, true); }
     drawTalk();
+    if (WT.snap && WT.snap.state) drawTalkHold(WT.snap.state);
   };
 }
 
