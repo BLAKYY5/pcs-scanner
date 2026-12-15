@@ -1130,6 +1130,115 @@ def test_no_password_in_app_log():
     assert core.scrub_log(str(TMP / "missing.log")) == 0
 
 
+def test_app_log_tracebacks_redacted():
+    """A Python traceback (exc_info) and a stack (stack_info) are cleaned like the message: before, only the message
+    was, so an error text holding a key, an invite code, an address or a device name reached app.log as it was."""
+    import logging
+    from pcs_recorder import redaction
+    assert core.redact is not None and core.redact("x pcsi_" + "Ab3" * 14 + "c") == redaction.redact("x pcsi_" + "Ab3" * 14 + "c")
+    key, invite = "pcs_" + "Tb9" * 14 + "z", "pcsi_" + "Iv7" * 14 + "q"
+    try:
+        raise ConnectionError(f"HTTPSConnectionPool(host='hub.trace-example.gg', port=443) key={key} code {invite} "
+                              f"from 192.168.7.9 device 'Mic (Trace Yeti)'")
+    except ConnectionError:
+        logging.getLogger("recorder").exception("hub upload failed for %s", "http://100.99.1.2:8420/api/x")
+    logging.getLogger("recorder").warning("stack check 10.1.2.3", stack_info=True)
+    for h in logging.getLogger().handlers:
+        h.flush()
+    assert any(isinstance(h.formatter, core.RedactFormatter) and getattr(h, "baseFilename", "") == os.path.abspath(core.LOG_F)
+               for h in logging.getLogger().handlers)
+    text = Path(core.LOG_F).read_text(encoding="utf-8", errors="replace")
+    assert "Traceback (most recent call last)" in text and "ConnectionError: HTTPSConnectionPool" in text
+    assert "Stack (most recent call last)" in text and "stack check lan-ip#" in text
+    for bad in (key, invite, "trace-example", "192.168.7.9", "100.99.1.2", "10.1.2.3", "Trace Yeti"):
+        assert bad not in text, bad
+    assert "pcs_<key>" in text and "pcsi_<code>" in text and "ts-ip#" in text and "dev#" in text, text[-1500:]
+    # a record another handler sees is cleaned too (the filter cleans exc_text in place)
+    rec = logging.LogRecord("x", logging.ERROR, __file__, 1, "addr %s", ("192.168.7.9",), None)
+    try:
+        raise ValueError(f"key {key}")
+    except ValueError:
+        rec.exc_info = sys.exc_info()
+    core.RedactFilter().filter(rec)
+    assert "192.168.7.9" not in rec.getMessage() and key not in rec.exc_text and "pcs_<key>" in rec.exc_text
+
+
+def test_scrub_log_cleans_every_secret():
+    """An old app.log is cleaned of every secret the cleaner knows (not only lines with "password"): keys, invite
+    codes, addresses, hosts, device and Discord names; versions, times and sizes stay; once clean, it is not read
+    again at each start (a mark with the cleaner's version), but a newer cleaner cleans it once more."""
+    import json
+    from pcs_recorder import redaction
+    key, invite = "pcs_" + "Sc7" * 14 + "x", "pcsi_" + "Sv3" * 14 + "y"
+    keep = ["2026-11-15 18:00:01 INFO recorder: Recording started (1.15.0, 1234.5 MB, 59.94 fps, 12:00:00.000)\n",
+            "2026-11-15 18:00:03 INFO recorder: café → fine, OBS 30.2.3, 127.0.0.1:4466\n"]
+    dirty = [f"2026-11-15 18:00:02 INFO hub: invite {invite} used, key {key}\n",
+             "2026-11-15 18:00:04 WARNING hub: GET https://hub.scrub-example.gg/api/scans failed (192.168.1.50)\n",
+             "2026-11-15 18:00:05 INFO obs: WASAPI: Device 'Mic (Scrub Yeti)' [48000 Hz] initialized\n",
+             "2026-11-15 18:00:06 INFO obs: window: @scrubby - Discord:Chrome_WidgetWin_1:Discord.exe\n"]
+    old = TMP / "old-app-2.log"
+    old.write_text(keep[0] + "".join(dirty) + keep[1], encoding="utf-8")
+    assert core.scrub_log(str(old)) == len(dirty)
+    text = old.read_text(encoding="utf-8")
+    for bad in (key, invite, "scrub-example", "192.168.1.50", "Scrub Yeti", "scrubby"):
+        assert bad not in text, bad
+    assert text.startswith(keep[0]) and text.endswith(keep[1]) and text.count("\n") == 6, text
+    mark = Path(str(old) + ".redacted")
+    assert json.loads(mark.read_text(encoding="utf-8"))["v"] == redaction.VERSION
+    with open(old, "a", encoding="utf-8") as f:                  # lines written since: already clean on their way in
+        f.write("2026-11-15 18:01:00 INFO recorder: more\n")
+    assert core.scrub_log(str(old)) == 0
+    with open(old, "a", encoding="utf-8") as f:                  # (as if an older version had written this)
+        f.write(f"2026-11-15 18:02:00 INFO hub: key {key}\n")
+    mark.write_text(json.dumps({"v": redaction.VERSION - 1, "size": 1}), encoding="utf-8")
+    assert core.scrub_log(str(old)) == 1 and key not in old.read_text(encoding="utf-8")
+    old.write_text("short\n", encoding="utf-8")                  # a new, smaller log: read again
+    assert core.scrub_log(str(old)) == 0
+
+
+def test_scrub_log_keeps_every_line_crlf():
+    """(review 1) A CRLF log with a quote left open after a secret key: the secret goes, no other line is lost."""
+    old = TMP / "old-crlf.log"
+    lines = ["l1 start", "l3 auth: 'hello", "l4 keep me", "l5 Apex's thing", "l6 end"] * 300     # over one 400-line piece
+    raw = ("\r\n".join(lines) + "\r\n").encode("utf-8")
+    old.write_bytes(raw)
+    assert core.scrub_log(str(old)) == 300
+    out = old.read_bytes().decode("utf-8")
+    assert out.count("\r\n") == 1500 and out.count("l4 keep me") == 300 and out.count("l5 Apex's thing") == 300
+    assert "hello" not in out and out.count("l3 auth: ***\r\n") == 300
+
+
+def test_scrub_log_hides_hub_host_and_caps_size():
+    """(review 2) The hub's host from recorder.json is known before the old log is cleaned. (review 7) A log over
+    SCRUB_MAX is not read whole: its end is kept, cleaned, with a line saying older lines were removed."""
+    import json
+    folder = TMP / "scrub-hub"
+    folder.mkdir(exist_ok=True)
+    (folder / "recorder.json").write_text(json.dumps({"hub_url": "https://hub.scrubhost-example.gg"}), encoding="utf-8")
+    old_data = core.DATA
+    try:
+        core.DATA = str(folder)
+        core._remember_hub()
+    finally:
+        core.DATA = old_data
+    log = folder / "app.log"
+    log.write_text("2026-11-15 18:00:01 WARNING hub: hub.scrubhost-example.gg did not answer\n", encoding="utf-8")
+    assert core.scrub_log(str(log)) == 1 and log.read_text(encoding="utf-8").endswith("WARNING hub: <hub> did not answer\n")
+    big = folder / "big.log"
+    line = "2026-11-15 18:00:01 INFO recorder: line 192.168.1.9 ok\n"
+    big.write_text("FIRST " + line * 5000, encoding="utf-8")
+    old_max, old_keep = core.SCRUB_MAX, core.SCRUB_KEEP
+    try:
+        core.SCRUB_MAX, core.SCRUB_KEEP = 100_000, 20_000
+        assert core.scrub_log(str(big)) > 1
+    finally:
+        core.SCRUB_MAX, core.SCRUB_KEEP = old_max, old_keep
+    text = big.read_text(encoding="utf-8")
+    assert "older lines of this log removed" in text.splitlines()[0] and "FIRST" not in text and "192.168" not in text
+    assert len(text.encode()) <= 20_000 + 200 and text.splitlines()[1].startswith("2026-11-15 18:00:01 INFO recorder: line ")
+    assert core.scrub_log(str(big)) == 0                        # marked: not read again
+
+
 class Skipped(Exception):
     """A test that cannot run here: the runner reports it as skipped, not failed."""
 

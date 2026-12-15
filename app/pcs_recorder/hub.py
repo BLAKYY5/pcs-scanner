@@ -52,6 +52,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
+from . import redaction
 from .settings import APP_DIR
 
 log = logging.getLogger("hub")
@@ -382,6 +383,7 @@ def request(url: str, method: str, path: str, *, timeout: float = TIMEOUT, force
     import requests
     if not url:
         raise HubError("No team hub address set", "network")
+    redaction.remember_host(url)                     # its host shows as <hub> in app.log and crash reports
     key = get_key()
     now = time.time()
     if S.wait_until > now:

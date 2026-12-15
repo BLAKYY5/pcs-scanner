@@ -330,8 +330,12 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   second only while hotkeys are registered, else 1 (`Hotkeys.delay`); Tk message pump 5 a second for 10 s after a
   message, else 1 (`UI._pump_ms`).
 - **No secrets in app.log**: `obsws_python` logs its password at INFO; it is set to WARNING and every log line goes
-  through `pcs_core.redact`. `scrub_log` cleans old lines at start; the obs-websocket password is renewed once
-  (`obs.renew_password`, only while our OBS is closed).
+  through `pcs_core.redact` (message, traceback and stack: `RedactFilter` + `RedactFormatter`). `scrub_log` cleans
+  a whole old log once at start (mark `app.log.redacted` = the cleaner's `VERSION`: bump it when the rules change;
+  a log over 50 MB keeps only its last 5 MB, cleaned);
+  the obs-websocket password is renewed once (`obs.renew_password`, only while our OBS is closed). One cleaner for
+  app.log and crash reports: `pcs_recorder/redaction.py` (keys, invite codes, tokens, e-mails, user folder, IPs
+  except loopback, link hosts except public services, Discord names, device names as `dev#a1b2`).
 - **Secrets at rest**: the hub key (`hub_key.dat`) and the Google / YouTube sign-ins (`google_token.json`,
   `youtube_token.json`, via `pcs_core.read_token` / `write_token`) are encrypted for the Windows user (DPAPI); a
   sign-in file in clear from an older version is encrypted when first read. Never write them any other way.
