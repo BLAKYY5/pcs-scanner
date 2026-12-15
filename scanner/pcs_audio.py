@@ -104,10 +104,29 @@ def cues(a: np.ndarray) -> dict[str, list[dict]]:
     return {name: tone_cue(a, **c) for name, c in TONE_CUES.items()}
 
 
-def scan(path: str, ffmpeg: str = "ffmpeg") -> dict:
-    """-> {seconds, cues}. Also '_ring' (times, alarm level) for `attach`, which removes it (not JSON)."""
+def game_stream(path: str) -> int | None:
+    """Index of the game sound among the recording's audio tracks, from the app's `<rec>.events.json` `tracks`.
+    None = the recording has no game track ("Game sound" off: track 1 is then the voice app or the mic, never read
+    here). No events file or no list (older, imported, the server's light copy) = 0, as before."""
+    import json
+    from pathlib import Path
     try:
-        a = load(path, ffmpeg=ffmpeg)
+        tracks = json.loads(Path(path).with_suffix(".events.json").read_text(encoding="utf-8")).get("tracks")
+    except (OSError, ValueError, AttributeError):
+        return 0
+    if not isinstance(tracks, list) or not tracks:
+        return 0
+    return tracks.index("game") if "game" in tracks else None
+
+
+def scan(path: str, ffmpeg: str = "ffmpeg") -> dict:
+    """-> {seconds, cues}. Also '_ring' (times, alarm level) for `attach`, which removes it (not JSON).
+    Only the game track: never the voice app's or the mic's (a recording without game sound is not checked)."""
+    stream = game_stream(path)
+    if stream is None:
+        return {"error": "no game sound track (game sound was off): sound check skipped"}
+    try:
+        a = load(path, stream=stream, ffmpeg=ffmpeg)
     except (subprocess.CalledProcessError, OSError) as e:
         return {"error": str(e)[:200]}
     return analyse(a)

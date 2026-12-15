@@ -8478,5 +8478,36 @@ def test_no_voice_track_on_youtube_or_server_copy_without_game_sound():
     assert streams(light) == ["video"]
 
 
+def test_game_sound_off_description_and_scan_sound_check():
+    """A recording without a game track: the YouTube description says it has no game sound (not "game only"), and
+    the scanner's sound check skips it instead of reading track 1 (the voice app)."""
+    import json
+    from pcs_recorder import youtube
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_audio
+    assert youtube.sound_line("game", [["game", "mic"]]) == "game only"
+    assert youtube.sound_line("game", [["discord", "mic"]]).startswith("no game sound")
+    assert youtube.sound_line("game", [["game"], ["discord", "mic"]]).startswith("game only (silent")
+    assert youtube.sound_line("mix", [["game", "discord", "mic"]]) == "game + team comms"
+    assert youtube.sound_line("game", None) == "game only"
+    folder = TMP / f"gso-{_uniq()}"
+    folder.mkdir()
+    v = folder / "Apex Legends_x.mp4"
+    assert pcs_audio.game_stream(str(v)) == 0                           # no events file: as before
+    ev = v.with_suffix(".events.json")
+    ev.write_text(json.dumps({"tracks": ["mic", "game"]}), encoding="utf-8")
+    assert pcs_audio.game_stream(str(v)) == 1
+    ev.write_text(json.dumps({"tracks": ["discord", "mic"]}), encoding="utf-8")
+    assert pcs_audio.game_stream(str(v)) is None
+    called = []
+    real = pcs_audio.load
+    pcs_audio.load = lambda *a, **k: called.append(1)
+    try:
+        r = pcs_audio.scan(str(v))
+    finally:
+        pcs_audio.load = real
+    assert called == [] and "skipped" in r["error"]
+
+
 if __name__ == "__main__":
     sys.exit(run_all([(n, f) for n, f in list(globals().items()) if n.startswith("test_")]))
