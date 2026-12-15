@@ -101,6 +101,16 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   reorders after its first OBS start. A candidate whose test shows "Wrong adapter" / a fallback encoder in the log is
   skipped (kept only when nothing else records). The recording check's Encoder item is red "Uses the wrong graphics
   chip" for such an encoder (fix: Test encoder again).
+- **Canvas and picture fit** (15 Dec 2026, a 4:3 stretched teammate's 1.15.0 recording was a 4:3 video holding only
+  the left part of the screen: the canvas was read while Apex had the screen at 1440 x 1080 in exclusive fullscreen,
+  and the wider source sat at 0, 0 unscaled): the canvas (`runtime.screen_size` -> `canvas_size`) is the desktop size
+  saved in Windows (`desktop_mode`, EnumDisplaySettings ENUM_REGISTRY_SETTINGS), never the mode a fullscreen game set;
+  a desktop itself at 4:3 / 5:4 on a screen offering 16:9 sizes gets the 16:9 size of the same height. The canvas is
+  part of `ObsAdapter`'s restart signature, so an OBS running with another canvas restarts (and basic.ini is rewritten)
+  before the next recording. The picture source is stretched over the canvas (`obs.canvas_transform`: bounds
+  OBS_BOUNDS_STRETCH, top left 0, 0, no crop; `OBS.fit_capture` after the source is made and at every recording start).
+  OBS re-fits it itself when the source's size changes. A source already at the canvas size (16:9) is drawn at scale 1:
+  the same pixels as before.
 - **Recordings folder** (same player: `Unable to open file` in OBS's log; Windows Defender's Controlled folder access
   keeps unknown programs, our portable OBS included, from writing in Videos / Documents…): before every start
   `Recorder._folder_ready` makes the folder in Settings if missing (nothing else) and writes + removes a small file;
