@@ -1088,6 +1088,12 @@ def timeline(games, samples, path=None, rank=None, mode=None, squads=None, own=N
     starts = [g['tStart'] for g in games]
     for gi, g in enumerate(games):
         lo = g['tStart'] - (300 if g['drop'] is None and not g.get('select') else 0); hi = starts[gi + 1] if gi + 1 < len(starts) else 1e12
+        if gi and lo < g['tStart']:
+            # a game seen without its drop or select screen looks back up to 300 s for its jump, never into the game
+            # before it: not before that game's last ring clock read (14 Dec 2026: a "game" split off after the
+            # player's death took the previous game's jump and started 4 min early, inside it)
+            prev = max((s[0] for s in samples if starts[gi - 1] <= s[0] < g['tStart'] and s[2] is not None), default=None)
+            if prev is not None: lo = max(lo, prev + 1)
         S = [s for s in samples if lo <= s[0] < hi]
         R = [r for t_, r in (rank or []) if lo <= t_ < hi]
         g['rankedShare'] = round(sum(R) / len(R), 2) if R else None
