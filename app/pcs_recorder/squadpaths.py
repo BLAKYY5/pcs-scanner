@@ -11,7 +11,8 @@ recording time = that recording's jump + game time.
 
 Rosters (hub with rosters, Dec 2026): two rosters of one team can play the same lobby; only the caller's own roster
 is his squad. `GET /api/rosters` gives the caller's roster (`me.roster`, 0 = every roster: the coach) and each member's;
-a document's roster is its `roster` field, else its uploader's. An older hub (no /api/rosters): everyone, as before.
+a document's roster is its `roster` field, else its uploader's (a player's list has only his own roster's players:
+`scope` "roster"; anyone not in it is another roster). An older hub (no /api/rosters): everyone, as before.
 
 Cache (`squad-cache/` in the data folder): the hub's game list (asked again after `LIST_TTL`) and, per scan file, only
 the paths (a scan file never changes on the hub: kept until the cache folder is cleared). Offline, the copies show.
@@ -101,7 +102,7 @@ def _roster_list(r) -> dict:
         except (TypeError, ValueError):
             return 0
     members = {slug(str(m.get("name") or "")): num(m.get("roster")) for m in r.get("members") or [] if isinstance(m, dict)}
-    return {"me": num(r["me"].get("roster")), "members": members}
+    return {"me": num(r["me"].get("roster")), "members": members, "own_only": r.get("scope") == "roster"}
 
 
 def same_squad(lists: dict, g: dict) -> bool:
@@ -110,7 +111,10 @@ def same_squad(lists: dict, g: dict) -> bool:
     mine = ro.get("me") or 0
     if not mine:
         return True
-    theirs = g.get("roster") if isinstance(g.get("roster"), int) else (ro.get("members") or {}).get(slug(g.get("player")), 0)
+    if isinstance(g.get("roster"), int):
+        theirs = g["roster"]
+    else:                                              # a player's list names his own roster only: anyone else is not
+        theirs = (ro.get("members") or {}).get(slug(g.get("player")), -1 if ro.get("own_only") else 0)
     return not theirs or theirs == mine
 
 

@@ -1964,9 +1964,9 @@ function hubStatusHTML(h) {
   const l = h.last || {};
   return l.text ? `<span class="hubmsg ${l.ok ? 'good' : 'bad'}">${esc(tx(l.text))}</span>${l.ok ? rosterHTML(l) : ''}` : '';
 }
-/* the key's roster on the hub (/api/me, hub with rosters): shown when the team has more than one, or one was named */
+/* the key's roster on the hub (/api/me, hub with rosters): shown only when the team has more than one */
 function rosterHTML(l) {
-  if (!l || l.roster == null || !(l.rosters > 1 || l.roster_name)) return '';
+  if (!l || l.roster == null || !(l.rosters > 1)) return '';
   const name = l.roster ? l.roster_name : t('All rosters');
   return name ? ` <span class="pill info" id="hub-roster">${esc(t('Roster: {name}', {name}))}</span>` : '';
 }
