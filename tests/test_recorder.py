@@ -357,7 +357,7 @@ def test_hotkeys_marks_and_mutes():
     retention.INDEX_FILE.unlink(missing_ok=True)
     s = settings.load()
     s.folder = str(TMP / f"vids-{_uniq()}")
-    s.enabled, s.comms_consent = True, True
+    s.enabled, s.comms_consent, s.record_call = True, True, True
     assert s.tracks() == ["game", "discord", "mic"]
     apex = {"on": False}
     obs = FakeOBS(s.folder_path)
@@ -1801,7 +1801,7 @@ def test_voice_app_choice():
                 "#x.exe", "r5apex_dx12.exe", "OBS64.EXE", "x" * 70 + ".exe", None, 5):
         assert v(bad) is None, bad
     # defaults: Discord, same OBS source text as before, same signature as before this setting existed
-    s = settings.Settings(comms_consent=True)
+    s = settings.Settings(comms_consent=True, record_call=True)
     assert s.voice_app == "discord" and s.voice_exes() == ["Discord.exe"] and s.voice_name() == "Discord"
     assert obsmod.voice_sources(s) == [("PCS Discord", {"window": obsmod.DISCORD_WINDOW, "priority": 2})]
     sig = obsmod.config_signature(s)
@@ -1872,6 +1872,52 @@ def test_voice_app_choice():
     assert isinstance(apps, list) and all(settings.valid_exe(a["exe"]) for a in apps), apps
     print("  programs with a window:", [a["exe"] for a in apps][:12])
     settings.save(settings.Settings())
+
+
+def test_voice_call_needs_its_own_yes():
+    """Coach's decision 2 (15 Dec 2026, "split"): the voice app's track (track 2) is recorded only with the player's
+    own yes to the call being recorded (`record_call`), apart from his mic. A player who recorded the voice app before
+    this question keeps doing so until he answers it; a new install or a player without comms consent doesn't."""
+    import json
+    real = settings.SETTINGS_FILE
+    try:
+        settings.SETTINGS_FILE = TMP / f"callmig-{_uniq()}" / "recorder.json"
+        settings.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        # the switches alone: mic consent without the call = game + mic
+        s = settings.Settings(comms_consent=True)
+        assert not s.record_call and s.tracks() == ["game", "mic"]
+        s.record_call = True
+        assert s.tracks() == ["game", "discord", "mic"]
+        s.discord_audio = False
+        assert s.tracks() == ["game", "mic"]
+        assert settings.Settings(comms_consent=False, record_call=True).tracks() == ["game"]   # team consent first
+        # new install: never answered = not recorded, nothing said to the hub about his voice
+        s = settings.load()
+        assert not s.record_call and not s.record_call_asked and not s.voice_asked
+        # saved by an older version, voice app recorded: kept until he answers; the question is still asked
+        old = {"comms_consent": True, "discord_audio": True, "mic_audio": True, "player": "x"}
+        settings.SETTINGS_FILE.write_text(json.dumps(old), encoding="utf-8")
+        s = settings.load()
+        assert s.record_call and not s.record_call_asked and s.tracks() == ["game", "discord", "mic"]
+        from pcs_recorder import teamtracks
+        assert not s.voice_asked and teamtracks.voice_answer(s) is True        # consent on: never a no by updating
+        # migrated once: his answer (no) stays after the next start
+        s.record_call, s.record_call_asked = False, True
+        settings.save(s)
+        assert not settings.load().record_call
+        # older version, voice app off or no consent: not recorded
+        for o in ({**old, "discord_audio": False}, {**old, "comms_consent": False}):
+            settings.SETTINGS_FILE.write_text(json.dumps(o), encoding="utf-8")
+            s = settings.load()
+            assert not s.record_call and "discord" not in s.tracks(), o
+        # consent already off before this version: the hub is told no once (decision 4, retroactive); after the
+        # first start the flag is saved, a later yes / no works as usual
+        assert s.voice_asked and teamtracks.voice_answer(s) is False
+        assert settings.load().voice_asked
+        settings.SETTINGS_FILE.write_text(json.dumps({**old, "discord_audio": False}), encoding="utf-8")
+        assert not settings.load().voice_asked                                  # consent on, voice app off: no
+    finally:
+        settings.SETTINGS_FILE = real
 
 
 def _mm_picture(size=2048, seed=3):
@@ -2769,9 +2815,13 @@ def test_squads_left_counter():
     o = games[0]["own"]
     assert (o["knocks"], o["knocksAt"], o["knocksLastRead"]) == (2, 50, 51), o
     assert (o["participation"], o["participationAt"], o["participationLastRead"]) == (2, 50, 51), o
+    # coach, 15 Dec 2026: the number is "team assists" (squad kills without the player); 'knocks' and 'participation'
+    # stay as legacy names with the same value
+    assert (o["teamAssists"], o["teamAssistsAt"], o["teamAssistsLastRead"]) == (2, 50, 51), o
     games = [{"tStart": 0.0, "drop": None, "map": "?", "select": {"tFirst": 0.0}}]
     SCAN.timeline(games, [], own=[(t, {"kills": 1, "damage": 300}) for t in (50, 51)])
     assert "participation" not in games[0]["own"] and "knocks" not in games[0]["own"]        # pubs: no third plate
+    assert "teamAssists" not in games[0]["own"]
 
 
 def test_game_end_time():
@@ -4296,6 +4346,10 @@ def test_check_set_scoring():
     assert "squadsLeft" in CS.table(res) and "miss damage" in CS.table(res)
     ex = Path(__file__).resolve().parent.parent / "tools" / "checkset_example.json"
     assert len(CS.load(str(ex))) >= 2
+    # the strip's third number: legacy field 'knocks' (old truth files) and 'teamAssists' score the same read
+    ta = CS.score([{"recording": "r.mp4", "t": 500, "knocks": 2, "teamAssists": 2}],
+                  lambda rec, t0, t1, readers: [(500.0, {"own": {"knocks": 2}})])
+    assert ta["knocks"]["nearOk"] == ta["teamAssists"]["nearOk"] == 1, ta
 
 
 def test_landing_place_broken_moon():
@@ -4606,6 +4660,7 @@ def _silence_recorder(levels, tracks=("game", "discord", "mic"), consent=True, m
     s.folder = str(TMP / f"vids-{_uniq()}")
     s.comms_consent = consent
     s.game_audio, s.discord_audio, s.mic_audio = "game" in tracks, "discord" in tracks, "mic" in tracks
+    s.record_call = "discord" in tracks
     s.voice_app, s.mic_device = "teamspeak", "default"
     clock = {"t": 1_000_000.0}
     ui = FakeUI()
@@ -4961,6 +5016,188 @@ def test_crash_redaction():
         t0 = time.time()
         crash.clean_lines(["y" * 100000] * 200, sec)                  # long lines are cut first: stays fast
         assert time.time() - t0 < 2
+    finally:
+        _crash_teardown()
+
+
+_INVITE_T = "pcsi_" + "Inv1te" * 7 + "x"                 # 43 characters after pcsi_, like the hub's codes
+_KEY_T = "pcs_" + "K3yz" * 10 + "abc"
+
+
+def test_redaction_is_shared():
+    """app.log (pcs_core.redact) and crash reports (crash.redact) use one cleaner: pcs_recorder/redaction.py."""
+    import re as _re
+    from pcs_recorder import crash, redaction
+    assert crash._PATTERNS is redaction.PATTERNS
+    for line in (f"key {_KEY_T} invite {_INVITE_T}", "GET http://192.168.1.20:8420/api/x", "plain line 1.15.0"):
+        assert crash.redact(line) == redaction.redact(line), line
+    src = (Path(__file__).resolve().parent.parent / "app" / "pcs_core.py").read_text(encoding="utf-8")
+    assert "_redaction.redact(text)" in src and not _re.search(r"^_SECRET\s*=", src, _re.M)     # no second list
+
+
+def test_redaction_keys_invites_and_secrets():
+    """Hub keys and invite codes (pcsi_, missed by crash reports before), tokens and password values."""
+    from pcs_recorder import crash, redaction as R
+    for text in (f"invite {_INVITE_T} used", f"http://h:8420/join#code={_INVITE_T}", f"Bearer {_KEY_T}",
+                 f"key={_KEY_T}", f'{{"code": "{_INVITE_T}"}}'):
+        for out in (R.redact(text), crash.redact(text), "\n".join(crash.clean_lines([text]))):
+            assert _INVITE_T not in out and _KEY_T not in out, (text, out)
+    assert R.redact(f"x {_INVITE_T} y") == "x pcsi_<code> y" and R.redact(f"x {_KEY_T}") == "x pcs_<key>"
+    # long lower-case names are not keys
+    assert R.redact("module pcs_recorder_teamtracks_download_thing") == "module pcs_recorder_teamtracks_download_thing"
+    assert R.redact("password: 'hunter22' and api_key=abc123") == "password: *** and api_key=***"
+
+
+def test_redaction_ip_addresses():
+    """IP addresses are masked by kind (home network, Tailscale, other) with a short stable tag; 127.0.0.1,
+    localhost and ::1 stay readable."""
+    import re as _re
+    from pcs_recorder import redaction as R
+    out = R.redact("lan 192.168.1.20:4466, 10.0.0.5 and 172.16.3.4; tailscale 100.101.102.103:8420; public 8.8.8.8.")
+    for ip in ("192.168.1.20", "10.0.0.5", "172.16.3.4", "100.101.102.103", "8.8.8.8"):
+        assert ip not in out, (ip, out)
+    assert _re.search(r"lan-ip#[0-9a-f]{4}:4466,", out) and _re.search(r"ts-ip#[0-9a-f]{4}:8420", out), out
+    assert _re.search(r"public ip#[0-9a-f]{4}\.$", out), out
+    assert R.redact("a 192.168.1.20 b")[2:-2] == R.redact("c 192.168.1.20 d")[2:-2]     # same address, same tag
+    assert R.redact("192.168.1.20") != R.redact("192.168.1.21")                   # still told apart
+    for v6 in ("fe80::1c2b:3a4d%12", "2001:4860:4860::8888", "fd7a:115c:a1e0:ab12::5"):
+        assert v6.split("%")[0] not in R.redact(f"addr {v6} x"), v6
+    assert "ts-ip#" in R.redact("[fd7a:115c:a1e0::5]:8420")
+    keep = "http://127.0.0.1:4466 localhost:8420 ws://localhost:4466 [::1]:80 bind 0.0.0.0:8420 127.0.0.1"
+    assert R.redact(keep) == keep
+
+
+def test_redaction_hosts_in_links():
+    """The host of a link is masked (the team hub's own host as <hub>), scheme, port and path kept; public services
+    the app uses stay readable; host='…' in Python errors and *.ts.net names are masked too."""
+    import re as _re
+    from pcs_recorder import redaction as R
+    R.remember_host("https://hub.ourteam-example.gg")
+    out = R.redact("GET https://hub.ourteam-example.gg:443/api/scans?x=1 -> 200")
+    assert out == "GET https://<hub>:443/api/scans?x=1 -> 200", out
+    out = R.redact("HTTPSConnectionPool(host='hub.ourteam-example.gg', port=443): Max retries exceeded with url: /api/crash")
+    assert "ourteam" not in out and "host='<hub>'" in out and "url: /api/crash" in out, out
+    out = R.redact("wss://other-site.net/watch/abc and Failed to resolve 'other-site.net'")
+    assert "other-site" not in out and _re.search(r"wss://host#[0-9a-f]{4}/watch/abc", out), out
+    out = R.redact("http://pcs-hub.tail1234.ts.net:8420/x and pcs-hub.tail1234.ts.net")
+    assert "tail1234" not in out and ":8420/x" in out, out
+    out = R.redact("http://someone:pw@pcs-box:8420/api")
+    assert "someone" not in out and "pw@" not in out and out.endswith(":8420/api"), out
+    keep = ("https://github.com/BLAKYY5/pcs-scanner/releases/latest https://api.github.com/repos/x "
+            "https://www.googleapis.com/upload/youtube/v3 https://youtu.be/abc https://huggingface.co/x")
+    assert R.redact(keep) == keep
+
+
+def test_redaction_discord_and_devices():
+    """Discord names (window titles OBS logs, name= values) are masked; audio device names become a short stable
+    tag (dev#a1b2) so different devices can still be told apart; "Default" stays."""
+    import re as _re
+    from pcs_recorder import redaction as R
+    for title in ("@blakey_fr - Discord", "#scrims | Project Conquerors - Discord"):
+        out = R.redact(f"\twindow: {title}:Chrome_WidgetWin_1:Discord.exe")
+        assert "blakey" not in out and "scrims" not in out and "<discord-name> - Discord:Chrome_WidgetWin_1" in out, out
+    out = R.redact("discord username='Blakey#1234' display_name=Coachy nick: Bob")
+    assert "Blakey" not in out and "Coachy" not in out and "Bob" not in out, out
+    a = R.redact("\tdevice name: Microphone (Blue Yeti)")
+    b = R.redact("WASAPI: Device 'Microphone (Blue Yeti)' [48000 Hz] initialized")
+    c = R.redact("\tdevice name: Headset Microphone (Arctis 7 Chat)")
+    ta, tb, tc = (_re.search(r"dev#[0-9a-f]{4}", x).group(0) for x in (a, b, c))
+    assert ta == tb != tc and "Yeti" not in a + b and "Arctis" not in c, (a, b, c)
+    assert b.endswith("' [48000 Hz] initialized") and a == "\tdevice name: " + ta
+    assert R.redact("\tdevice name: Default") == "\tdevice name: Default"
+    assert R.tag("dev", "Microphone (Blue Yeti)") == ta                       # same name, same tag, any day / PC
+    assert R.redact("\tdevice id: {0.0.1.00000000}.{1c7d0f4b-aaaa-bbbb-cccc-1234567890ab}") == \
+        "\tdevice id: {0.0.1.00000000}.{1c7d0f4b-aaaa-bbbb-cccc-1234567890ab}"   # ids are not names: kept
+
+
+def test_redaction_keeps_useful_numbers():
+    """Not over-masked: versions, timestamps, durations, file sizes, ports, Windows / driver versions stay readable,
+    and cleaning twice changes nothing."""
+    from pcs_recorder import redaction as R
+    keep = ["2026-12-15 10:23:45,123 INFO recorder: Recording started (app 1.15.0, scanner v1.10.14)",
+            "12:00:00.000: [obs-websocket] port 4466, 59.94 fps, 2560x1440, 1:02:03 long",
+            "clip made: Apex Legends_2026.11.02-09.03.mp4 (1234.5 MB, 3.2 GB free), took 12.5 s",
+            "Windows 11 Pro 10.0.26200, driver 32.0.15.6094, OBS 30.2.3, Python 3.12.7, ffmpeg n7.1",
+            "encoder jim_av1_nvenc 12 Mb/s, capture window, hotkey ctrl+alt+m, 48000 Hz, -60.0 dBFS",
+            "File \"pcs_recorder\\core.py\", line 812, in tick", "std::bad_alloc Class::Method 0x7ff6a0b3"]
+    for line in keep:
+        assert R.redact(line) == line, (line, R.redact(line))
+    dirty = (f"key {_KEY_T} invite {_INVITE_T} http://hub.x-example.gg:8420/a 192.168.1.4 fe80::1 "
+             "\tdevice name: Mic (USB) WASAPI: Device 'Mic (USB)' window: @bob - Discord password=x mail a@b.org")
+    once = R.redact(dirty)
+    assert R.redact(once) == once, (once, R.redact(once))
+
+
+def test_redaction_never_crosses_lines():
+    """(review 1) A quote left open, or a key at a line's end, never eats the next lines (CRLF and LF)."""
+    from pcs_recorder import redaction as R
+    for nl in ("\r\n", "\n"):
+        text = nl.join(["l1 ok", "l3 auth: 'hello", "l4 keep me", "l5 Apex's thing", "l6 end", "l7 password:",
+                        "l8 still here", 'l9 username="open', "l10 last"]) + nl
+        out = R.redact(text)
+        assert out.count(nl) == text.count(nl), repr(out)
+        for keep in ("l4 keep me", "l5 Apex's thing", "l6 end", "l8 still here", "l10 last"):
+            assert keep in out, (keep, repr(out))
+        assert "hello" not in out and "open" not in out, repr(out)
+    out = R.redact("a\r\n\tdevice name: Mic (CRLF Yeti)\r\nb\r\n")              # (review 5) device names in CRLF files
+    assert "Yeti" not in out and out.count("\r\n") == 3 and "\tdevice name: dev#" in out, repr(out)
+
+
+def test_redaction_user_name_only_in_context():
+    """(review 3) The Windows user name is hidden in paths and after user= / username / account, never as an
+    ordinary word in any case ("Max retries", max_tokens); the PC name in exact case."""
+    from pcs_recorder import redaction as R
+    sec = [("Max", "<user>"), ("MAX-GAMINGPC", "<pc>")]
+    for line in ("urllib3: Max retries exceeded", "max_tokens=12 for the model", "the max value", "MAXimum"):
+        assert R.redact(line, sec) == line, (line, R.redact(line, sec))
+    out = R.redact("C:\\Users\\max\\Videos\\a.mp4 and D:/Users/Max/x and user=Max, username: 'max' on MAX-GAMINGPC", sec)
+    assert "max" not in out.lower().replace("<user>", "").replace("max-gamingpc", "x"), out
+    assert out.count("<user>") >= 3 and "<pc>" in out, out
+    assert R.redact("pc max-gamingpc lower case", sec) == "pc max-gamingpc lower case"
+
+
+def test_redaction_link_hosts_stop_at_query():
+    """(review 4) A link's host ends before its query: & = * % stay out of it (an OAuth redirect line stays whole)."""
+    import re as _re
+    from pcs_recorder import redaction as R
+    line = "redirect http://127.0.0.1:8085/?state=abc&code=***&scope=x and https://myhost&x=1/path"
+    out = R.redact(line)
+    assert out.startswith("redirect http://127.0.0.1:8085/?state=abc&code=***&scope=x"), out
+    assert _re.search(r"https://host#[0-9a-f]{4}&x=1/path$", out), out
+    assert R.redact("Connection to hub.conn-example.gg timed out. (connect timeout=15)").startswith(   # (review 2)
+        "Connection to host#")
+
+
+def test_redaction_not_over_masked_review():
+    """(review 6) Words and numbers that only look like secrets stay readable."""
+    from pcs_recorder import redaction as R
+    keep = ["basic settings applied", "Bearer of bad news", "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36",
+            "file version 1.0.0.0, driver 31.0.101.5186, build 10.0.0.1, v2.4.0.1",
+            "installed numpy@2.1.0 and scipy@1.14.1", "pcs_scan_2026_11_15_recording_abc", "pcs_" + "a" * 43,
+            "authenticated: True", "tokens_used=12", "auth flow ok, authorization pending", "obs@30.2.3"]
+    for line in keep:
+        assert R.redact(line) == line, (line, R.redact(line))
+    for dirty, bad in (("Authorization: Bearer abc123def456ghi", "abc123def456ghi"), ("Basic dXNlcjpwYXNzMTIz", "dXNlcj"),
+                       ("access_token=ya29.x refresh_token: 'zz9'", "zz9"), ("client_secret=GOCSPX-abc", "GOCSPX-abc"),
+                       ("mail me at someone@team-example.org", "someone"), ("ip 192.168.0.12 up", "192.168.0.12")):
+        assert bad not in R.redact(dirty), (dirty, R.redact(dirty))
+
+
+def test_crash_report_masks_network_and_devices():
+    """A crash report with an OBS log attachment: invite code, IPs, the hub's host and device names masked."""
+    crash, s, sent = _crash_setup(hub_url="https://hub.crash-example.gg")
+    try:
+        obs_lines = ["12:00:00.000: [win-wasapi: 'PCS Mic'] update settings:", "12:00:00.001: \tdevice name: Mic (Rode NT-USB)",
+                     "12:00:00.002: WASAPI: Device 'Mic (Rode NT-USB)' [48000 Hz] initialized",
+                     "12:00:00.003: window: @teammate - Discord:Chrome_WidgetWin_1:Discord.exe"]
+        assert crash.report("record_start", f"join failed http://100.80.1.2:8420/join#code={_INVITE_T}",
+                            f"ConnectionError: HTTPSConnectionPool(host='hub.crash-example.gg', port=443) {_INVITE_T}",
+                            [("OBS log", obs_lines)])
+        import json
+        text = json.dumps(sent[0])
+        for bad in (_INVITE_T, "100.80.1.2", "crash-example", "Rode", "teammate"):
+            assert bad not in text, (bad, text[:2000])
+        assert "dev#" in text and "ts-ip#" in text and "<hub>" in text, text[:2000]
     finally:
         _crash_teardown()
 
@@ -6922,7 +7159,7 @@ def test_server_scan_decoder_family_follows_this_pc():
         if keep is not None:
             f.write_text(keep)
 def _check_settings(**kw):
-    kw = {"encoder": "av1_texture_amf", "comms_consent": True, **kw}
+    kw = {"encoder": "av1_texture_amf", "comms_consent": True, "record_call": True, **kw}
     s = settings.Settings(folder=str(TMP / f"vids-{_uniq()}"), **kw)
     return s.clamp()
 
@@ -7094,7 +7331,7 @@ def test_rec_check_at_apex_start():
     try:
         retention.INDEX_FILE.unlink(missing_ok=True)
         s.folder = str(TMP / f"vids-{_uniq()}")
-        s.comms_consent = True
+        s.comms_consent = s.record_call = True
         apex = {"on": False}
         obs, ui = FakeOBS(s.folder_path), FakeUI(False)
         r = Recorder(s, obs, FakeHub(), ui, fake_scan, is_apex_running=lambda: apex["on"])
@@ -7400,6 +7637,146 @@ def test_start_checks_the_folder_first():
         assert len(sent) == 1, ascii([x.get("error") for x in sent])
     finally:
         _crash_teardown()
+
+
+def test_capture_fills_the_canvas():
+    """4:3 stretched (coach, 15 Dec 2026: the recording showed the picture cut off): the picture source is stretched over
+    the whole canvas (OBS bounds 'stretch', top left at 0, 0, no crop), right after it is made and again at every
+    recording start, for every capture choice. Since #152 the source is made only while a game records (add_capture,
+    removed again by remove_capture), so it is stretched each time it is made. The canvas is the desktop's saved size, not the mode a game in
+    exclusive fullscreen switched the screen to."""
+    from pcs_recorder import obs as obsmod
+    from pcs_recorder import runtime
+    want = {"positionX": 0.0, "positionY": 0.0, "rotation": 0.0, "alignment": 5,
+            "boundsType": "OBS_BOUNDS_STRETCH", "boundsAlignment": 0, "boundsWidth": 2560.0, "boundsHeight": 1440.0,
+            "cropLeft": 0, "cropRight": 0, "cropTop": 0, "cropBottom": 0}
+    assert obsmod.canvas_transform(2560, 1440) == want
+
+    def prepared(capture, fail=False):
+        calls = []
+
+        class C:
+            def __getattr__(self, name):
+                def f(*a, **k):
+                    calls.append((name, a))
+                    if name == "get_scene_item_id":
+                        if fail:
+                            raise RuntimeError("no such item")
+                        return type("x", (), {"scene_item_id": 7})()
+                    if name == "get_scene_list":
+                        return type("x", (), {"scenes": []})()
+                    if name == "get_input_list":
+                        return type("x", (), {"inputs": []})()
+                    if name == "get_special_inputs":
+                        return type("x", (), {})()
+                return f
+        o = obsmod.OBS(settings.Settings(capture=capture))
+        o.c = C()
+        o.prepare(2560, 1440)
+        assert not any(n == "create_input" and a[1] == obsmod.SOURCE for n, a in calls)   # not made by prepare
+        o.add_capture()
+        return o, calls
+    for capture in ("window", "game", "display"):
+        o, calls = prepared(capture)
+        names = [n for n, _ in calls]
+        made = next(i for i, (n, a) in enumerate(calls) if n == "create_input" and a[1] == obsmod.SOURCE)
+        fit = names.index("set_scene_item_transform")
+        assert fit > made, (capture, names)                          # fitted right after the source is made
+        assert calls[fit][1] == (obsmod.SCENE, 7, want), calls[fit]
+        assert calls[names.index("get_scene_item_id")][1] == (obsmod.SCENE, obsmod.SOURCE)
+        calls.clear()
+        assert o.fit_capture() is True and [n for n, _ in calls] == ["get_scene_item_id", "set_scene_item_transform"]
+    # OBS refusing never stops the setup or a recording
+    o, calls = prepared("window", fail=True)
+    assert "set_scene_item_transform" not in [n for n, _ in calls] and o.fit_capture() is False
+    assert obsmod.OBS(settings.Settings()).fit_capture() is False        # not prepared yet: nothing asked
+
+    # every recording start fits it again, before OBS starts recording
+    saved = (obsmod.newest_log, obsmod.log_size, obsmod.read_log)
+    obsmod.newest_log, obsmod.log_size, obsmod.read_log = lambda: None, lambda p=None: 0, lambda p=None, start=0: ""
+    try:
+        order = []
+
+        class O:
+            def fit_capture(self):
+                order.append("fit")
+                return True
+
+            def start(self):
+                order.append("start")
+
+            def recording(self):
+                return True
+
+            def add_capture(self):
+                order.append("add")
+        a = runtime.ObsAdapter(settings.Settings())
+        a.obs, a.ready = O(), True
+        a.start()
+        assert order == ["add", "fit", "start"], order
+    finally:
+        obsmod.newest_log, obsmod.log_size, obsmod.read_log = saved
+
+    # canvas: the desktop's saved size wins over the size right now (Apex 4:3 in exclusive fullscreen = 1440 x 1080)
+    assert runtime.canvas_size((2560, 1440), (1440, 1080)) == (2560, 1440)
+    assert runtime.canvas_size((1920, 1080), (1728, 1080)) == (1920, 1080)
+    assert runtime.canvas_size((2560, 1440), (2560, 1440)) == (2560, 1440)    # 16:9: unchanged
+    assert runtime.canvas_size(None, (1920, 1080)) == (1920, 1080)
+    assert runtime.canvas_size((0, 0), (1920, 1080)) == (1920, 1080)
+    # desktop itself at 4:3 (driver stretch) on a 16:9 screen: 16:9 of the same height, else the next taller one
+    modes = [(1280, 960), (1440, 1080), (1920, 1080), (2560, 1440), (3840, 2160)]
+    assert runtime.canvas_size((1440, 1080), (1440, 1080), modes) == (1920, 1080)
+    assert runtime.canvas_size((1280, 960), (1280, 960), modes) == (1920, 1080)
+    assert runtime.canvas_size((1440, 1080), (1440, 1080), [(1024, 768), (1440, 1080)]) == (1440, 1080)  # 4:3 screen
+    assert runtime.canvas_size((2560, 1440), (2560, 1440), modes) == (2560, 1440)    # 16:9 desktop: never moved
+    assert runtime.canvas_size((1920, 1200), (1920, 1200), modes) == (1920, 1200)    # 16:10 screen: kept
+    if os.name == "nt":
+        d = runtime.desktop_mode()
+        assert d is None or (d[0] >= 640 and d[1] >= 360), d
+        w, h = runtime.screen_size()
+        assert w > 0 and h > 0
+
+
+def test_capture_made_again_is_stretched_again():
+    """#152 + #156: the picture source exists only while a game records. Every time add_capture makes it again (next
+    game, after remove_capture), it is stretched over the canvas right after it is made; a source still there is
+    neither made twice nor refitted by add_capture (the recording start fits it anyway)."""
+    from pcs_recorder import obs as obsmod
+    calls, inputs = [], set()
+
+    class C:
+        def __getattr__(self, name):
+            def f(*a, **k):
+                calls.append((name, a))
+                if name == "create_input":
+                    inputs.add(a[1])
+                if name == "remove_input":
+                    inputs.discard(a[0])
+                if name == "get_input_list":
+                    return type("x", (), {"inputs": [{"inputName": i} for i in inputs]})()
+                if name == "get_scene_item_id":
+                    return type("x", (), {"scene_item_id": 3})()
+                if name == "get_scene_list":
+                    return type("x", (), {"scenes": []})()
+                if name == "get_special_inputs":
+                    return type("x", (), {})()
+            return f
+    o = obsmod.OBS(settings.Settings(capture="window"))
+    o.c = C()
+    o.prepare(1920, 1080)
+    want = obsmod.canvas_transform(1920, 1080)
+    for game in range(3):                                            # three games: made, fitted, removed each time
+        calls.clear()
+        o.add_capture()
+        names = [n for n, _ in calls]
+        made = next(i for i, (n, a) in enumerate(calls) if n == "create_input" and a[1] == obsmod.SOURCE)
+        fit = names.index("set_scene_item_transform")
+        assert fit > made and calls[fit][1] == (obsmod.SCENE, 3, want), (game, names)
+        calls.clear()
+        o.add_capture()                                              # already there: nothing made, nothing refitted
+        assert [n for n, _ in calls] == ["get_input_list"], calls
+        o.remove_capture()
+        assert obsmod.SOURCE not in inputs
 
 
 def test_obs_start_failure_closes_obs():
@@ -8580,6 +8957,353 @@ def test_corner_messages_hidden_during_other_game():
         assert len(shown) == 1
     finally:
         games.DETECTOR.last = real
+
+
+def test_no_voice_track_on_youtube_or_server_copy_without_game_sound():
+    """"Game sound" off: the recording's first track is the voice app (teammates' voices). The YouTube video with
+    "Game only" gets silence, and the light copy for the team server gets no sound, never that track."""
+    import json
+    import shutil
+    import subprocess
+    from pcs_recorder import serverscan, youtube
+    # the arguments alone (no ffmpeg needed)
+    assert youtube.game_sound_maps(["game", "discord", "mic"], "game")[-1] == "0:a:0?"
+    assert youtube.game_sound_maps(["discord", "mic", "game"], "game")[-1] == "0:a:2?"
+    no_game = youtube.game_sound_maps(["discord", "mic"], "game")
+    assert "anullsrc" in " ".join(no_game) and not any(a.startswith("0:a") for a in no_game), no_game
+    assert "amix=inputs=3" in " ".join(youtube.game_sound_maps(["game", "discord", "mic"], "mix"))
+    folder = TMP / f"novoice-{_uniq()}"
+    folder.mkdir()
+    v = folder / "Apex Legends_v.mp4"
+    assert serverscan.game_track(str(v)) == 0                                  # no events file: as before
+    v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["discord", "mic"]}), encoding="utf-8")
+    assert serverscan.game_track(str(v)) is None
+    assert not any(a.startswith("0:a") for a in serverscan.light_cmd(str(v), folder / "l.mp4", None))
+    v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "mic"]}), encoding="utf-8")
+    assert serverscan.game_track(str(v)) == 0
+    if shutil.which("ffmpeg") is None:
+        print("  (no ffmpeg: files not built)")
+        return
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:d=4",
+                    "-f", "lavfi", "-i", "sine=440:d=4", "-f", "lavfi", "-i", "sine=880:d=4",
+                    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "mpeg4", "-g", "30", "-c:a", "aac",
+                    "-shortest", str(v)], check=True)
+
+    def loud(f):
+        out = subprocess.run(["ffmpeg", "-nostdin", "-i", str(f), "-map", "0:a:0", "-af", "volumedetect", "-f", "null",
+                              "-"], capture_output=True, text=True).stderr
+        return float(out.split("max_volume:")[1].split("dB")[0])
+
+    def streams(f):
+        return [x["codec_type"] for x in json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "json", str(f)],
+            capture_output=True, text=True).stdout)["streams"]]
+    out = folder / "yt.mp4"
+    youtube.build_video([str(v)], [["discord", "mic"]], "game", out)
+    assert streams(out) == ["video", "audio"] and loud(out) < -80, loud(out)   # silence, not the voice app
+    youtube.build_video([str(v)], [["game", "mic"]], "game", out)
+    assert loud(out) > -30                                                     # the game track as before
+    light = folder / "light" / v.name
+    light.parent.mkdir()
+    subprocess.run(serverscan.light_cmd(str(v), light, None), check=True)
+    assert streams(light) == ["video"]
+
+
+def test_game_sound_off_description_and_scan_sound_check():
+    """A recording without a game track: the YouTube description says it has no game sound (not "game only"), and
+    the scanner's sound check skips it instead of reading track 1 (the voice app)."""
+    import json
+    from pcs_recorder import youtube
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_audio
+    assert youtube.sound_line("game", [["game", "mic"]]) == "game only"
+    assert youtube.sound_line("game", [["discord", "mic"]]).startswith("no game sound")
+    assert youtube.sound_line("game", [["game"], ["discord", "mic"]]).startswith("game only (silent")
+    assert youtube.sound_line("mix", [["game", "discord", "mic"]]) == "game + team comms"
+    assert youtube.sound_line("game", None) == "game only"
+    # "Game + comms" without everyone's yes: game + the uploader's own mic (never the call)
+    assert youtube.sound_line("mic", [["game", "discord", "mic"]]) == "game + my mic"
+    assert youtube.sound_line("mic", None) == "game + my mic"
+    assert youtube.sound_line("mic", [["discord", "mic"]]) == "my mic only (game sound was off when recording)"
+    assert youtube.sound_line("mic", [["game", "mic"], ["discord", "mic"]]) == \
+        "game + my mic (my mic only where game sound was off when recording)"
+    assert youtube.sound_line("mic", [["discord"]]).startswith("no game sound")
+    assert youtube.sound_line("mic", [["game", "discord"]]) == "game only"                    # mic not recorded
+    folder = TMP / f"gso-{_uniq()}"
+    folder.mkdir()
+    v = folder / "Apex Legends_x.mp4"
+    assert pcs_audio.game_stream(str(v)) == 0                           # no events file: as before
+    ev = v.with_suffix(".events.json")
+    ev.write_text(json.dumps({"tracks": ["mic", "game"]}), encoding="utf-8")
+    assert pcs_audio.game_stream(str(v)) == 1
+    ev.write_text(json.dumps({"tracks": ["discord", "mic"]}), encoding="utf-8")
+    assert pcs_audio.game_stream(str(v)) is None
+    called = []
+    real = pcs_audio.load
+    pcs_audio.load = lambda *a, **k: called.append(1)
+    try:
+        r = pcs_audio.scan(str(v))
+    finally:
+        pcs_audio.load = real
+    assert called == [] and "skipped" in r["error"]
+
+
+def test_events_tracks_are_obs_layout_at_start():
+    """events.json `tracks` is the layout OBS recorded with (set when it started), not the settings at stop: a
+    change in Settings during the game must not shift the indices (the voice app sent as the player's mic, or taken
+    for the game sound on YouTube)."""
+    import json
+    for before, change, layout in (
+            ({"game_audio": True, "comms_consent": True, "discord_audio": True}, {"discord_audio": False},
+             ["game", "discord", "mic"]),                         # voice app turned off mid-game
+            ({"game_audio": False, "comms_consent": True, "discord_audio": True}, {"game_audio": True},
+             ["discord", "mic"])):                                # game sound turned on mid-game
+        retention.INDEX_FILE.unlink(missing_ok=True)
+        s = settings.load()
+        s.folder = str(TMP / f"vids-{_uniq()}")
+        s.enabled, s.mic_audio, s.record_call = True, True, True     # the call needs its own yes (#167)
+        for k, v in before.items():
+            setattr(s, k, v)
+        apex = {"on": False}
+        obs = FakeOBS(s.folder_path)
+        obs.tracks = list(layout)                                 # what the real Obs sets when it prepares OBS
+        r = Recorder(s, obs, FakeHub(), FakeUI(False), fake_scan, is_apex_running=lambda: apex["on"])
+        r._final_file = lambda p, wait_s=0: p
+        apex["on"] = True; r.tick()
+        for k, v in change.items():
+            setattr(s, k, v)
+        assert s.tracks() != layout
+        apex["on"] = False; r.tick()
+        e = list(r.idx.values())[0]
+        data = json.loads(Path(e.path).with_suffix(".events.json").read_text(encoding="utf-8"))
+        assert data["tracks"] == layout, (data, layout)
+        if "discord" in layout:
+            assert data["voice"] == "Discord"
+    # through the app's real adapter (runtime.ObsAdapter wraps obs.OBS): the voice app turned off while OBS starts
+    # (ensure_ready + start take up to ~50 s) must not change the layout OBS prepared with
+    import types
+    from pcs_recorder import runtime
+    retention.INDEX_FILE.unlink(missing_ok=True)
+    s = settings.load()
+    s.folder = str(TMP / f"vids-{_uniq()}")
+    s.enabled, s.game_audio, s.comms_consent, s.discord_audio, s.mic_audio = True, True, True, True, True
+    s.record_call = True                                  # the call needs its own yes (#167)
+    fake = FakeOBS(s.folder_path)
+    adapter = runtime.ObsAdapter.__new__(runtime.ObsAdapter)
+    adapter.s, adapter.obs, adapter.ready = s, types.SimpleNamespace(), False
+
+    def ready():
+        adapter.obs.tracks = s.tracks()              # what obs.OBS.prepare sets
+        s.discord_audio = False                      # the player switches the voice app off meanwhile
+    adapter.ensure_ready, adapter.start, adapter.stop = ready, fake.start, fake.stop
+    assert adapter.tracks is None
+    apex = {"on": False}
+    r = Recorder(s, adapter, FakeHub(), FakeUI(False), fake_scan, is_apex_running=lambda: apex["on"])
+    r._final_file = lambda p, wait_s=0: p
+    apex["on"] = True; r.tick()
+    assert adapter.tracks == ["game", "discord", "mic"] and s.tracks() == ["game", "mic"]
+    apex["on"] = False; r.tick()
+    e = list(r.idx.values())[0]
+    assert json.loads(Path(e.path).with_suffix(".events.json").read_text(encoding="utf-8"))["tracks"] == ["game", "discord", "mic"]
+    # an OBS without a layout (older stand-ins): the settings at the start, not at the stop
+    retention.INDEX_FILE.unlink(missing_ok=True)
+    s = settings.load()
+    s.folder = str(TMP / f"vids-{_uniq()}")
+    s.enabled, s.game_audio, s.comms_consent, s.discord_audio, s.mic_audio = True, True, True, True, True
+    s.record_call = True                                  # the call needs its own yes (#167)
+    apex = {"on": False}
+    r = Recorder(s, FakeOBS(s.folder_path), FakeHub(), FakeUI(False), fake_scan, is_apex_running=lambda: apex["on"])
+    r._final_file = lambda p, wait_s=0: p
+    apex["on"] = True; r.tick()
+    s.discord_audio = False
+    apex["on"] = False; r.tick()
+    e = list(r.idx.values())[0]
+    assert json.loads(Path(e.path).with_suffix(".events.json").read_text(encoding="utf-8"))["tracks"] == ["game", "discord", "mic"]
+
+
+def test_youtube_comms_need_everyones_yes():
+    """Coach's decision 1 (15 Dec 2026): "Game + comms" puts the voice call on YouTube only when the team hub says
+    every player of every game of the block said yes to it being recorded (GET /api/comms-consent: `all` for each
+    game), and the uploader too. Otherwise game + the uploader's own mic, never the voice app's track: one no, a
+    player who never answered, a game the hub doesn't know, an older hub (404) or the hub out of reach. The queue and
+    the video description say which one was used."""
+    import json
+    import shutil
+    import subprocess
+    from pcs_recorder import youtube as Y
+    # the ffmpeg arguments alone: "mic" = game + mic, never the voice app's track
+    for tr in (["game", "discord", "mic"], ["discord", "game", "mic"], ["mic", "discord", "game"]):
+        a = " ".join(Y.game_sound_maps(tr, "mic"))
+        assert "amix=inputs=2" in a and f"[0:a:{tr.index('discord')}]" not in a, (tr, a)
+        assert f"[0:a:{tr.index('game')}]" in a and f"[0:a:{tr.index('mic')}]" in a, (tr, a)
+    assert Y.game_sound_maps(["game", "discord"], "mic") == ["-map", "0:v:0", "-map", "0:a:0?"]      # no mic track
+    assert Y.game_sound_maps(["discord", "mic"], "mic") == ["-map", "0:v:0", "-map", "0:a:1?"]       # no game track
+    only_voice = Y.game_sound_maps(["discord"], "mic")
+    assert "anullsrc" in " ".join(only_voice) and not any(x.startswith("0:a") for x in only_voice)
+    # game keys of the block from the hub's timings: per recording (by file name), every scanned game needs one
+    doc = lambda f, who, gk: {"data": {"gameKey": gk, "uploadedBy": who, "recording": {"file": f, "jumpAt": 1.0}}}
+    rows = [doc("rec-a", "Moe", "g1"), doc("rec-a", "Moe", "g2"), doc("rec-b", "Moe", "g3"), doc("rec-a", "Zed", "z9"),
+            {"data": {"gameKey": "g4"}}, "junk"]
+    assert Y.game_keys(rows, ["rec-a", "rec-b"], [2, 1], "Moe") == ["g1", "g2", "g3"]       # Zed's same-named file: not ours
+    assert Y.game_keys(rows, ["rec-a", "rec-b"], [2, 2], "Moe") is None                     # a game not on the hub yet
+    assert Y.game_keys(rows, ["rec-c"], [0], "Moe") is None and Y.game_keys("bad", ["rec-a"], [1]) is None
+    assert Y.game_keys(rows, ["rec-a", "rec-b"], [2, 0], "Moe") is None                     # a recording without games
+    # the hub's answers
+    yes = lambda gk, *names: {"gameKey": gk, "players": [{"player": n, "record_call": True} for n in names], "all": True}
+    assert Y.comms_allowed([yes("g1", "Moe", "Zed"), yes("g2", "Moe")]) == (True, [])
+    one_no = {"gameKey": "g2", "players": [{"player": "Moe", "record_call": True}, {"player": "Kai", "record_call": False},
+                                           {"player": "Lu", "record_call": None}], "all": False}
+    assert Y.comms_allowed([yes("g1", "Moe"), one_no]) == (False, ["Kai", "Lu"])
+    assert Y.comms_allowed([yes("g1", "Moe"), None]) == (False, [])                          # unknown game
+    # the hub lists every player of the team in that game, both rosters (a sub from the other roster too)
+    team = {"gameKey": "g1", "players": [{"player": "Moe", "record_call": True}, {"player": "Zed", "record_call": True},
+                                          {"player": "Sub2", "record_call": None}], "all": False}
+    assert Y.comms_allowed([team]) == (False, ["Sub2"])
+    assert Y.comms_allowed([{**team, "all": True}]) == (False, ["Sub2"])                     # a listed no wins anyway
+    # squad members expected in the game but without timings: listed as missing (record_call null) -> no
+    gone = {"gameKey": "g1", "players": [{"player": "Moe", "record_call": True},
+                                         {"player": "Kai", "record_call": None, "missing": True}], "all": False}
+    assert Y.comms_allowed([gone]) == (False, ["Kai"])
+    assert Y.comms_allowed([{**gone, "all": True}]) == (False, ["Kai"])
+    assert Y.comms_allowed([{"gameKey": "g1", "players": [{"player": "Moe", "record_call": True, "missing": True}],
+                             "all": True}]) == (False, ["Moe"])                             # missing wins over a yes
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "missing": 1}])[0] is False                # a count of missing ones
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "expected": 3}])[0] is False               # more expected than listed
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "missing": 0, "expected": 1}]) == (True, [])
+    assert Y.comms_allowed([{"gameKey": "g1", "players": [], "all": True}]) == (False, [])   # empty list
+    for bad in ("x", [], {"players": "x", "all": True}, {"players": [None], "all": True},
+                {"players": [{"player": "Moe", "record_call": "yes"}], "all": True}):
+        assert Y.comms_allowed([bad])[0] is False, bad                                      # malformed: a no
+    assert Y.comms_allowed([]) == (False, [])
+    assert Y.comms_allowed([{"gameKey": "g1", "players": [], "all": True}]) == (False, [])   # nobody listed: not a yes
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "all": False}])[0] is False
+    # the uploader: a fake hub (timings + comms consent)
+    folder = TMP / f"ytcomms-{_uniq()}"
+    folder.mkdir()
+    idx = {}
+    for key in ("a", "b"):
+        v = folder / f"rec-{key}.mp4"
+        v.write_bytes(b"x")
+        v.with_suffix(".scan").mkdir()
+        (v.with_suffix(".scan") / (v.stem + ".scan.json")).write_text(json.dumps({"games": [{"map": "WE"}]}))
+        v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "discord", "mic"], "events": []}))
+        idx[key] = retention.Entry(path=str(v), started=time.time() - 3600, status="scanned")
+
+    class Rec:
+        current = None
+    rec = Rec()
+    rec.idx = idx
+    s = settings.Settings(player="Moe", folder=str(folder), yt_enabled=True, yt_wait_eec=False, yt_audio="mix",
+                          comms_consent=True, record_call=True, record_call_asked=True, hub_url="http://hub.test")
+    up = Y.Uploader(s, rec, FakeUI(), lambda: None, lambda: False)
+    hub_rows = [doc("rec-a", "Moe", "g1"), doc("rec-b", "Moe", "g2")]
+    answers = {"g1": (200, yes("g1", "Moe", "Zed")), "g2": (200, yes("g2", "Moe", "Zed"))}
+    asked, down = [], {"on": False}
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self.body = code, body
+
+        def json(self):
+            return self.body
+
+    def get_json(url, path, timeout=None):
+        if down["on"]:
+            raise Y.hub.HubError("down", "network")
+        assert path == "/api/db/timings"
+        return hub_rows
+
+    def request(url, method, path, timeout=None, **kw):
+        if down["on"]:
+            raise Y.hub.HubError("down", "network")
+        asked.append(path)
+        return R(*answers.get(path.split("gameKey=")[1], (404, {"error": "not_found"})))
+    real = (Y.hub.get_json, Y.hub.request, Y.hub.get_key)
+    Y.hub.get_json, Y.hub.request, Y.hub.get_key = get_json, request, lambda: "pcs_test"
+    try:
+        assert up.comms_sound(["a", "b"]) == {"mode": "mix", "missing": []}
+        assert asked == ["/api/comms-consent?gameKey=g1", "/api/comms-consent?gameKey=g2"]
+        answers["g2"] = (200, one_no)                                                  # one no, one never answered
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "players", "missing": ["Kai", "Lu"]}
+        answers["g2"] = (404, {"error": "not_found"})                                  # older hub / not ours
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "hub", "missing": []}
+        answers["g2"] = (200, yes("g2", "Moe"))
+        hub_rows.pop()                                                                 # rec-b's game not on the hub
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "nokey", "missing": []}
+        hub_rows.append(doc("rec-b", "Moe", "g2"))
+        down["on"] = True                                                              # hub out of reach
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "hub", "missing": []}
+        down["on"] = False
+        s.record_call = False                                                          # the uploader's own no
+        n = len(asked)
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "own", "missing": []} and len(asked) == n
+        s.record_call = True
+        assert up.comms_sound(["a", "b"])["mode"] == "mix"
+        # a recording of the block without a known game (failed scan, lobby only): the call can't be checked
+        scan_b = Path(idx["b"].path).with_suffix(".scan") / "rec-b.scan.json"
+        scan_b.write_text(json.dumps({"games": []}))
+        n = len(asked)
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "nogames", "missing": []} and len(asked) == n
+        scan_b.write_text(json.dumps({"games": [{"map": "WE"}]}))
+        # another roster's sub in the game, never answered: the fallback
+        answers["g1"] = (200, {"gameKey": "g1", "all": False, "players": [{"player": "Moe", "record_call": True},
+                                                                            {"player": "Sub2", "record_call": None}]})
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "players", "missing": ["Sub2"]}
+        # a squad member expected in the game without timings (hub lists him as missing), and an empty list
+        answers["g1"] = (200, {"gameKey": "g1", "all": False, "players": [{"player": "Moe", "record_call": True},
+                                                                            {"player": "Kai", "record_call": None,
+                                                                             "missing": True}]})
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "players", "missing": ["Kai"]}
+        answers["g1"] = (200, {"gameKey": "g1", "all": True, "players": []})
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "hub", "missing": []}
+        answers["g1"] = (200, yes("g1", "Moe", "Zed"))
+        # the queue shows it, the description says it
+        up.state["a"] = {"keys": ["a", "b"], "status": "done", "sound": {"mode": "mic", "why": "players", "missing": ["Kai"]}}
+        assert [b["sound"] for b in up.queue() if b["id"] == "a"] == [{"mode": "mic", "why": "players", "missing": ["Kai"]}]
+        for audio, words in (("mix", "Sound: game + team comms."), ("mic", "Sound: game + my mic."), ("game", "Sound: game only.")):
+            assert words in Y.describe(s, idx, ["a", "b"], [0.0, 10.0], audio=audio)[1], audio
+        # a whole upload: one no -> the video is built with "mic", the state keeps why
+        answers["g2"] = (200, one_no)
+        built = []
+        real_build = Y.build_video
+        Y.build_video = lambda paths, tracks, audio, out, pieces=None: (built.append(audio), Path(out).write_bytes(b"v"), None)[2]
+        real_dur = Y.duration
+        Y.duration = lambda p: 10.0
+        sent = []
+        up._send = lambda path, title, desc, privacy=None, kind=None: (sent.append(desc), "AbCdEfGhIjK")[1]
+        try:
+            up.state["a"] = {"keys": ["a", "b"]}
+            up._upload_block(["a", "b"])
+        finally:
+            Y.build_video, Y.duration = real_build, real_dur
+        st = up.state["a"]
+        assert st["status"] == "done" and built == ["mic"] and "Sound: game + my mic." in sent[0], (st, built)
+        assert st["sound"] == {"mode": "mic", "why": "players", "missing": ["Kai", "Lu"]}
+    finally:
+        Y.hub.get_json, Y.hub.request, Y.hub.get_key = real
+        Y.STATE_FILE.unlink(missing_ok=True)
+    js = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
+    assert "soundNote(b.sound)" in js and "t('comms: everyone agreed')" in js and "t('your mic only: {why}'" in js
+    assert "Guests in the call the hub can\\'t know about must agree too." in js
+    if shutil.which("ffmpeg") is None:
+        print("  (no ffmpeg: files not built)")
+        return
+    # the real file: game and mic silent, the voice app loud -> "mic" stays silent, "mix" carries the call
+    v = folder / "three.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:d=3",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-f", "lavfi", "-i", "sine=440:d=3",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a", "-map", "2:a",
+                    "-map", "3:a", "-c:v", "mpeg4", "-c:a", "aac", "-t", "3", str(v)], check=True)
+
+    def loud(f):
+        out = subprocess.run(["ffmpeg", "-nostdin", "-i", str(f), "-map", "0:a:0", "-af", "volumedetect", "-f", "null",
+                              "-"], capture_output=True, text=True).stderr
+        return float(out.split("max_volume:")[1].split("dB")[0])
+    out = folder / "yt.mp4"
+    Y.build_video([str(v)], [["game", "discord", "mic"]], "mic", out)
+    assert loud(out) < -80, loud(out)                                              # the call is not in it
+    Y.build_video([str(v)], [["game", "discord", "mic"]], "mix", out)
+    assert loud(out) > -30, loud(out)
 
 
 if __name__ == "__main__":

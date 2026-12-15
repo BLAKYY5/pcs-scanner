@@ -37,7 +37,7 @@ REC_FIELDS = ("folder", "keep_days", "max_gb", "bitrate_mbps", "game_audio", "au
               "capture", "hub_url", "start_with_windows", "comms_consent", "discord_audio", "voice_app", "voice_exe",
               "crash_reports", "server_scan",
               "mic_audio", "mic_device", "send_mic", "share_tracks", "share_clips", "transcript_consent", "share_asked",
-              "transcript_asked",
+              "transcript_asked", "record_call", "record_call_asked",
               "hk_mute_game", "hk_mute_discord", "hk_mute_mic", "hk_mark", "hk_sounds", "hk_sound_volume",
               "yt_enabled", "yt_privacy", "yt_audio", "yt_scrims_only", "yt_gap_min",
               "yt_when", "night_from", "night_to", "night_idle_min", "night_shutdown",
@@ -236,6 +236,40 @@ def scan_files(video: str) -> tuple[Path | None, Path | None]:
         if s.exists():
             return s, (f if f.exists() else None)
     return None, None
+
+
+class _Broke(Exception):
+    """A download of "my data" that broke off or isn't a zip."""
+
+
+def downloads_folder() -> Path:
+    """The Windows user's Downloads folder (where it really is, also when moved to another drive), else ~/Downloads."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            import uuid
+            rid = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID("374DE290-123F-4565-9164-39C4925E467B").bytes_le)
+            p = ctypes.c_wchar_p()
+            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(rid), 0, None, ctypes.byref(p)) == 0:
+                try:
+                    if p.value:
+                        return Path(p.value)
+                finally:
+                    ctypes.windll.ole32.CoTaskMemFree(p)
+        except Exception:
+            pass
+    return Path.home() / "Downloads"
+
+
+def free_name(folder: Path, name: str) -> Path:
+    """`folder/name`, or `name (2)`, `(3)`... when a file of that name is already there (never overwritten)."""
+    p = Path(folder) / name
+    stem, ext = os.path.splitext(name)
+    n = 2
+    while p.exists() or p.with_name(p.name + ".partial").exists():
+        p = Path(folder) / f"{stem} ({n}){ext}"
+        n += 1
+    return p
 
 
 class Backend:
@@ -1230,6 +1264,106 @@ class Backend:
         if self.auto and self.auto.s.hub_url:
             self.hubbackup.tick()
 
+    # ------------------------------------------------------------- my data (Settings, bottom; coach 15 Dec 2026)
+    def my_data_state(self) -> dict:
+        """The "Download my data" line: state idle | running | done | failed, bytes got / total, the file saved
+        (`shown` = "Downloads\\pcs-my-data-<date>.zip"), why it failed (a code the page words), minutes to wait."""
+        st = getattr(self, "_my_data", None) or {"state": "idle"}
+        return {k: v for k, v in st.items() if k != "path"}
+
+    def my_data_start(self) -> dict:
+        """Settings → "Download my data": the hub's zip of everything it keeps about this player (GET /api/me/export,
+        with the hub key: the page never sees it), saved into the Downloads folder. One at a time."""
+        url = self.auto.s.hub_url if self.auto else ""
+        if not url:
+            raise RuntimeError("No team hub address set (Settings → Team hub)")
+        with self._my_data_lock:
+            if (getattr(self, "_my_data", None) or {}).get("state") == "running":
+                return self.my_data_state()
+            self._my_data = {"state": "running", "got": 0, "total": None}
+        threading.Thread(target=self._my_data_run, args=(url,), daemon=True, name="my-data").start()
+        return self.my_data_state()
+
+    _my_data_lock = threading.Lock()
+
+    def my_data_show(self) -> dict:
+        """Show in folder: only the file this button saved."""
+        p = (getattr(self, "_my_data", None) or {}).get("path")
+        if not p or not Path(p).is_file():
+            raise RuntimeError("File not found.")
+        self.reveal_file(Path(p))
+        return {"ok": True}
+
+    def _my_data_set(self, **kw) -> None:
+        with self._my_data_lock:
+            self._my_data = {**(getattr(self, "_my_data", None) or {}), **kw}
+
+    def _my_data_run(self, url: str) -> None:
+        from pcs_recorder import hub
+        import requests
+        import zipfile
+        folder = downloads_folder()
+        partial = None
+        try:
+            try:
+                r = hub.request(url, "GET", "/api/me/export", timeout=(15, 600), stream=True)
+            except hub.HubError as e:
+                return self._my_data_set(state="failed", why="refused" if e.kind == "refused" else
+                                         "wait" if e.kind == "wait" else "network")
+            try:
+                if r.status_code == 429:
+                    try:
+                        wait = max(1, int(r.headers.get("Retry-After") or 600))
+                    except ValueError:
+                        wait = 600
+                    return self._my_data_set(state="failed", why="too_soon", wait_min=(wait + 59) // 60)
+                if r.status_code == 404 or r.status_code == 405:
+                    return self._my_data_set(state="failed", why="old_hub")
+                if r.status_code in (401, 403):
+                    return self._my_data_set(state="failed", why="refused")
+                if r.status_code != 200:
+                    return self._my_data_set(state="failed", why="hub_error", status=r.status_code)
+                try:
+                    total = int(r.headers.get("Content-Length") or 0) or None
+                except ValueError:
+                    total = None
+                self._my_data_set(total=total)
+                folder.mkdir(parents=True, exist_ok=True)
+                final = free_name(folder, f"pcs-my-data-{time.strftime('%Y-%m-%d')}.zip")
+                partial = final.with_name(final.name + ".partial")
+                got, shown = 0, 0.0
+                with open(partial, "wb") as f:
+                    try:
+                        for part in r.iter_content(1 << 20):
+                            f.write(part)
+                            got += len(part)
+                            if time.monotonic() - shown > 0.25:
+                                shown = time.monotonic()
+                                self._my_data_set(got=got)
+                    except requests.RequestException:
+                        raise _Broke() from None
+            finally:
+                r.close()
+            if (total and got != total) or not zipfile.is_zipfile(partial):
+                raise _Broke()
+            os.replace(partial, final)
+            import logging
+            logging.getLogger("pcs.mydata").info("my data: saved %s (%d MB)", final.name, got >> 20)
+            self._my_data_set(state="done", got=got, file=final.name, path=str(final),
+                              shown=f"{folder.name}\\{final.name}", at=time.time())
+        except _Broke:
+            self._my_data_set(state="failed", why="broke")
+        except OSError:
+            self._my_data_set(state="failed", why="disk", folder=str(folder))
+        except Exception as e:                                   # never leave the button spinning
+            self._my_data_set(state="failed", why="error", error=type(e).__name__)
+        finally:
+            if partial is not None:
+                try:
+                    partial.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
     # ------------------------------------------------------------- watch together (team hub sessions)
     @property
     def watch(self):
@@ -1454,6 +1588,7 @@ class Backend:
             yt_before = getattr(a.s, "yt_enabled", False)
             hub_before = a.s.hub_url
             share_before = (a.s.share_tracks, a.s.transcript_consent)
+            voice_before = (a.s.comms_consent, a.s.send_mic, getattr(a.s, "record_call", False))
             from pcs_recorder import settings as st
             for k in REC_FIELDS:
                 if k in body:
@@ -1467,6 +1602,12 @@ class Backend:
                         setattr(a.s, k, body[k])
             if "share_tracks" in body and a.s.share_tracks != share_before[0]:
                 a.s.share_asked = True                       # answered in Settings: the setup step stops asking
+            if (a.s.comms_consent, a.s.send_mic) != voice_before[:2]:
+                a.s.voice_asked = True                       # a no now goes to the hub (it deletes his mic tracks)
+            if "record_call" in body and a.s.record_call != voice_before[2]:
+                a.s.record_call_asked = True                 # answered in Settings: the setup step stops asking
+                if a.s.record_call:
+                    a.s.discord_audio = True
             if "transcript_consent" in body and a.s.transcript_consent != share_before[1]:
                 a.s.transcript_asked = True
                 if share_before[1] and not a.s.transcript_consent:
@@ -1500,6 +1641,9 @@ class Backend:
         """Home → Get set up → Your choices. Each one is applied at once and can be changed later in Settings.
         share: yes = the team agreed that comms are recorded, the mic is recorded and sent ("Send my mic track" on),
         shared with the team, and the teammates' tracks come by themselves; no = nothing changes but the answer.
+        call: the voice call (Discord, TeamSpeak... track 2) recorded or not, a separate question (coach's decision 2,
+        15 Dec 2026: "split"); yes = the voice app's track is recorded (needs the comms consent: switched on, but a
+        mic not recorded before stays off). Both answers go to the hub with the sharing answer.
         transcripts: yes = the own mic track is turned into text after sessions (pcs_recorder.comms; also needs the
         comms consent and the mic on). autorecord: on / off."""
         a = self.auto
@@ -1509,9 +1653,15 @@ class Backend:
         if choice == "autorecord":
             return self.set_autorecord(on)
         if choice == "share":
-            a.s.share_asked, a.s.share_tracks = True, on
+            a.s.share_asked, a.s.share_tracks, a.s.voice_asked = True, on, True
             if on:
                 a.s.comms_consent = a.s.mic_audio = a.s.send_mic = True
+        elif choice == "call":
+            a.s.record_call_asked, a.s.record_call = True, on
+            if on:
+                if not a.s.comms_consent and not a.s.share_tracks:
+                    a.s.mic_audio = False                    # a yes to the call doesn't start recording his mic
+                a.s.comms_consent = a.s.discord_audio = True
         elif choice == "transcripts":
             if a.s.transcript_consent and not on:
                 a.s.transcripts_withdraw = True
@@ -1914,6 +2064,8 @@ class Server:
                         return self._json(snap)
                     if path == "/api/clips/state":
                         return self._json(b.clipper.state())
+                    if path == "/api/mydata":                    # Settings → Download my data: progress
+                        return self._json(b.my_data_state())
                     if path == "/api/games":                     # Settings → Games
                         return self._json(b.games_info())
                     if path == "/api/watch/talk":
@@ -1957,6 +2109,10 @@ class Server:
                         if not b.auto or not b.auto.s.hub_url:
                             raise RuntimeError("No team hub address set (Settings → Team hub)")
                         return self._json(b.hubbackup.copy_now() | {"hubBackup": b.hubbackup.public()})
+                    if path == "/api/mydata/download":           # Settings → Download my data (hub key stays here)
+                        return self._json(b.my_data_start())
+                    if path == "/api/mydata/show":
+                        return self._json(b.my_data_show())
                     if path == "/api/autorecord":
                         b.set_autorecord(bool(body.get("enabled")))
                         return self._json(b.state())

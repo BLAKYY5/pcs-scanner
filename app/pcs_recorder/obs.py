@@ -588,6 +588,15 @@ def capture_input(capture: str) -> tuple[str, dict]:
     }[capture]
 
 
+def canvas_transform(width: int, height: int) -> dict:
+    """obs-websocket scene item transform: top left at (0, 0), stretched to exactly width x height (OBS_BOUNDS_STRETCH:
+    no black bars, no cut; a 4:3 picture is stretched to 16:9 like the player's screen does), nothing cropped."""
+    return {"positionX": 0.0, "positionY": 0.0, "rotation": 0.0, "alignment": 5,      # 5 = top left
+            "boundsType": "OBS_BOUNDS_STRETCH", "boundsAlignment": 0,
+            "boundsWidth": float(width), "boundsHeight": float(height),
+            "cropLeft": 0, "cropRight": 0, "cropTop": 0, "cropBottom": 0}
+
+
 class OBS:
     """Thin wrapper around the remote control client."""
 
@@ -635,6 +644,7 @@ class OBS:
             time.sleep(0.2)
         # the picture source (SOURCE) is not made here: add_capture() makes it when a game recording starts (Apex's
         # game window is there by then) and remove_capture() takes it away when the recording stops
+        self.canvas = (width, height)                # the picture is stretched to it when made (add_capture)
         # sound: one source per track, each recorded on its own track only
         #   game    = Apex's sound only (application audio capture), never the rest of the PC
         #   discord = the voice app's sound only (Discord, TeamSpeak or the program picked; key kept from when
@@ -672,6 +682,7 @@ class OBS:
             return
         kind, settings = capture_input(self.s.capture)
         c.create_input(SCENE, SOURCE, kind, settings, True)
+        self.fit_capture()                           # a new source: stretched over the canvas again (4:3)
 
     def remove_capture(self) -> None:
         """No picture source between games: nothing of our OBS waits for an Apex window (the anticheat's start-up
@@ -679,6 +690,25 @@ class OBS:
         c = self.c
         if SOURCE in {i["inputName"] for i in c.get_input_list().inputs}:
             c.remove_input(SOURCE)
+
+    def fit_capture(self) -> bool:
+        """Stretch the picture source over the whole canvas, whatever size the game's picture has. Without this OBS
+        puts the source at its own size at the canvas's top left: a game drawing at another size than the canvas
+        (Apex 4:3 stretched, 1440 x 1080 or 1728 x 1080 on a 16:9 screen) came out cut off or in a corner instead of
+        filling the picture the way the player's screen shows it. OBS keeps the bounds and re-fits the source itself
+        whenever its size changes (window found later, resolution changed in game). A source already at the canvas's
+        size (16:9 players) is drawn at scale 1, pixel for pixel as before. Never stops a recording: False if OBS
+        refused (logged)."""
+        w, h = getattr(self, "canvas", (0, 0))
+        if not w or not h:
+            return False
+        try:
+            item = self.c.get_scene_item_id(SCENE, SOURCE).scene_item_id
+            self.c.set_scene_item_transform(SCENE, item, canvas_transform(w, h))
+            return True
+        except Exception as e:
+            log.warning("couldn't fit the capture to the %dx%d canvas: %s", w, h, e)
+            return False
 
     def version(self) -> tuple[int, ...]:
         """The running OBS's version (e.g. (33, 0, 1)); () if it can't be read."""

@@ -215,10 +215,11 @@ function setupSteps() {
     hub: hubOk, hubName: last.ok && last.name ? last.name : '',
     // the choices: auto-record has a default (on for new installs); the two consent questions need an answer
     share: s.share_asked ? !!(s.share_tracks && s.comms_consent && s.send_mic && s.mic_audio) : null,
+    call: s.record_call_asked ? !!(s.record_call && s.comms_consent) : null,
     transcripts: s.transcript_asked ? !!s.transcript_consent : null,
   };
 }
-function choicesDone(st) { return st.share !== null && st.transcripts !== null; }
+function choicesDone(st) { return st.share !== null && st.call !== null && st.transcripts !== null; }
 function setupDone(st) { return st.name && st.hub && choicesDone(st); }
 /* a hub address is set: results go to the hub. Without one they stay on this PC (no Google Drive any more) */
 function hubSet() { const r = S && S.recorder; return !!(r && r.settings && r.settings.hub_url); }
@@ -257,9 +258,24 @@ function tailscaleHelp(ts) {
   if (ts === 'on') return t('Tailscale is on, but the hub doesn\'t answer. Ask your coach to share the hub with you in Tailscale.');
   return '';
 }
+const SHARE_HINT = t('Only if your team agreed that comms are recorded. Records your mic, sends it to your teammates, and gets theirs by itself while Apex is closed.');
+const CALL_HINT = t('Records everyone in the call. Yes only if everyone in your calls agreed, guests too: the team hub can\'t know about them.');
+function callChoiceHTML(st) {
+  return choiceHTML('call', t('Record the voice call (Discord / TeamSpeak)'), CALL_HINT, st.call, t('Yes'), t('No'));
+}
 function setupHTML() {
   const st = setupSteps(), r = S.recorder;
-  if (!r || setupHidden() || setupDone(st)) return '';
+  if (!r) return '';
+  // the voice call question is new (coach's decision 2, 15 Dec 2026: "split"): asked once, also when the setup was
+  // done or hidden before; until then the voice app is recorded as before
+  const rest = st.name && st.hub && st.share !== null && st.transcripts !== null;
+  if ((setupHidden() || rest) && st.call === null) {
+    return `<section class="card setup" id="setup"><div class="row between"><h2>${t('One new question')}</h2></div>
+      <ol class="steps"><li class="choices-step"><span class="num">1</span>
+        <div><b>${t('Your choices')}</b><small>${t('Recording the voice call is now its own choice, apart from sharing your mic. Until you answer, nothing changes.')}</small></div>
+        <div class="choices">${callChoiceHTML(st)}</div></li></ol></section>`;
+  }
+  if (setupHidden() || setupDone(st)) return '';
   const total = 3;
   const n = [st.name, st.hub, choicesDone(st)].filter(Boolean).length;
   const li = (done, busy, i, title, hint, act, msg) => `<li class="${done ? 'done' : busy ? 'busy' : ''}"><span class="num">${done ? '✓' : i}</span>
@@ -275,7 +291,8 @@ function setupHTML() {
         <div class="choices">
           ${langChoiceHTML()}
           ${choiceHTML('autorecord', t('Record Apex by itself'), t('On: every Apex session is recorded and scanned. Off: nothing is recorded.'), st.rec, t('On'), t('Off'), recPill)}
-          ${choiceHTML('share', t('Share mic tracks with my team'), t('Only if your team agreed that comms are recorded. Records your voice app and mic, sends your mic track to your teammates, and gets theirs by itself while Apex is closed.'), st.share, t('Yes'), t('No'))}
+          ${choiceHTML('share', t('Share my mic with my team'), SHARE_HINT, st.share, t('Yes'), t('No'))}
+          ${callChoiceHTML(st)}
           ${choiceHTML('transcripts', t('Comms transcripts'), TRANSCRIPT_HINT, st.transcripts, t('Yes'), t('No'))}
         </div></li>
       ${li(st.hub, false, 3, t('Join the team hub'), st.hub && S.iconsFromHub ? t('Weapon icons come from the hub: no team link needed.') : st.hub ? t('Your results go to the team hub.') : t('Paste the link your coach sent you. Until you join, your results stay on this PC.'),
@@ -572,13 +589,16 @@ const HEALN = {cell: 'Shield cell', battery: 'Shield battery', syringe: 'Syringe
 const KIND = {select: ['S', t('Legend select')], drop: ['D', t('Drop map')], start: ['G', t('Game start')], jump: ['J', t('Jumped')], land: ['L', t('Landed')], ring: ['R', t('Ring')], ringclose: ['R', t('Ring')], feed: ['', t('Kill feed')], respawn: ['', t('Respawn')], knock: ['', t('Knocked')], mark: ['★', t('Your mark')], mute: ['', t('Mute')], fight: ['', t('Fight')], call: ['!', t('Loud call')], scanfight: ['', t('Fight')], ringout: ['', t('Outside the ring')], heal: ['', t('Heal')], ult: ['', t('Ultimate')], tac: ['', t('Tactical')], lowammo: ['', t('Low on ammo')], noheals: ['', t('Out of heals')], ringscan: ['', t('Ring scanned')], ringmiss: ['', t('Ring scanned')]};
 const TRACKN = {game: t('Game sound'), discord: t('Voice app'), mic: t('Microphone')};
 const VOICE_NAMES = {discord: 'Discord', teamspeak: 'TeamSpeak'};
+/* Settings → the voice call switch's hint: everyone in the call must agree, guests the hub can't know about too */
+function callHint(app) { return t('{app}\'s sound: everyone in the call. Everyone must agree, guests too: the team hub can\'t know about them.', {app}); }
 function voiceName(s) {          /* the voice app recorded on track 2, as the player calls it */
   if (s.voice_app === 'other') return (s.voice_exe || '').trim().replace(/\.exe$/i, '') || t('Voice app');
   return VOICE_NAMES[s.voice_app] || 'Discord';
 }
 /* ---- one game's header: mode, map, squad, the player's own numbers, squads left (scanner 1.10.8+; older scans show less) */
 const MODES = {ranked: 'Ranked', pubs: 'Pubs', wildcard: 'Wildcard', scrim: 'Scrim'};
-const LEGENDS = {madmaggie: 'Mad Maggie'};
+// scanner keys are the game's internal names: shown by their public names (others: key capitalised). Keys stay in data.
+const LEGENDS = {nova: 'Horizon', madmaggie: 'Mad Maggie', overdrive: 'Axle', dummie: 'Dummy (Firing Range)'};
 const legendName = l => l ? (LEGENDS[l] || l[0].toUpperCase() + l.slice(1)) : '?';
 function squadText(g) {
   const sq = ((g.select && g.select.squad) || []).slice().sort((a, b) => a.slot - b.slot);
@@ -606,10 +626,12 @@ function gameHeadHTML(g, i, total) {
   const own = g.own, sl = g.squadsLeft || [], stats = [];
   if (own) {
     const v = (k, tip, label) => `<span class="gstat"${tip ? ` title="${esc(tip)}"` : ''}><small>${label || k[0].toUpperCase() + k.slice(1)}</small><b>${own[k] != null ? own[k] : '–'}</b></span>`;
-    // the strip's third number is "participation" (scans before it had that name only have 'knocks', same number);
+    // the strip's third number is "team assists" (squad kills the player did not take part in); older scans have it as
+    // 'participation' or only as 'knocks' (legacy name: this is team assists, not knocks), same number.
     // Ranked only: pubs and scrims show no such plate, so no column there
     stats.push(v('kills'), v('assists'));
-    if (own.knocks != null) stats.push(v('knocks', t("Ranked only: your squad's kills you took part in, without the kill or an assist"), t('Participation')));
+    const ta = ['teamAssists', 'participation', 'knocks'].find(k => own[k] != null);
+    if (ta) stats.push(v(ta, t("Ranked only: kills your squad made without you (no kill, no assist from you)"), t('Team assists')));
     stats.push(v('damage', own.damageSingleRead ? t('Read once, at the very end of the game') : ''));
   }
   const lv = livesOf(g);
@@ -1701,10 +1723,10 @@ function renderSettings() {
       ${switchHTML('f-game_audio', s.game_audio, t('Game sound'), t('Apex only, never other programs'))}
       <div class="notice ${s.comms_consent ? 'info' : ''}">
         ${switchHTML('f-comms_consent', s.comms_consent, t('My team agreed that our voice comms are recorded'),
-          t('Recording the voice app records your teammates too. Turn this on only once everyone in your calls agreed (in Switzerland and many other countries, recording a private conversation needs everyone\'s consent).'))}
+          t('Recording the voice app records your teammates too. Turn this on only once everyone in your calls agreed (in Switzerland and many other countries, recording a private conversation needs everyone\'s consent).') + ' ' + t('Turning this off deletes your mic tracks from the team hub.'))}
       </div>
       <div class="form" id="commsBox">
-        <div class="field">${switchHTML('f-discord_audio', s.discord_audio, t('Voice app'), t('{app}\'s sound only', {app: voiceName(s)}))}</div>
+        <div class="field">${switchHTML('f-record_call', !!s.record_call, t('Record the voice call'), callHint(voiceName(s)))}</div>
         <label class="field"><span>${t('Voice app')}</span><select id="f-voice_app">${[['discord', 'Discord'], ['teamspeak', 'TeamSpeak'], ['other', t('Other program')]].map(([v, l]) => `<option value="${v}" ${v === (s.voice_app || 'discord') ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <small>${t('Takes effect the next time Apex starts.')}</small></label>
         <label class="field" id="voiceExeBox"><span>${t('Program')}</span><input id="f-voice_exe" type="text" list="voiceApps" value="${esc(s.voice_exe || '')}" placeholder="Mumble.exe" maxlength="64" spellcheck="false" autocomplete="off"><datalist id="voiceApps"></datalist>
@@ -1712,7 +1734,7 @@ function renderSettings() {
         <div class="field">${switchHTML('f-mic_audio', s.mic_audio, t('My microphone'), t('Your voice, on its own track'))}</div>
         <label class="field"><span>${t('Microphone')}</span><select id="f-mic_device"><option value="${esc(s.mic_device || 'default')}">${t('Loading…')}</option></select>
           <small>${t('Takes effect the next time Apex starts.')}</small></label>
-        <div class="field">${switchHTML('f-send_mic', s.send_mic, t('Send my mic track to the team'), t('With the scan results, for the comms review'))}</div>
+        <div class="field">${switchHTML('f-send_mic', s.send_mic, t('Send my mic track to the team'), t('With the scan results, for the comms review') + '. ' + t('Turning this off deletes your mic tracks from the team hub.'))}</div>
         <div class="field">${switchHTML('f-share_tracks', s.share_tracks, t('Share mic tracks with my team'), t('Your mic track goes to your teammates, theirs come to you by themselves while Apex is closed') + (S.teamTracks && S.teamTracks.tracks ? ' ' + t('({tracks} here)', {tracks: S.teamTracks.tracks}) : ''))}</div>
         <div class="field">${switchHTML('f-share_clips', s.share_clips, t('Allow my voice in teammates\' clips'), t('Off: your teammates\' clips (for Discord) leave your voice out. Sharing your mic with the team doesn\'t change this.'))}</div>
       </div>
@@ -1738,7 +1760,7 @@ function renderSettings() {
       <div class="form">
         <label class="field"><span>${t('Who can watch')}</span><select id="f-yt_privacy">${[['unlisted', t('Unlisted (anyone with the link)')], ['private', t('Private (accounts you share it with)')]].map(([v, l]) => `<option value="${v}" ${v === s.yt_privacy ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label class="field"><span>${t('Sound on YouTube')}</span><select id="f-yt_audio">${[['game', t('Game only')], ['mix', t('Game + comms ({app} and mic)', {app: voiceName(s)})]].map(([v, l]) => `<option value="${v}" ${v === s.yt_audio ? 'selected' : ''} ${v === 'mix' && !s.comms_consent ? 'disabled' : ''}>${l}</option>`).join('')}</select>
-          <small>${s.comms_consent ? t('Comms on YouTube means your team\'s voices are on the channel too.') : t('Comms need the team agreement above.')}</small></label>
+          <small>${s.comms_consent ? t('The call goes on YouTube only when the team hub says every player of the games agreed to it being recorded, and you too. Guests in the call the hub can\'t know about must agree too. Otherwise: game + your mic.') : t('Comms need the team agreement above.')}</small></label>
         <label class="field"><span>${t('Same block if less than (minutes) apart')}</span><input id="f-yt_gap_min" type="number" min="10" max="240" value="${s.yt_gap_min}"><small>${t('Restarting Apex mid-block stays one video.')}</small></label>
         <div class="field">${switchHTML('f-yt_scrims_only', s.yt_scrims_only, t('Scrims only'), t('Skip blocks labelled ranked, pubs or wildcard (see the YouTube page)'))}</div>
         <label class="field"><span>${t('Team name (titles)')}</span><input id="f-yt_team" type="text" value="${esc(s.yt_team)}" maxlength="30"></label>
@@ -1778,7 +1800,8 @@ function renderSettings() {
       </div></section>` : '<div class="notice">' + t('Auto-record isn\'t available in this build.') + '</div>'}
     <section class="card section"><h2>${t('About')}</h2>
       <div class="row between"><span class="muted">PCS Scanner ${esc(S.version)}${r && r.encoder ? ' · ' + t('encoder {name}', {name: esc(r.encoder)}) : ''}</span>
-        <span class="row">${r ? '<button class="btn small ghost" id="f-retest" title="' + t('Test the graphics card\'s encoders again, e.g. after a driver or graphics card change') + '">' + t('Test encoder again') + '</button><button class="btn small ghost" id="f-obslogs" title="' + t('The recorder\'s log files, to send to your coach if recording fails') + '">' + t('Recorder logs') + '</button>' : ''}<button class="btn small ghost" id="f-results">${t('Open results folder')}</button><button class="btn small ghost" id="f-quit">${t('Quit PCS Scanner')}</button></span></div></section>`;
+        <span class="row">${r ? '<button class="btn small ghost" id="f-retest" title="' + t('Test the graphics card\'s encoders again, e.g. after a driver or graphics card change') + '">' + t('Test encoder again') + '</button><button class="btn small ghost" id="f-obslogs" title="' + t('The recorder\'s log files, to send to your coach if recording fails') + '">' + t('Recorder logs') + '</button>' : ''}<button class="btn small ghost" id="f-results">${t('Open results folder')}</button><button class="btn small ghost" id="f-quit">${t('Quit PCS Scanner')}</button></span></div></section>
+    ${hubSet() ? myDataHTML() : ''}`;
   const q = $('#f-bitrate_mbps');
   const qh = () => { if (!q) return; $('#q-val').textContent = q.value + ' Mb/s'; $('#q-hint').textContent = t('≈ {n} GB per hour', {n: gbHour(q.value)}); };
   if (q) { q.oninput = qh; qh(); }
@@ -1793,6 +1816,7 @@ function renderSettings() {
   wireHotkeys();
   wireHubKey();
   wireHubBackup();
+  wireMyData();
   wireGames(s);
   const ys = $('#f-ytsignin'); if (ys) ys.onclick = () => { api('/api/youtube/signin', {}); toast(t('Your browser opens: sign in and pick the team channel.')); };
   settingsBase = settingsSnap();
@@ -1806,7 +1830,7 @@ function renderSettings() {
     if (!va) return;
     const n = voiceName({voice_app: va.value, voice_exe: vx.value});
     $('#voiceExeBox').hidden = va.value !== 'other';
-    const hint = $('#f-discord_audio').closest('label').querySelector('small'); if (hint) hint.textContent = t('{app}\'s sound only', {app: n});
+    const hint = $('#f-record_call').closest('label').querySelector('small'); if (hint) hint.textContent = callHint(n);
     const hk = $('#f-hk_mute_discord'); if (hk) hk.closest('label').querySelector('span').textContent = t('Mute / unmute {app}', {app: n});
     const mix = $('#f-yt_audio option[value="mix"]'); if (mix) mix.textContent = t('Game + comms ({app} and mic)', {app: n});
   };
@@ -1857,7 +1881,7 @@ function settingsBody() {
   if (S.recorder) {
     for (const k of ['folder', 'hub_url', 'capture', 'yt_privacy', 'yt_audio', 'yt_when', 'yt_team', 'mic_device', 'voice_app', 'voice_exe']) { const el = $('#f-' + k); if (el) body[k] = el.value.trim(); }
     for (const k of ['keep_days', 'max_gb', 'bitrate_mbps', 'scan_delay_s', 'yt_gap_min', 'night_from', 'night_to', 'night_idle_min', 'yt_wait_eec_h', 'nogame_keep_h', 'min_record_min', 'hl_chain_s', 'hl_multi_min', 'hl_double_s']) { const el = $('#f-' + k); const n = el ? parseInt(el.value, 10) : NaN; if (Number.isFinite(n)) body[k] = n; }   // empty box: not sent, the setting stays
-    for (const k of ['game_pause', 'game_fullscreen', 'start_with_windows', 'game_audio', 'auto_scan', 'comms_consent', 'discord_audio', 'mic_audio', 'send_mic', 'share_tracks', 'share_clips', 'transcript_consent', 'crash_reports', 'server_scan', 'yt_enabled', 'yt_scrims_only', 'night_shutdown', 'yt_wait_eec']) { const el = $('#f-' + k); if (el) body[k] = el.checked; }
+    for (const k of ['game_pause', 'game_fullscreen', 'start_with_windows', 'game_audio', 'auto_scan', 'comms_consent', 'record_call', 'mic_audio', 'send_mic', 'share_tracks', 'share_clips', 'transcript_consent', 'crash_reports', 'server_scan', 'yt_enabled', 'yt_scrims_only', 'night_shutdown', 'yt_wait_eec']) { const el = $('#f-' + k); if (el) body[k] = el.checked; }
     for (const k of ['hk_mark', 'hk_mute_game', 'hk_mute_discord', 'hk_mute_mic']) body[k] = $('#f-' + k).dataset.v || '';
     const hks = $('#f-hk_sound');                     // Off / Quiet / Normal: off keeps the volume chosen before
     if (hks) { body.hk_sounds = hks.value !== 'off'; if (hks.value !== 'off') body.hk_sound_volume = hks.value; }
@@ -1932,7 +1956,7 @@ function hubBackupHTML(b) {
     <div class="form">
       <label class="field wide"><span>${t('Folder')}</span><input id="f-hub_backup_dir" type="text" value="${esc(b.folder)}" placeholder="E:\\PCS Hub backups" spellcheck="false">
         <small>${t('Empty = off. Not on C:. Only files named pcs-hub-&lt;date&gt;.zip are ever deleted here.')}</small></label>
-      <label class="field"><span>${t('Keep (copies)')}</span><input id="f-hub_backup_keep" type="number" min="1" max="365" value="${b.keep}"></label>
+      <label class="field"><span>${t('Keep (copies)')}</span><input id="f-hub_backup_keep" type="number" min="1" max="14" value="${b.keep}"></label>
       <div class="field wide hubfield"><span>${t('Last copy')}</span><div class="row"><span id="hb-last">${hubBackupLast(b)}</span>
         <button class="btn small" id="hb-copy" ${b.running || !b.folder ? 'disabled' : ''}>${t('Copy now')}</button></div></div>
     </div>`;
@@ -1952,6 +1976,55 @@ function wireHubBackup() {
   };
 }
 
+/* ------------------------------------------------------------------ my data (Settings, at the very bottom; coach 15 Dec 2026)
+   The app downloads the hub's zip with the hub key (the page never sees it) into the Downloads folder. */
+let myData = {state: 'idle'};
+function myDataLine(d) {
+  if (d.state === 'running') return '<span class="hubmsg">' + (d.got ? t('Downloading… {done}', {done: fmtGB(d.got) + (d.total ? ' / ' + fmtGB(d.total) : '')}) : t('The hub is preparing your file…')) + '</span>';
+  if (d.state === 'done') return `<span class="hubmsg good">${t('Saved to {path}', {path: esc(d.shown || d.file || '')})}</span>`;
+  if (d.state !== 'failed') return '';
+  const why = {refused: t('the team hub refused your key'), network: t('the team hub can\'t be reached'),
+    wait: t('the team hub asks to wait'), too_soon: t('one download every 10 minutes: try again in {n} min', {n: d.wait_min || 10}),
+    old_hub: t('your team hub doesn\'t have this yet (it needs an update)'), hub_error: t('hub error {code}', {code: d.status || ''}),
+    broke: t('the download broke off'), disk: t('can\'t save in your Downloads folder')}[d.why] || t('something went wrong');
+  return `<span class="hubmsg bad">${t('Failed: {why}', {why: why})}</span>`;
+}
+function myDataHTML() {
+  return `<section class="card section"><h2>${t('Your data')}</h2>
+      <p class="muted" style="margin:0">${t('Everything the team hub keeps about you (your files, mic tracks, answers, sign-ins, coach notes) in one zip file, saved in your Downloads folder.')}</p>
+      <div class="row" style="margin-top:8px"><button class="btn small" id="md-go" ${myData.state === 'running' ? 'disabled' : ''}>${t('Download my data')}</button>
+        <span id="md-line">${myDataLine(myData)}</span>
+        <button class="btn small ghost" id="md-show" ${myData.state === 'done' ? '' : 'hidden'}>${t('Show in folder')}</button></div></section>`;
+}
+function syncMyData() {
+  const el = $('#md-line'); if (!el) return;
+  const html = myDataLine(myData); if (el.innerHTML !== html) el.innerHTML = html;
+  const g = $('#md-go'); if (g) g.disabled = myData.state === 'running';
+  const s = $('#md-show'); if (s) s.hidden = myData.state !== 'done';
+}
+async function pollMyData() {
+  if (pollMyData.on) return;
+  pollMyData.on = true;
+  try { await pollMyDataLoop(); } finally { pollMyData.on = false; }
+}
+async function pollMyDataLoop() {
+  while (myData.state === 'running') {
+    await new Promise(r => setTimeout(r, 700));
+    try { myData = await api('/api/mydata'); } catch (e) { break; }
+    syncMyData();
+  }
+}
+function wireMyData() {
+  const g = $('#md-go'); if (!g) return;
+  g.onclick = async () => {
+    g.disabled = true;
+    try { myData = await api('/api/mydata/download', {}); syncMyData(); pollMyData(); }
+    catch (e) { toast(e.message, true); g.disabled = false; }
+  };
+  const s = $('#md-show'); if (s) s.onclick = () => api('/api/mydata/show', {}).catch(e => toast(e.message, true));
+  if (myData.state === 'idle' || myData.state === 'running') api('/api/mydata').then(d => { myData = d; syncMyData(); if (d.state === 'running') pollMyData(); }).catch(() => {});
+}
+
 /* ------------------------------------------------------------------ team hub: key (Settings) and Team page */
 // The page never gets the key back from the app: only "pcs_…abcd". A new key is typed, sent once, and forgotten here.
 let hubKeyEdit = false;
@@ -1962,7 +2035,13 @@ function hubStatusHTML(h) {
   const re = h.reach || {};          // the latest request: no internet / address wrong / hub down (newer than a Test)
   if (re.state && re.state !== 'ok' && re.text) return `<span class="hubmsg bad">${esc(tx(re.text))}</span>`;
   const l = h.last || {};
-  return l.text ? `<span class="hubmsg ${l.ok ? 'good' : 'bad'}">${esc(tx(l.text))}</span>` : '';
+  return l.text ? `<span class="hubmsg ${l.ok ? 'good' : 'bad'}">${esc(tx(l.text))}</span>${l.ok ? rosterHTML(l) : ''}` : '';
+}
+/* the key's roster on the hub (/api/me, hub with rosters): shown only when the team has more than one */
+function rosterHTML(l) {
+  if (!l || l.roster == null || !(l.rosters > 1)) return '';
+  const name = l.roster ? l.roster_name : t('All rosters');
+  return name ? ` <span class="pill info" id="hub-roster">${esc(t('Roster: {name}', {name}))}</span>` : '';
 }
 function wireHubKey() {
   const box = $('#hubKey'); if (!box || !S) return;
@@ -2044,6 +2123,14 @@ function renderYouTube() {
   ytTimer = setInterval(() => { if (page !== 'youtube') return clearInterval(ytTimer); if (!ytEdit && !document.hidden) loadQueue(); }, 5000);
   loadQueue();
 }
+/* "Game + comms": which sound the block got (coach's decision 1, 15 Dec 2026): the voice call only with everyone's yes */
+const SOUND_WHY = {own: t('you said no to recording the call'), hub: t('the team hub couldn\'t tell'), nokey: t('games not on the team hub yet'), nogames: t('a recording without a known game')};
+function soundNote(sd) {
+  if (!sd || !sd.mode) return '';
+  const txt = sd.mode === 'mix' ? t('comms: everyone agreed')
+    : t('your mic only: {why}', {why: esc((sd.missing || []).length ? sd.missing.join(', ') : SOUND_WHY[sd.why] || '?')});
+  return ` · <span class="faint" style="font-size:12px">${txt}</span>`;
+}
 async function loadQueue() {
   let q; try { q = await api('/api/youtube/queue'); } catch (e) { return; }
   if (page !== 'youtube') return;
@@ -2071,7 +2158,7 @@ async function loadQueue() {
     return `<div class="ytrow" data-id="${esc(b.id)}">
       <div style="min-width:0"><div class="name">${fmtDate(b.start)} <span class="faint">→ ${new Date(b.end * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</span></div>
         <div class="sub">${done || busy ? (b.label ? `<span class="chip">${KINDS[b.label]}</span>` : '') : labelSelect(b.label, b.label_by_hand, 'data-label', b.label_why, b.label_source)}
-          <span class="faint" style="font-size:12px">${b.games === 1 ? t('1 game') : t('{n} games', {n: b.games})}${b.maps.length ? ' · ' + esc(b.maps.join(', ')) : ''} · ${b.recordings === 1 ? t('1 recording') : t('{n} recordings', {n: b.recordings})}${res}${b.eec && !b.res ? ' · ' + t('EEC link') : ''}</span></div>${custom}</div>
+          <span class="faint" style="font-size:12px">${b.games === 1 ? t('1 game') : t('{n} games', {n: b.games})}${b.maps.length ? ' · ' + esc(b.maps.join(', ')) : ''} · ${b.recordings === 1 ? t('1 recording') : t('{n} recordings', {n: b.recordings})}${res}${b.eec && !b.res ? ' · ' + t('EEC link') : ''}</span>${soundNote(b.sound)}</div>${custom}</div>
       <div class="ytstate"><span class="pill ${cls}">${word}</span><small class="muted">${esc(tx(busy ? b.progress : b.why))}</small></div>
       <div class="acts">${acts}</div>${form}</div>`;
   }).join('');
