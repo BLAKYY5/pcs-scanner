@@ -4783,6 +4783,7 @@ class TeamHub:
         self.clips = None                # share_clips per track: None = an older hub without the field
         self.features = ["comms"]        # GET /api/me features ("transcripts": takes PUT /api/me/transcripts)
         self.transcripts = []            # what PUT /api/me/transcripts got
+        self.withdrawn = False           # Zed stopped sharing: his track is no longer listed
         hub = self
 
         class H(BaseHTTPRequestHandler):
@@ -4818,6 +4819,10 @@ class TeamHub:
                     q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     if q["recording"][0] != hub.rec:
                         return self._json(200, {"recording": q["recording"][0], "games": []})
+                    if hub.withdrawn:
+                        return self._json(200, {"recording": hub.rec, "player": "Moe", "games": [
+                            {"gameKey": "g-1", "jumpAt": 200.0, "start": 50.0, "end": None, "tracks": [],
+                             "skipped": [{"player": "Zed", "reason": "not_shared"}]}]})
                     t = {"player": "Zed", "recording": "zed-rec", "scan_id": 7, "name": "zed-rec.mic.m4a",
                          "size": len(MIC_BYTES)}
                     if hub.clips is not None:
@@ -5005,6 +5010,49 @@ def test_team_tracks_download():
         assert tt.cleanup() == ["Zed-7.mic.m4a"]
         assert (got.parent / "my notes.txt").read_text() == "mine" and rec.stem not in tt.st["recs"]
         assert GOOD_KEY not in teamtracks.state_file().read_text()
+    finally:
+        fake.stop()
+        _fresh_hub()
+
+
+def test_team_tracks_withdrawn_copy_removed():
+    """A teammate who stops sharing his mic track: the copy downloaded here is removed at the next daily look, also
+    after the 3 days of new-track checks and also when this player stopped sharing (privacy audit, 15 Dec 2026).
+    Without copies here and without sharing, nothing is asked."""
+    from pcs_recorder import retention, teamtracks
+    hub = _fresh_hub()
+    hub.set_key(GOOD_KEY)
+    shutil.rmtree(teamtracks.base_dir(), ignore_errors=True)
+    teamtracks.state_file().unlink(missing_ok=True)
+    folder = TMP / "ttwithdrawn"
+    folder.mkdir(exist_ok=True)
+    rec = folder / "Apex Legends_2026.11.08-21.42.mp4"
+    rec.write_bytes(b"video")
+    fake = TeamHub(rec.stem)
+    s = _S(str(folder))
+    s.hub_url = fake.url
+    s.share_asked = s.share_tracks = s.comms_consent = s.mic_audio = s.send_mic = True
+    now = time.time()
+    idx = {"a": retention.Entry(str(rec), now - 3600, "uploaded")}
+    clock = {"t": now}
+    tt = teamtracks.TeamTracks(lambda: s, lambda: idx, lambda: None, now=lambda: clock["t"])
+    try:
+        assert tt.tick()
+        _tt_wait(tt)
+        got = teamtracks.base_dir() / rec.stem / "Zed-7.mic.m4a"
+        assert got.is_file() and tt.for_recording(str(rec))
+        # 5 days later (no more new-track checks), this player stopped sharing, Zed withdrew
+        clock["t"] += 5 * 86400
+        s.share_tracks = False
+        fake.withdrawn = True
+        assert tt.tick()
+        _tt_wait(tt)
+        assert not got.exists() and tt.for_recording(str(rec)) == [] and tt.file(str(rec), "7") is None
+        assert not [c for c in fake.calls if c[1] == "/api/scans/7/file"][1:]       # nothing downloaded again
+        # nothing held, not sharing: not asked any more
+        n = len(fake.calls)
+        clock["t"] += 2 * 86400
+        assert not tt.tick() and not any(c[1].startswith("/api/team-tracks") for c in fake.calls[n:])
     finally:
         fake.stop()
         _fresh_hub()

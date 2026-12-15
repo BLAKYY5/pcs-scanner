@@ -24,6 +24,10 @@ the same games, so the review player can play them next to the player's own soun
   hub told (`PUT /api/me/transcripts {"transcripts": false}`, his own key), and the hub deletes his transcripts. Only
   when `GET /api/me` lists the feature "transcripts" (an older hub gets nothing; asked again every OLD_HUB_RETRY_S);
   kept as `transcripts_withdraw` in the settings and tried again at the next tick until the hub took it.
+- A teammate who stops sharing (or whose track the hub no longer lists): the copy here is removed at the next look
+  (privacy audit, 15 Dec 2026). Recordings with teammates' tracks here are asked about again every WITHDRAWN_CHECK_S
+  for as long as the copies exist, also after RECHECK_DAYS and also when this player no longer shares (no download
+  then, only the removal).
 - State in `team-tracks.json` (no key, no personal data beyond teammates' names as the hub gives them).
 """
 from __future__ import annotations
@@ -47,6 +51,7 @@ STATE_NAME = "team-tracks.json"
 MAX_AGE_DAYS = 7
 RECHECK_S = 3600
 RECHECK_DAYS = 3
+WITHDRAWN_CHECK_S = 24 * 3600     # a copy of a teammate's track: is it still shared? (kept only while it is)
 CHUNK = 1 << 18
 BUSY_EVERY_S = 3
 SPARE = 2 << 30                      # leave at least 2 GB free on the drive
@@ -197,7 +202,7 @@ class TeamTracks:
             self.sync_sharing()
             self.sync_transcripts()
             self.cleanup()
-            if not active(s) or self.running or self.now() < self.next_try or not self.todo():
+            if self.running or self.now() < self.next_try or not self.todo():
                 return False
         except Exception:
             log.exception("team tracks check")
@@ -210,15 +215,21 @@ class TeamTracks:
         return True
 
     def todo(self) -> list[tuple[str, str]]:
-        """(key, recording path) to ask the hub about now, newest first."""
+        """(key, recording path) to ask the hub about now, newest first. Sharing: the app's recent uploaded
+        recordings (new tracks). Always: recordings that hold teammates' tracks here, once a day (withdrawn ones go)."""
         now = self.now()
+        on = active(self.settings())
         out = []
         for k, e in (self.recordings() or {}).items():
             if e.status != "uploaded" or not e.path or not os.path.isfile(e.path):
                 continue
-            if now - float(e.started or 0) > MAX_AGE_DAYS * 86400:
-                continue
             r = self.st["recs"].get(Path(e.path).stem) or {}
+            held = bool(r.get("tracks"))
+            if held and now - float(r.get("checked") or 0) >= WITHDRAWN_CHECK_S:
+                out.append((float(e.started or 0), k, e.path))
+                continue
+            if not on or now - float(e.started or 0) > MAX_AGE_DAYS * 86400:
+                continue
             if r.get("checked") and (now - r["checked"] < RECHECK_S or now - float(e.started or 0) > RECHECK_DAYS * 86400):
                 continue
             out.append((float(e.started or 0), k, e.path))
@@ -262,6 +273,18 @@ class TeamTracks:
         ans = r.json()
         rec = self.st["recs"].setdefault(stem, {"tracks": {}})
         folder = base_dir() / rec_dir_name(stem)
+        listed = {str(int(t["scan_id"])) for g in ans.get("games") or [] for t in g.get("tracks") or []}
+        for sid in [x for x in rec["tracks"] if x not in listed]:      # no longer shared: the copy here goes
+            t = rec["tracks"].pop(sid)
+            f = folder / str(t.get("file") or "")
+            if TRACK_RE.fullmatch(f.name) and f.is_file():
+                try:
+                    f.unlink()
+                except OSError:                                   # in use (review open): tried again next look
+                    rec["tracks"][sid] = t
+                    continue
+            log.info("teammate's mic track removed for %s: no longer shared (%s)", stem, t.get("player") or "?")
+        on = active(s)
         for g in ans.get("games") or []:
             for t in g.get("tracks") or []:
                 sid = str(int(t["scan_id"]))
@@ -273,6 +296,8 @@ class TeamTracks:
                 parts = [p for p in entry.get("parts") or [] if p.get("gameKey") != part["gameKey"]] + [part]
                 entry = {"player": str(t.get("player") or "")[:40], "file": name,
                          "parts": sorted(parts, key=lambda p: p["ownJumpAt"])}
+                if not on and not (folder / name).is_file():
+                    continue                             # this player doesn't share: nothing new comes
                 if not (folder / name).is_file():
                     self._check_busy()
                     self._download(s.hub_url, sid, int(t.get("size") or 0), folder, name)
