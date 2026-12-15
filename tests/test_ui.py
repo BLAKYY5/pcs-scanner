@@ -6028,7 +6028,7 @@ def test_my_data_download():
             call(srv, "/api/mydata/download", {})
             st = _my_data_wait(srv)
             assert st["state"] == "failed" and st["why"] == why, (why, st)
-        assert sorted(p.name for p in downloads.iterdir()) == [f.name, f"pcs-my-data-{day} (2).zip"]   # no leftovers
+        assert sorted(p.name for p in downloads.iterdir()) == sorted([f.name, f"pcs-my-data-{day} (2).zip"])   # no leftovers
         fake.answer = None
         hub.set_key(BAD_KEY)
         call(srv, "/api/mydata/download", {})
