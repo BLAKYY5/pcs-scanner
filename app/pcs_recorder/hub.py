@@ -766,7 +766,20 @@ def _test(url: str) -> dict:
             S.refused = None
     role = "coach" if d.get("role") == "coach" else "player"
     name = str(d.get("name") or "?")[:40]
-    return {"ok": True, "name": name, "role": role, "text": f"Connected as {name} ({role})"}
+    return {"ok": True, "name": name, "role": role, "text": f"Connected as {name} ({role})", **roster_of_me(d)}
+
+
+def roster_of_me(me: dict) -> dict:
+    """The key's roster from the hub's /api/me (hub with rosters, Dec 2026): {"roster": id (0 = every roster: coach),
+    "roster_name", "rosters": how many the team has}. An older hub: {}."""
+    if not isinstance(me, dict) or "roster" not in me:
+        return {}
+    try:
+        rid = int(me.get("roster") or 0)
+    except (TypeError, ValueError):
+        return {}
+    rs = me.get("rosters") if isinstance(me.get("rosters"), list) else []
+    return {"roster": rid, "roster_name": str(me.get("roster_name") or "")[:32], "rosters": len(rs)}
 
 
 _features: dict[str, tuple[float, frozenset]] = {}

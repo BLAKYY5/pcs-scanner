@@ -1962,7 +1962,13 @@ function hubStatusHTML(h) {
   const re = h.reach || {};          // the latest request: no internet / address wrong / hub down (newer than a Test)
   if (re.state && re.state !== 'ok' && re.text) return `<span class="hubmsg bad">${esc(tx(re.text))}</span>`;
   const l = h.last || {};
-  return l.text ? `<span class="hubmsg ${l.ok ? 'good' : 'bad'}">${esc(tx(l.text))}</span>` : '';
+  return l.text ? `<span class="hubmsg ${l.ok ? 'good' : 'bad'}">${esc(tx(l.text))}</span>${l.ok ? rosterHTML(l) : ''}` : '';
+}
+/* the key's roster on the hub (/api/me, hub with rosters): shown only when the team has more than one */
+function rosterHTML(l) {
+  if (!l || l.roster == null || !(l.rosters > 1)) return '';
+  const name = l.roster ? l.roster_name : t('All rosters');
+  return name ? ` <span class="pill info" id="hub-roster">${esc(t('Roster: {name}', {name}))}</span>` : '';
 }
 function wireHubKey() {
   const box = $('#hubKey'); if (!box || !S) return;

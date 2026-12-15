@@ -487,7 +487,10 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   feed lines (so far) and the coach's notes, both placed where the player was at that moment, and with the Squad switch
   the teammates' paths (`pcs_recorder/squadpaths.py`, `/api/squadpaths`): only from what the hub already gives any key
   (`/api/db/timings` gameKey + `recording.jumpAt`, `/api/scans` + `/api/scans/<id>/file` samples), in game time, cached
-  in `squad-cache/` for offline. Watch together shows the large view's player on the same map (`wtMapSetup` /
+  in `squad-cache/` for offline. Rosters (hub with rosters, Dec 2026: two equal squads of one team): only the
+  player's own roster's paths (`/api/rosters` `me.roster` + members, or the document's `roster`; coach = roster 0 =
+  everyone; an older hub = everyone); Settings → Team hub and the Team tab show "Roster: <name>" from `/api/me`
+  (`hub.roster_of_me`). Teammates' mic tracks are filtered by the hub (`/api/team-tracks`). Watch together shows the large view's player on the same map (`wtMapSetup` /
   `wtMapTick` from `session.js`'s 4-per-second tick). Redraws: at most 4 per second, none while the window is hidden.
 - **Hub backup copy** (`pcs_recorder/hubbackup.py`, coach's hub key only, hub 0.5.4 `GET`/`HEAD /api/backup/latest`):
   a second copy of the hub's nightly zip (`pcs-hub-<yyyymmdd>.zip`) on the coach's main PC (coach's decision, 17 Nov

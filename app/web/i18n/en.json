@@ -1268,5 +1268,7 @@
  "Active only while Apex is being recorded. A soft sound confirms (falling tones = muted).": "Active only while Apex is being recorded. A soft sound confirms (falling tones = muted).",
  "Hotkey sound": "Hotkey sound",
  "Quiet": "Quiet",
- "Normal": "Normal"
+ "Normal": "Normal",
+ "Roster: {name}": "Roster: {name}",
+ "All rosters": "All rosters"
 }
