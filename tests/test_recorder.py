@@ -1101,11 +1101,20 @@ def test_scrim_needs_no_ranked_sign():
     assert m["mode"] is None and m["conflict"] and not youtube.scrim_proof(g), m
     g, m = seen(banner={"mode": "wildcard"})                          # Wildcard / pubs signs: as before
     assert m["mode"] == "scrim", m
-    # scans made before this rule (mode scrim kept, no rpReads): the gate reads their RP share
-    old = {"map": "WE", "mode": "scrim", "tStart": 100.0, "drop": {"spots": spots}, "rankedShare": 0.08}
-    assert not youtube.scrim_proof(old)
+    # scans made before this rule (mode scrim kept, no rpReads): the gate counts RP reads as rankedShare x hud.samples,
+    # with the scanner's rule (3 reads and 5 %); without a sample count, the old 20 % share
+    old = {"map": "WE", "mode": "scrim", "tStart": 100.0, "drop": {"spots": spots}, "rankedShare": 0.08,
+           "hud": {"samples": 100}}
+    assert not youtube.scrim_proof(old)                                        # 8 of 100 reads
     assert youtube.scrim_proof(dict(old, rankedShare=0.02))
     assert not youtube.scrim_proof(dict(old, mode="unknown"))
+    short = dict(old, rankedShare=round(1 / 17, 2), hud={"samples": 17})       # a short scrim game, one stray RP read
+    assert youtube.scrim_proof(short)
+    assert not youtube.scrim_proof(dict(old, rankedShare=round(3 / 40, 2), hud={"samples": 40}))   # 3 of 40 reads
+    bare = {k: v for k, v in old.items() if k != "hud"}                        # no sample count saved: 20 %
+    assert youtube.scrim_proof(dict(bare, rankedShare=0.08))
+    assert youtube.scrim_proof(dict(bare, rankedShare=0.19))
+    assert not youtube.scrim_proof(dict(bare, rankedShare=0.2))
 
 
 def test_night_uploads_and_shutdown():

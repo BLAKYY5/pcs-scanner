@@ -105,7 +105,14 @@ def scrim_proof(g: dict) -> bool:
         return False
     share = g.get("rankedShare") or 0
     rp = (g.get("modeSeen") or {}).get("rpReads")
-    if share >= RP_DROP_SHARE and (rp is None or rp >= RP_DROP_READS):   # older scans: the share alone
+    if rp is None:
+        # scans made before rpReads was saved: the RP reader runs once per HUD sample over the game's window, so
+        # rankedShare x hud.samples is its read count (up to rounding). Without the sample count: the old 20 % rule.
+        n = (g.get("hud") or {}).get("samples")
+        if not isinstance(n, (int, float)) or n <= 0:
+            return share < 0.2
+        rp = round(share * n)
+    if share >= RP_DROP_SHARE and rp >= RP_DROP_READS:
         return False
     return True
 
