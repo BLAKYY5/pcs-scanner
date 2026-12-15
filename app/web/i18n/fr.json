@@ -1309,5 +1309,14 @@
  "Not uploaded: EEC lobby doesn't match this recording": "Pas envoyé : le lobby EEC ne correspond pas à cet enregistrement",
  "Not uploaded: EEC lobby couldn't be checked against this recording": "Pas envoyé : le lobby EEC n'a pas pu être comparé à cet enregistrement",
  "waiting for the EEC lobby to confirm it's a scrim (up to {h} h)": "en attente du lobby EEC pour confirmer que c'est un scrim (jusqu'à {h} h)",
- "EEC lobby doesn't match this recording: waiting for the right one (up to {h} h)": "le lobby EEC ne correspond pas à cet enregistrement : en attente du bon (jusqu'à {h} h)"
+ "EEC lobby doesn't match this recording: waiting for the right one (up to {h} h)": "le lobby EEC ne correspond pas à cet enregistrement : en attente du bon (jusqu'à {h} h)",
+ "Talk not recorded: {name} hasn't agreed": "Commentaire non enregistré : {name} n'a pas accepté",
+ "Talk not recorded: {names} haven't agreed": "Commentaire non enregistré : {names} n'ont pas accepté",
+ "Talk not recorded: a player hasn't agreed": "Commentaire non enregistré : un joueur n'a pas accepté",
+ "Talk not recorded: the team hub doesn't say who agreed (update the hub)": "Commentaire non enregistré : le hub de l'équipe ne dit pas qui a accepté (mets le hub à jour)",
+ "It goes on when everyone in the session agreed.": "Il reprend quand tout le monde dans la session a accepté.",
+ "It records only while every player in this session agreed to the call being recorded. Someone in your call who is not in the session is not checked.": "Il n'enregistre que tant que chaque joueur de cette session a accepté que l'appel soit enregistré. Quelqu'un dans ton appel qui n'est pas dans la session n'est pas vérifié.",
+ "Talk paused": "Commentaire en pause",
+ "Talk stopped: OBS didn't go on recording": "Commentaire arrêté : OBS n'a pas repris l'enregistrement",
+ "Talk paused: connection to the hub lost": "Commentaire en pause : connexion au hub perdue"
 }
