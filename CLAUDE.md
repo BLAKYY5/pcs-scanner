@@ -292,7 +292,10 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   never while Apex runs, records or scans (Apex starting stops the download, partial removed). Said no = the hub is
   told (teammates then get 403 for this player's track); never answered = no (coach, 21 Nov 2026, like transcripts and clips: the hub is told no too). Removed with the recording.
   A teammate who stops sharing: the copies here are removed at the next look (`WITHDRAWN_CHECK_S`, daily, for as long as
-  copies exist, also when this player no longer shares: then nothing new is downloaded).
+  copies exist, any recording status, also when this player no longer shares: then nothing new is downloaded), only
+  when the hub names him in that game's `skipped` as `not_shared` / `no_track` (`GONE_REASONS`); a game not listed
+  keeps the copy; a copy in use is retried at the next look; key refused = asked again a day later; no hub address
+  or key for `NO_HUB_DAYS` (7) = every teammate's copy removed.
   The review player plays them in the mixer ("<name> mic"), each game of the recording with its own offset
   (their jump − own jump), only inside that game. A Tailscale hub (100.64.0.0/10, `*.ts.net`) that doesn't answer gets `tailscale_state`: missing /
   off / on, looked up on this PC only (install folder, a 100.x address), never a request.

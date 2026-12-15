@@ -4783,7 +4783,8 @@ class TeamHub:
         self.clips = None                # share_clips per track: None = an older hub without the field
         self.features = ["comms"]        # GET /api/me features ("transcripts": takes PUT /api/me/transcripts)
         self.transcripts = []            # what PUT /api/me/transcripts got
-        self.withdrawn = False           # Zed stopped sharing: his track is no longer listed
+        self.withdrawn = False           # Zed stopped sharing: "not_shared" (or a reason like "no_track")
+        self.unlisted = False            # the hub lists none of the recording's games (e.g. scans re-imported)
         hub = self
 
         class H(BaseHTTPRequestHandler):
@@ -4819,10 +4820,13 @@ class TeamHub:
                     q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     if q["recording"][0] != hub.rec:
                         return self._json(200, {"recording": q["recording"][0], "games": []})
+                    if hub.unlisted:
+                        return self._json(200, {"recording": hub.rec, "player": "Moe", "games": []})
                     if hub.withdrawn:
+                        why = hub.withdrawn if isinstance(hub.withdrawn, str) else "not_shared"
                         return self._json(200, {"recording": hub.rec, "player": "Moe", "games": [
                             {"gameKey": "g-1", "jumpAt": 200.0, "start": 50.0, "end": None, "tracks": [],
-                             "skipped": [{"player": "Zed", "reason": "not_shared"}]}]})
+                             "skipped": [{"player": "Zed", "reason": why}]}]})
                     t = {"player": "Zed", "recording": "zed-rec", "scan_id": 7, "name": "zed-rec.mic.m4a",
                          "size": len(MIC_BYTES)}
                     if hub.clips is not None:
@@ -5016,9 +5020,11 @@ def test_team_tracks_download():
 
 
 def test_team_tracks_withdrawn_copy_removed():
-    """A teammate who stops sharing his mic track: the copy downloaded here is removed at the next daily look, also
-    after the 3 days of new-track checks and also when this player stopped sharing (privacy audit, 15 Dec 2026).
-    Without copies here and without sharing, nothing is asked."""
+    """A teammate who stops sharing his mic track: the copy downloaded here is removed at the next daily look, only
+    when the hub names him as not sharing ("not_shared") or without a track ("no_track") in a game the copy covers;
+    a game the hub doesn't list leaves it alone. Also after the 3 days of new-track checks, whatever the recording's
+    status, and when this player stopped sharing (privacy audit, 15 Dec 2026). A copy in use is tried again at the
+    next look. No hub for 7 days: every copy goes. Without copies here and without sharing, nothing is asked."""
     from pcs_recorder import retention, teamtracks
     hub = _fresh_hub()
     hub.set_key(GOOD_KEY)
@@ -5036,15 +5042,33 @@ def test_team_tracks_withdrawn_copy_removed():
     idx = {"a": retention.Entry(str(rec), now - 3600, "uploaded")}
     clock = {"t": now}
     tt = teamtracks.TeamTracks(lambda: s, lambda: idx, lambda: None, now=lambda: clock["t"])
+
+    def look(days):
+        clock["t"] += days * 86400
+        assert tt.tick()
+        _tt_wait(tt)
     try:
         assert tt.tick()
         _tt_wait(tt)
         got = teamtracks.base_dir() / rec.stem / "Zed-7.mic.m4a"
         assert got.is_file() and tt.for_recording(str(rec))
-        # 5 days later (no more new-track checks), this player stopped sharing, Zed withdrew
-        clock["t"] += 5 * 86400
+        # the hub lists none of its games: kept
+        fake.unlisted = True
+        look(1)
+        assert got.is_file()
+        fake.unlisted = False
+        # 5 days later, recording no longer "uploaded" (re-scanned), this player stopped sharing, Zed withdrew
+        idx["a"].status = "scanned"
         s.share_tracks = False
         fake.withdrawn = True
+        real_delete = teamtracks.TeamTracks._delete_copy
+        teamtracks.TeamTracks._delete_copy = staticmethod(lambda folder, t: False)   # in use: the review is open
+        try:
+            look(5)
+        finally:
+            teamtracks.TeamTracks._delete_copy = staticmethod(real_delete)
+        assert got.is_file()
+        clock["t"] += 60                                                 # next look, not a day later
         assert tt.tick()
         _tt_wait(tt)
         assert not got.exists() and tt.for_recording(str(rec)) == [] and tt.file(str(rec), "7") is None
@@ -5053,6 +5077,31 @@ def test_team_tracks_withdrawn_copy_removed():
         n = len(fake.calls)
         clock["t"] += 2 * 86400
         assert not tt.tick() and not any(c[1].startswith("/api/team-tracks") for c in fake.calls[n:])
+        # "no_track" (the hub's retention removed it) removes a copy too
+        s.share_tracks = True
+        idx["a"].status = "uploaded"
+        fake.withdrawn = False
+        tt.st["recs"][rec.stem]["checked"] = 0
+        idx["a"].started = clock["t"] - 3600
+        assert tt.tick()
+        _tt_wait(tt)
+        assert got.is_file()
+        fake.withdrawn = "no_track"
+        look(1)
+        assert not got.exists()
+        # no hub for 7 days: every teammate's copy here goes
+        fake.withdrawn = False
+        tt.st["recs"][rec.stem]["checked"] = 0
+        idx["a"].started = clock["t"] - 3600
+        assert tt.tick()
+        _tt_wait(tt)
+        assert got.is_file()
+        s.hub_url = ""
+        assert not tt.tick() and got.is_file()
+        clock["t"] += 6 * 86400
+        assert not tt.tick() and got.is_file()
+        clock["t"] += 2 * 86400
+        assert not tt.tick() and not got.exists() and tt.for_recording(str(rec)) == []
     finally:
         fake.stop()
         _fresh_hub()
