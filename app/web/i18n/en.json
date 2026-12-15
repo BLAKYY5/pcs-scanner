@@ -1270,5 +1270,19 @@
  "Quiet": "Quiet",
  "Normal": "Normal",
  "Roster: {name}": "Roster: {name}",
- "All rosters": "All rosters"
+ "All rosters": "All rosters",
+ "Your data": "Your data",
+ "Everything the team hub keeps about you (your files, mic tracks, answers, sign-ins, coach notes) in one zip file, saved in your Downloads folder.": "Everything the team hub keeps about you (your files, mic tracks, answers, sign-ins, coach notes) in one zip file, saved in your Downloads folder.",
+ "Download my data": "Download my data",
+ "Downloading… {done}": "Downloading… {done}",
+ "The hub is preparing your file…": "The hub is preparing your file…",
+ "Saved to {path}": "Saved to {path}",
+ "Failed: {why}": "Failed: {why}",
+ "the team hub refused your key": "the team hub refused your key",
+ "the team hub can't be reached": "the team hub can't be reached",
+ "the team hub asks to wait": "the team hub asks to wait",
+ "one download every 10 minutes: try again in {n} min": "one download every 10 minutes: try again in {n} min",
+ "your team hub doesn't have this yet (it needs an update)": "your team hub doesn't have this yet (it needs an update)",
+ "can't save in your Downloads folder": "can't save in your Downloads folder",
+ "something went wrong": "something went wrong"
 }
