@@ -5360,6 +5360,53 @@ def test_team_tracks_withdrawn_copy_removed():
         _fresh_hub()
 
 
+def test_team_tracks_refused_key_and_safe_delete():
+    """A key the hub keeps refusing (revoked) for NO_HUB_DAYS counts as no key: teammates' copies here are removed.
+    A state entry whose file name isn't one this module writes is dropped, never followed outside its folder."""
+    from pcs_recorder import retention, teamtracks
+    hub = _fresh_hub()
+    hub.set_key(GOOD_KEY)
+    shutil.rmtree(teamtracks.base_dir(), ignore_errors=True)
+    teamtracks.state_file().unlink(missing_ok=True)
+    folder = TMP / "ttrefused"
+    folder.mkdir(exist_ok=True)
+    rec = folder / "Apex Legends_2026.11.09-21.42.mp4"
+    rec.write_bytes(b"video")
+    fake = TeamHub(rec.stem)
+    s = _S(str(folder))
+    s.hub_url = fake.url
+    s.share_asked = s.share_tracks = s.comms_consent = s.mic_audio = s.send_mic = True
+    now = time.time()
+    idx = {"a": retention.Entry(str(rec), now - 3600, "uploaded")}
+    clock = {"t": now}
+    tt = teamtracks.TeamTracks(lambda: s, lambda: idx, lambda: None, now=lambda: clock["t"])
+    try:
+        assert tt.tick()
+        _tt_wait(tt)
+        got = teamtracks.base_dir() / rec.stem / "Zed-7.mic.m4a"
+        assert got.is_file()
+        # a crafted entry pointing outside: dropped, the outside file untouched
+        outside = TMP / "Zed-9.mic.m4a"
+        outside.write_bytes(b"mine")
+        assert tt._delete_copy(got.parent, {"file": "../../Zed-9.mic.m4a"}) and outside.read_bytes() == b"mine"
+        hub.set_key(BAD_KEY)                                              # the coach revoked the key
+        clock["t"] += 86400
+        assert tt.tick()
+        _tt_wait(tt)
+        assert got.is_file() and tt.st.get("refused_since")              # refused once: kept for now
+        clock["t"] += 5 * 86400
+        tt.tick()
+        _tt_wait(tt)
+        assert got.is_file()
+        clock["t"] += 3 * 86400                                           # refused for more than 7 days
+        tt.tick()
+        _tt_wait(tt)
+        assert not got.exists() and tt.for_recording(str(rec)) == []
+    finally:
+        fake.stop()
+        _fresh_hub()
+
+
 def test_team_tracks_in_review_page():
     """The review player plays teammates' tracks (from /teamtrack/) next to the recording's own, in their game only."""
     js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
