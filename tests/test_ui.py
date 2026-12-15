@@ -4654,8 +4654,8 @@ def test_hub_backup_copies_kept_14_days_at_most():
     """Coach's decision 8 (15 Dec 2026): deleted data leaves backups within 14 days. At most 14 copies, none dated 14
     or more days before the newest; a higher "keep" saved by an older version counts as 14. Only pcs-hub-<8>.zip."""
     from pcs_recorder import hubbackup
-    folder = TMP / f"hb14-{_uniq()}"
-    folder.mkdir()
+    import tempfile
+    folder = Path(tempfile.mkdtemp(prefix="hb14-", dir=TMP))
     for d in range(1, 31):                                        # 1..30 Nov 2026, one a day
         (folder / f"pcs-hub-202611{d:02d}.zip").write_text("copy")
     (folder / "pcs-hub-20260101.zip.bak").write_text("mine")
