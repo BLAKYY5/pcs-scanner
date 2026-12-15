@@ -4631,6 +4631,48 @@ def test_landing_place_e_district():
     assert SCAN.landing_poi("ED", *HUD.to_map("ED", -4046.32, -33641.3)) == "ed-shipyard-arcade"  # 3 Nov, south edge
 
 
+def test_death_and_spectating_do_not_split_a_game():
+    """A game is cut in two without a drop / select screen only where a new game's ring clock starts: round 1's
+    countdown in the player's own view. After the player's death the overlay goes quiet, then shows a teammate's
+    position and a later ring phase while spectating: the same game (14 Dec 2026, Broken Moon: game 1's recap landed in
+    a "game 2" that started 4 min early, inside game 1). A game seen without its drop or select screen never takes a
+    jump from the game before it."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_hud as HUD
+    import pcs_scan as SCAN
+
+    def s(t, v, x, y, spec=False, pre=False, z=1000.0, vel=0.0):
+        return [float(t), 1 if v is not None else -1, v, spec, float(x), float(y), z, vel, False, pre]
+
+    game = [s(t, 220 - t, -20000 + t, 5000, pre=True) for t in range(100, 161)]           # round 1 countdown, own view
+    game += [s(t, 490 - t, -20000 + t, 4000) for t in range(230, 301)]                     # ring 1 closing
+    # the player dies at 300: 40 s without the overlay, then a teammate's position far away and ring 2 closing (a
+    # phase that does not fit the World's Edge timings Broken Moon falls back on), seen while spectating
+    spect = [s(t, None, 5000, 9000) for t in range(340, 346)] + [s(t, 600 - t, 5000, 9000, spec=True) for t in range(346, 361)]
+    S = game + spect
+    assert HUD.restart_cuts(S, HUD.ring_segments(S), "BM") == []
+    # a real new game after the gap: round 1's countdown in own view, off the first game's schedule
+    new = [s(t, None, 5000, 9000) for t in range(340, 351)] + [s(t, 520 - t, 5000, 9000, pre=True) for t in range(351, 391)]
+    S = game + new
+    assert HUD.restart_cuts(S, HUD.ring_segments(S), "BM") == [301.0]
+    games = SCAN.split_restarts([{"tStart": 100.0, "tEnd": 160.0, "map": "BM", "drop": None, "harvesters": [],
+                                  "select": {"tFirst": 80.0, "tLast": 100.0}}], game + spect)
+    assert [g["tStart"] for g in games] == [100.0], games
+
+    # game 2 (no drop or select screen read) never takes game 1's jump as its own
+    fall = [s(170, None, -15000, 3000, z=3000.0, vel=0.0), s(171, None, -15010, 3000, z=2990.0, vel=120.0)]
+    fall += [s(172 + k, None, -15020 - 30 * k, 3000, z=2900.0 - 350 * k, vel=1500.0) for k in range(6)]
+    fall += [s(178 + k, None, -15200, 3000, z=500.0, vel=300.0) for k in range(3)]
+    g1 = {"tStart": 100.0, "tEnd": 100.0, "map": "BM", "drop": None, "harvesters": [], "calib": [],
+          "select": {"tFirst": 80.0, "tLast": 100.0, "squad": []}}
+    g2 = {"tStart": 400.0, "tEnd": 400.0, "map": "BM", "drop": None, "harvesters": [], "calib": []}
+    late = [s(t, 520 - t, 8000, 9000, pre=True) for t in range(400, 431)]
+    samples = sorted(fall + game + late)
+    out = SCAN.timeline([g1, g2], samples)
+    assert out[0]["landing"] and out[0]["landing"]["exitAt"] == 171.0, out[0]["landing"]
+    assert out[1]["landing"] is None and out[1]["tStart"] == 400.0, (out[1]["landing"], out[1]["tStart"])
+
+
 def test_hub_answer_shown_on_recording():
     """What the hub answered for a recording ("Sent to hub: 11 games") is kept on it (Recordings list) and told."""
     from pcs_recorder.runtime import Sent

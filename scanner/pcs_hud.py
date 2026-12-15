@@ -380,7 +380,12 @@ def number_rounds(segs, mp):
 
 def restart_cuts(samples, segs, mp):
     """Times where a new game starts without a drop screen: >25 s without HUD + position jump, and the next
-    ring phase does not fit the current game's schedule (respawns keep the same ring clock)."""
+    ring phase does not fit the current game's schedule (respawns keep the same ring clock).
+    A new game's ring clock starts with round 1's countdown, read in the player's own view (he is alive at the
+    start): the next phase must be one (round icon, 60 s or more left, not only seen while spectating). After the
+    player's death the overlay goes quiet, then shows a teammate's position (a jump) and a later phase of the same
+    game while spectating; on Broken Moon, which has no schedule of its own here, that phase never fits the World's
+    Edge timings, and one ranked game was cut in two (14 Dec 2026: the recap of game 1 landed in a "game 2")."""
     offs = [0.0] + [o for _, _, o in SCHED.get(mp, _OFF_WE_ED)]
     P = [x for x in samples if x[4] is not None]
     anchor = next((r['endsAt'] for r in segs if r['style'] == 'roundIcon' and r['firstV'] >= 60), None)
@@ -389,6 +394,7 @@ def restart_cuts(samples, segs, mp):
         if not (P[i][0] - P[i - 1][0] > 25 and abs(abs(P[i][4]) - abs(P[i - 1][4])) + abs(abs(P[i][5]) - abs(P[i - 1][5])) > 5000): continue
         nxt = next((r for r in segs if r['firstSeen'] > P[i][0]), None)
         if nxt is None or anchor is None: continue
+        if nxt['style'] != 'roundIcon' or nxt['firstV'] < 60 or nxt.get('fromSpectate'): continue
         if min(abs(nxt['endsAt'] - anchor - o) for o in offs) > 4:
             cuts.append(P[i - 1][0] + 1); anchor = nxt['endsAt']
     return cuts
