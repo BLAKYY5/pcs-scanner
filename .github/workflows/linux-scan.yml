@@ -1,0 +1,100 @@
+# Linux check for the team server (Ubuntu Server LTS, PCS next decision 001): the scanner (scanner/) and the
+# transcript component (app/pcs_transcribe.py) run as the hub's workers there. Only made-up inputs: a 30 s ffmpeg
+# test pattern with a tone and a spoken line from espeak-ng. Never team recordings, region caches or game files on
+# a GitHub runner. The scan results mean nothing; the check is "runs to the end and writes its files".
+name: Linux scan
+
+on:
+  pull_request:
+    paths:
+      - 'scanner/**'
+      - 'app/pcs_transcribe.py'
+      - '.github/workflows/linux-scan.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065   # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python packages (the scanner's own - numpy, scipy, pillow)
+        run: python -m pip install numpy==2.2.6 scipy==1.15.3 pillow==11.3.0
+
+      # The same BtbN build as build.yml (FFMPEG_TAG), its Linux file, checked by SHA-256.
+      - name: Get ffmpeg
+        env:
+          FFMPEG_TAG: autobuild-2026-10-31-12-59
+          FFMPEG_TAR: ffmpeg-N-128227-g4811625b5f-linux64-gpl.tar.xz
+          FFMPEG_SHA256: 67929be39bbb696f41d3295686597a439aeac902f61d82be660ccc1453c1fdfb
+        run: |
+          curl -fsSL -o ffmpeg.tar.xz "https://github.com/BtbN/FFmpeg-Builds/releases/download/$FFMPEG_TAG/$FFMPEG_TAR"
+          echo "$FFMPEG_SHA256  ffmpeg.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/ffmpeg" && tar -xf ffmpeg.tar.xz -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
+          echo "$RUNNER_TEMP/ffmpeg/bin" >> "$GITHUB_PATH"
+          rm ffmpeg.tar.xz
+
+      - name: Make a 30 s test video (test pattern, game tone, a spoken mic line)
+        run: |
+          sudo apt-get install -y -qq espeak-ng > /dev/null
+          espeak-ng -w "$RUNNER_TEMP/voice.wav" "Ring is closing. Rotate north now. Enemy team behind us, one cracked."
+          ffmpeg -hide_banner -v error -f lavfi -i "testsrc2=size=2560x1440:rate=60" \
+            -f lavfi -i "sine=frequency=880:sample_rate=48000" -i "$RUNNER_TEMP/voice.wav" -t 30 \
+            -map 0:v -map 1:a -map 2:a -c:v libx264 -preset ultrafast -g 60 -pix_fmt yuv420p -c:a aac -ar 48000 \
+            "$RUNNER_TEMP/Apex Legends_2026.12.15-12.00.mp4"
+          ffprobe -v error -show_entries stream=index,codec_name,width,height -of compact "$RUNNER_TEMP/Apex Legends_2026.12.15-12.00.mp4"
+
+      - name: Scan as the hub's scan worker runs it (CPU)
+        run: |
+          V="$RUNNER_TEMP/Apex Legends_2026.12.15-12.00.mp4"
+          export PCS_DATA_DIR="$RUNNER_TEMP/scanner-data"; mkdir -p "$PCS_DATA_DIR"
+          python scanner/pcs_scan.py "$V" --out "$RUNNER_TEMP/out" --duration 30 --clips "$RUNNER_TEMP/clips" \
+            --keep-chunks --workers 2 --cpu
+          ls -la "$RUNNER_TEMP/out"
+          test -s "$RUNNER_TEMP/out/Apex Legends_2026.12.15-12.00.scan.json"
+          python -c "import json,sys; d=json.load(open(sys.argv[1])); print('scan.json keys:', sorted(d)[:20])" \
+            "$RUNNER_TEMP/out/Apex Legends_2026.12.15-12.00.scan.json"
+
+      - name: Scan with the GPU decoders tried (none on the runner, must fall back to the CPU)
+        run: |
+          V="$RUNNER_TEMP/Apex Legends_2026.12.15-12.00.mp4"
+          export PCS_DATA_DIR="$RUNNER_TEMP/scanner-data2"; mkdir -p "$PCS_DATA_DIR"
+          python scanner/pcs_scan.py "$V" --out "$RUNNER_TEMP/out2" --workers 2
+          test -s "$RUNNER_TEMP/out2/Apex Legends_2026.12.15-12.00.scan.json"
+          cat "$PCS_DATA_DIR/decoder.json"
+
+      # A real recording is cut into several chunks scanned by a process pool (mp.Pool; fork on Linux, spawn on
+      # Windows). 30 s gives one chunk by default, so force 3 here; also a 1080p HEVC copy (scaled to 1440p).
+      - name: Scan in 3 chunks with 2 processes, and a 1080p HEVC copy
+        run: |
+          V="$RUNNER_TEMP/Apex Legends_2026.12.15-12.00.mp4"
+          H="$RUNNER_TEMP/Apex Legends_2026.12.15-12.30.mp4"
+          ffmpeg -hide_banner -v error -i "$V" -map 0:v -map 0:a:0 -vf scale=1920:1080 -c:v libx265 -preset ultrafast \
+            -x265-params log-level=error:keyint=60 -c:a copy "$H"
+          export PCS_DATA_DIR="$RUNNER_TEMP/scanner-data3"; mkdir -p "$PCS_DATA_DIR"
+          python scanner/pcs_scan.py "$V" "$H" --out "$RUNNER_TEMP/out3" --chunks 3 --workers 2 --cpu
+          test -s "$RUNNER_TEMP/out3/Apex Legends_2026.12.15-12.00.scan.json"
+          test -s "$RUNNER_TEMP/out3/Apex Legends_2026.12.15-12.30.scan.json"
+
+      - name: Mode probe (what the app asks before sending a recording to the team server)
+        run: python scanner/pcs_scan.py "$RUNNER_TEMP/Apex Legends_2026.12.15-12.00.mp4" --mode-probe
+
+      # The comms transcript worker on the CPU with the small public Whisper model (the server would use
+      # large-v3-turbo, on a GPU if it gets one). Same pins as build.yml's transcript component.
+      - name: Transcript component (faster-whisper on the CPU, tiny model, the spoken line)
+        run: |
+          python -m pip install -q faster-whisper==1.2.1 ctranslate2==4.9.0 onnxruntime==1.32.0 "huggingface_hub>=0.23"
+          python app/pcs_transcribe.py --selftest
+          python -c "from huggingface_hub import snapshot_download as s; s('Systran/faster-whisper-tiny', local_dir='$RUNNER_TEMP/whisper-tiny')"
+          python app/pcs_transcribe.py "$RUNNER_TEMP/Apex Legends_2026.12.15-12.00.mp4" --stream 1 --ffmpeg ffmpeg \
+            --model "$RUNNER_TEMP/whisper-tiny" --out "$RUNNER_TEMP/out/test.comms.json" --speaker test --language en --device cpu
+          python -c "import json,sys; d=json.load(open(sys.argv[1])); print([s['text'] for s in d['segments']])" "$RUNNER_TEMP/out/test.comms.json"

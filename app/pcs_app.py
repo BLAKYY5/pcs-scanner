@@ -31,7 +31,7 @@ def selftest(out):
         import pcs_recorder.tracks   # noqa: F401
         import pcs_recorder.games   # noqa: F401
         import pcs_recorder.minimaps, pcs_recorder.squadpaths, pcs_recorder.weaponicons, pcs_recorder.ringcalls   # noqa: F401
-        import pcs_recorder.crash   # noqa: F401
+        import pcs_recorder.crash, pcs_recorder.redaction   # noqa: F401
         import pcs_recorder.hubbackup   # noqa: F401
         import pcs_recorder.teamtracks   # noqa: F401
         import pcs_recorder.serverscan   # noqa: F401

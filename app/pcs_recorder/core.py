@@ -281,6 +281,11 @@ class Recorder:
         self.idx[key] = retention.Entry(path="", started=self.clock(), status="recording")
         self.current = key
         self.events, self.muted = [], {}
+        # the audio tracks of this file are the ones OBS was set up with when it started, not the settings at stop:
+        # a change in Settings during the game would shift the indices (the voice app sent as the mic)
+        layout = getattr(self.obs, "tracks", None)
+        self.layout = list(layout) if isinstance(layout, (list, tuple)) and layout else self.s.tracks()
+        self.layout_voice = self.s.voice_name()
         retention.save_index(self.idx)
         self.status = "Recording Apex"
         self.rec_check_at = self.clock() + RECORDING_CHECK_S
@@ -798,13 +803,17 @@ class Recorder:
                 return "muted" if now else "unmuted"
             return None
 
+    def rec_tracks(self) -> list[str]:
+        """The audio tracks of the recording being made (or just stopped), in file order: OBS's layout at the start."""
+        return list(getattr(self, "layout", None) or self.s.tracks())
+
     def _write_events(self, key: str) -> None:
         """Marks, mutes and the track layout, next to the recording (and sent with the scan results)."""
         import json
         e = self.idx[key]
-        data = {"tracks": self.s.tracks(), "events": self.events, "player": self.s.player}
+        data = {"tracks": self.rec_tracks(), "events": self.events, "player": self.s.player}
         if "discord" in data["tracks"]:
-            data["voice"] = self.s.voice_name()          # the voice app on that track: Discord, TeamSpeak…
+            data["voice"] = getattr(self, "layout_voice", None) or self.s.voice_name()   # Discord, TeamSpeak…
         try:
             Path(e.path).with_suffix(".events.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
         except OSError as ex:
@@ -1149,7 +1158,7 @@ class Recorder:
     def _start_silence_check(self, path: str, seconds: float) -> None:
         """After a recording: was the voice app's or the mic's track silent from start to end? Runs beside the
         scan prompt (reads the audio track only, never the video)."""
-        tracks = self.s.tracks()
+        tracks = self.rec_tracks()
         check = [t for t in ("discord", "mic") if t in tracks
                  and not any(ev.get("kind") == "mute" and ev.get("track") == t for ev in self.events)]
         if not check or seconds < self.SILENT_MIN_S or not self.s.comms_consent:

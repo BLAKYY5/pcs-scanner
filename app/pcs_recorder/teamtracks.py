@@ -20,10 +20,26 @@ the same games, so the review player can play them next to the player's own soun
   teammate's clip (Discord). "Allow my voice in teammates' clips" (`share_clips`, off by default) goes to the hub
   with the sharing answer (`share_clips`); the hub lists it per track (`share_clips` in `GET /api/team-tracks`), and a
   clip takes a teammate's mic only when that is true (missing = an older hub = left out).
+- Voice and voice call (coach's decisions 1, 2, 4, 15 Dec 2026): the same answer carries `voice` (his mic is
+  recorded and sent: comms consent + "Send my mic track") and `record_call` (his yes to the voice call being recorded).
+  `voice: false` makes the hub delete every mic track and transcript he sent, so it is sent only after the player
+  changed one of those two switches or answered the mic question (`voice_asked`); before that only a yes goes.
+  `record_call` goes only once answered (`record_call_asked`). An older hub ignores both. A no the hub took is
+  not sent again (`voice_told_no`). Players whose comms consent was already off before this version get
+  `voice_asked` at their first start with it (settings.load): the hub is told no once (decision 4 applies to tracks
+  sent before; coach's OK, 15 Dec 2026). Never for a player whose consent is on.
 - Transcripts withdrawn (decision 21, 20 Nov 2026): a player who switches comms transcripts from yes to no has the
   hub told (`PUT /api/me/transcripts {"transcripts": false}`, his own key), and the hub deletes his transcripts. Only
   when `GET /api/me` lists the feature "transcripts" (an older hub gets nothing; asked again every OLD_HUB_RETRY_S);
   kept as `transcripts_withdraw` in the settings and tried again at the next tick until the hub took it.
+- A teammate who stops sharing: the copy here is removed at the next look (privacy audit, 15 Dec 2026). Removed only
+  when the hub names him in that game's `skipped` with reason "not_shared" (said no) or "no_track" (the hub no longer
+  has his track: its retention removed it), and doesn't list that track any more; a game the hub doesn't list leaves
+  the copy alone. Recordings with teammates' tracks here are asked about again every WITHDRAWN_CHECK_S for as long
+  as the copies exist (whatever the recording's status, also after RECHECK_DAYS and when this player no longer
+  shares: then nothing new is downloaded); a copy that couldn't be deleted (in use) is tried again at the next look.
+  Key refused (revoked): asked again a day later. No hub address or no key for NO_HUB_DAYS: every teammate's copy
+  here is removed (the player left the team).
 - State in `team-tracks.json` (no key, no personal data beyond teammates' names as the hub gives them).
 """
 from __future__ import annotations
@@ -47,6 +63,10 @@ STATE_NAME = "team-tracks.json"
 MAX_AGE_DAYS = 7
 RECHECK_S = 3600
 RECHECK_DAYS = 3
+WITHDRAWN_CHECK_S = 24 * 3600     # a copy of a teammate's track: is it still shared? (kept only while it is)
+GONE_REASONS = ("not_shared", "no_track")   # the hub's `skipped` reasons that remove a copy here
+NO_HUB_DAYS = 7                    # no hub address / key that long: teammates' copies here are removed
+REFUSED_WAIT_S = 24 * 3600         # key refused (revoked): asked again this much later
 CHUNK = 1 << 18
 BUSY_EVERY_S = 3
 SPARE = 2 << 30                      # leave at least 2 GB free on the drive
@@ -75,6 +95,21 @@ def sharing_answer(s) -> bool:
     """What this player tells the team: True = shares (and so gets theirs), False = said no or never answered (coach,
     21 Nov 2026: no answer counts as no, like transcripts and clips)."""
     return bool(s.comms_consent and s.send_mic and s.mic_audio and s.share_tracks)
+
+
+def voice_answer(s) -> bool | None:
+    """His yes / no to his own mic being recorded and kept on the hub. A no deletes his mic tracks and transcripts on
+    the hub, so it is only an answer after he said it (`voice_asked`); never answered and off = None (not sent)."""
+    if s.comms_consent and s.send_mic:
+        return True
+    return False if getattr(s, "voice_asked", False) else None
+
+
+def call_answer(s) -> bool | None:
+    """His yes / no to the voice call being recorded; None until he answered the question."""
+    if not getattr(s, "record_call_asked", False):
+        return None
+    return bool(s.comms_consent and getattr(s, "record_call", False))
 
 
 def active(s) -> bool:
@@ -134,12 +169,16 @@ class TeamTracks:
         if ans is None or not s.hub_url or not key:
             return None
         clips = clips_answer(s)
-        who = (s.hub_url, hub._fp(key), ans, clips)
+        body = {"share_tracks": ans, "share_clips": clips}
+        voice = voice_answer(s)
+        if voice is False and getattr(s, "voice_told_no", False):
+            voice = None                                 # the hub already took this no: not sent (and erased) again
+        body.update({k: v for k, v in (("voice", voice), ("record_call", call_answer(s))) if v is not None})
+        who = (s.hub_url, hub._fp(key), tuple(sorted(body.items())))
         if self.synced == who and not force:
             return ans
         try:
-            r = hub.request(s.hub_url, "PUT", "/api/me/sharing", json={"share_tracks": ans, "share_clips": clips},
-                            timeout=8)
+            r = hub.request(s.hub_url, "PUT", "/api/me/sharing", json=body, timeout=8)
         except hub.HubError as e:
             log.info("sharing answer not sent: %s", e)
             return None
@@ -151,6 +190,14 @@ class TeamTracks:
             log.info("sharing answer refused: %s", r.status_code)
             return None
         self.synced = who
+        try:
+            took = (r.json() or {}).get("voice")         # an older hub takes the PUT but not `voice`: told again later
+        except (ValueError, AttributeError):
+            took = None
+        if voice is not None and took is voice and getattr(s, "voice_told_no", False) != (voice is False):
+            from . import settings as st
+            s.voice_told_no = voice is False             # a no goes once; a yes again makes a later no go again
+            st.save(s)
         return ans
 
     def sync_transcripts(self) -> bool | None:
@@ -192,12 +239,19 @@ class TeamTracks:
         """Called every minute by the app. -> a download round started."""
         try:
             s = self.settings()
-            if not s.hub_url or not hub.get_key() or self.busy():
+            if self.busy():
                 return False                             # never during a game: not even a request
+            if not s.hub_url or not hub.get_key():
+                self._no_hub()
+                return False
+            if self.st.pop("no_hub_since", None) is not None:
+                self._save()
+            if self.st.get("refused_since") is not None:
+                self._no_hub("refused_since", "key refused")  # still refused: the copies go after NO_HUB_DAYS
             self.sync_sharing()
             self.sync_transcripts()
             self.cleanup()
-            if not active(s) or self.running or self.now() < self.next_try or not self.todo():
+            if self.running or self.now() < self.next_try or not self.todo():
                 return False
         except Exception:
             log.exception("team tracks check")
@@ -210,15 +264,22 @@ class TeamTracks:
         return True
 
     def todo(self) -> list[tuple[str, str]]:
-        """(key, recording path) to ask the hub about now, newest first."""
+        """(key, recording path) to ask the hub about now, newest first. Sharing: the app's recent uploaded
+        recordings (new tracks). Always: recordings that hold teammates' tracks here, once a day (withdrawn ones go)."""
         now = self.now()
+        on = active(self.settings())
         out = []
         for k, e in (self.recordings() or {}).items():
-            if e.status != "uploaded" or not e.path or not os.path.isfile(e.path):
-                continue
-            if now - float(e.started or 0) > MAX_AGE_DAYS * 86400:
+            if not e.path:
                 continue
             r = self.st["recs"].get(Path(e.path).stem) or {}
+            if r.get("tracks") and (r.get("retry") or now - float(r.get("checked") or 0) >= WITHDRAWN_CHECK_S):
+                out.append((float(e.started or 0), k, e.path))   # copies here: still shared? (any status)
+                continue
+            if e.status != "uploaded" or not os.path.isfile(e.path):
+                continue
+            if not on or now - float(e.started or 0) > MAX_AGE_DAYS * 86400:
+                continue
             if r.get("checked") and (now - r["checked"] < RECHECK_S or now - float(e.started or 0) > RECHECK_DAYS * 86400):
                 continue
             out.append((float(e.started or 0), k, e.path))
@@ -235,7 +296,9 @@ class TeamTracks:
             self.next_try = self.now() + 300
         except hub.HubError as e:
             log.info("team tracks: %s", e)
-            self.next_try = self.now() + 900
+            if getattr(e, "status", 0) in (401, 403):     # key refused (revoked): as no key once it lasts
+                self._no_hub("refused_since", "key refused")
+            self.next_try = self.now() + (REFUSED_WAIT_S if getattr(e, "status", 0) in (401, 403) else 900)
         except Exception:
             log.exception("team tracks")
             self.next_try = self.now() + 1800
@@ -262,6 +325,8 @@ class TeamTracks:
         ans = r.json()
         rec = self.st["recs"].setdefault(stem, {"tracks": {}})
         folder = base_dir() / rec_dir_name(stem)
+        self._remove_withdrawn(rec, folder, ans.get("games") or [], stem)
+        on = active(s)
         for g in ans.get("games") or []:
             for t in g.get("tracks") or []:
                 sid = str(int(t["scan_id"]))
@@ -273,12 +338,15 @@ class TeamTracks:
                 parts = [p for p in entry.get("parts") or [] if p.get("gameKey") != part["gameKey"]] + [part]
                 entry = {"player": str(t.get("player") or "")[:40], "file": name,
                          "parts": sorted(parts, key=lambda p: p["ownJumpAt"])}
+                if not on and not (folder / name).is_file():
+                    continue                             # this player doesn't share: nothing new comes
                 if not (folder / name).is_file():
                     self._check_busy()
                     self._download(s.hub_url, sid, int(t.get("size") or 0), folder, name)
                     log.info("teammate's mic track downloaded for %s (%s)", stem, entry["player"])
                 rec["tracks"][sid] = entry
         rec["checked"] = self.now()
+        self.st.pop("refused_since", None)                # the key works again
         self._save()
         return rec
 
@@ -314,6 +382,66 @@ class TeamTracks:
             raise
         finally:
             r.close()
+
+    @staticmethod
+    def _who(name) -> str:
+        return str(name or "")[:40].strip().lower()
+
+    def _remove_withdrawn(self, rec: dict, folder: Path, games: list, stem: str) -> None:
+        """Delete the copies here of teammates the hub names as no longer sharing (`skipped`, GONE_REASONS) in a game
+        the copy covers, unless that very track is still listed. Games the hub doesn't list: nothing removed."""
+        listed = {str(t.get("scan_id")) for g in games for t in g.get("tracks") or []}
+        gone = {(g.get("gameKey"), self._who(x.get("player"))) for g in games for x in g.get("skipped") or []
+                if isinstance(x, dict) and x.get("reason") in GONE_REASONS}
+        rec.pop("retry", None)
+        for sid, t in list(rec["tracks"].items()):
+            who = self._who(t.get("player"))
+            if sid in listed or not any((p.get("gameKey"), who) in gone for p in t.get("parts") or []):
+                continue
+            if self._delete_copy(folder, t):
+                rec["tracks"].pop(sid)
+                log.info("teammate's mic track removed for %s: no longer shared", stem)
+            else:
+                rec["retry"] = True                      # in use (review open): tried again at the next look
+
+    @staticmethod
+    def _delete_copy(folder: Path, t: dict) -> bool:
+        """Delete one teammate's copy: only a file named as this module names them, inside the team-tracks folder.
+        -> True when it is gone (or was never a file of ours: the entry is simply dropped)."""
+        name = str(t.get("file") or "")
+        if not TRACK_RE.fullmatch(name):
+            return True
+        root = base_dir().resolve()
+        f = (folder / name).resolve()
+        if root not in f.parents or not f.is_file():
+            return True
+        try:
+            f.unlink()
+            return True
+        except OSError:
+            return False
+
+    def _no_hub(self, mark: str = "no_hub_since", why: str = "no team hub") -> None:
+        """No hub address or no key (or the key refused, `mark` "refused_since"): after NO_HUB_DAYS every teammate's
+        copy here goes (the player left the team)."""
+        now = self.now()
+        since = self.st.get(mark)
+        if since is None:
+            self.st[mark] = now
+            self._save()
+            return
+        if now - float(since) < NO_HUB_DAYS * 86400:
+            return
+        changed = False
+        for stem, rec in self.st["recs"].items():
+            folder = base_dir() / rec_dir_name(stem)
+            for sid, t in list((rec.get("tracks") or {}).items()):
+                if self._delete_copy(folder, t):
+                    rec["tracks"].pop(sid)
+                    changed = True
+        if changed:
+            log.info("teammates' mic tracks removed: %s for %d days", why, NO_HUB_DAYS)
+            self._save()
 
     # ---------------------------------------------------------------- what the review player gets
     def for_recording(self, path: str) -> list[dict]:

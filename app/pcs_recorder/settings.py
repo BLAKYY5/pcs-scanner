@@ -68,7 +68,9 @@ class Settings:
     bitrate_auto: bool = True                          # bitrate follows the encoder (default_mbps) until set by hand
     game_audio: bool = True                            # track 1: Apex's own sound only
     comms_consent: bool = False                        # the team agreed that voice comms are recorded
-    discord_audio: bool = True                         # track 2: the voice app only (needs comms_consent)
+    discord_audio: bool = True                         # track 2: the voice app only (needs comms_consent + record_call)
+    record_call: bool = False                          # the player's yes to the voice call (track 2) being recorded
+    record_call_asked: bool = False                    # he answered it (setup step or Settings; coach's decision 2, 15 Dec 2026)
     voice_app: str = "discord"                         # track 2's program: discord | teamspeak | other
     voice_exe: str = ""                                # for "other": its program name, e.g. "Mumble.exe"
     mic_audio: bool = True                             # track 3: the player's microphone (needs comms_consent)
@@ -79,6 +81,8 @@ class Settings:
     share_tracks: bool = False                         # my mic track shared with my team, theirs fetched by themselves
     share_asked: bool = False                          # the player answered the mic sharing question (setup step)
     share_clips: bool = False                          # my voice may go into teammates' clips (a separate yes, 20 Nov 2026)
+    voice_asked: bool = False                          # comms consent / "Send my mic" answered or changed: a no may go to the hub
+    voice_told_no: bool = False                        # the hub took his voice no (it deleted his mic tracks): not sent again
     transcript_consent: bool = False                   # comms transcripts (not built yet): each player says yes
     transcript_asked: bool = False                     # the player answered the transcripts question (setup step)
     transcripts_withdraw: bool = False                 # said no after yes: the hub must still be told (decision 21)
@@ -203,10 +207,11 @@ class Settings:
 
     def tracks(self) -> list[str]:
         """Audio tracks recorded, in file order (track 1, 2, 3). "discord" = the voice app's track (key kept so
-        saved recordings and settings stay readable)."""
+        saved recordings and settings stay readable). The voice app's track needs the player's own yes to the call
+        being recorded (`record_call`), apart from sharing his mic (coach's decision 2, 15 Dec 2026: "split")."""
         t = ["game"] if self.game_audio else []
         if self.comms_consent:
-            voice = self.discord_audio and bool(self.voice_exes())
+            voice = self.record_call and self.discord_audio and bool(self.voice_exes())
             t += [n for n, on in (("discord", voice), ("mic", self.mic_audio)) if on]
         return t
 
@@ -276,6 +281,10 @@ def load() -> Settings:
             for k, v in saved.items():
                 if hasattr(s, k):
                     setattr(s, k, v)
+            if "voice_asked" not in saved and not s.comms_consent:   # consent already off before this version:
+                s.voice_asked = True                       # the hub is told no once (decision 4 applies to old tracks too)
+            if "record_call_asked" not in saved:          # saved before the call question: keep recording the voice
+                s.record_call = bool(s.comms_consent and s.discord_audio)   # app as before, until he answers it
             if "bitrate_auto" not in saved:                # saved before the per-encoder default:
                 s.bitrate_auto = saved.get("bitrate_mbps", OLD_DEFAULT_MBPS) == OLD_DEFAULT_MBPS   # keep a hand-set value
         except (json.JSONDecodeError, OSError, TypeError, ValueError):

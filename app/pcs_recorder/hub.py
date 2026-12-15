@@ -52,6 +52,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
+from . import redaction
 from .settings import APP_DIR
 
 log = logging.getLogger("hub")
@@ -382,6 +383,7 @@ def request(url: str, method: str, path: str, *, timeout: float = TIMEOUT, force
     import requests
     if not url:
         raise HubError("No team hub address set", "network")
+    redaction.remember_host(url)                     # its host shows as <hub> in app.log and crash reports
     key = get_key()
     now = time.time()
     if S.wait_until > now:
@@ -409,7 +411,7 @@ def request(url: str, method: str, path: str, *, timeout: float = TIMEOUT, force
             S.refused = (url, _fp(key))
         log.info("team hub: key refused (%s)", _code(r))
         raise HubError(REFUSED if key else NO_KEY, "refused", 401, reach="refused")
-    if r.status_code == 429 and _code(r) == "too_many_uploads":
+    if r.status_code == 429 and _code(r) in ("too_many_uploads", "too_many_exports"):
         return r                                     # not the wrong-key limit: the caller says what to do
     if r.status_code == 429:
         try:
@@ -766,7 +768,20 @@ def _test(url: str) -> dict:
             S.refused = None
     role = "coach" if d.get("role") == "coach" else "player"
     name = str(d.get("name") or "?")[:40]
-    return {"ok": True, "name": name, "role": role, "text": f"Connected as {name} ({role})"}
+    return {"ok": True, "name": name, "role": role, "text": f"Connected as {name} ({role})", **roster_of_me(d)}
+
+
+def roster_of_me(me: dict) -> dict:
+    """The key's roster from the hub's /api/me (hub with rosters, Dec 2026): {"roster": id (0 = every roster: coach),
+    "roster_name", "rosters": how many the team has}. An older hub: {}."""
+    if not isinstance(me, dict) or "roster" not in me:
+        return {}
+    try:
+        rid = int(me.get("roster") or 0)
+    except (TypeError, ValueError):
+        return {}
+    rs = me.get("rosters") if isinstance(me.get("rosters"), list) else []
+    return {"roster": rid, "roster_name": str(me.get("roster_name") or "")[:32], "rosters": len(rs)}
 
 
 _features: dict[str, tuple[float, frozenset]] = {}
