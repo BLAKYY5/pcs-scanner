@@ -134,6 +134,12 @@ class ObsAdapter:
             self.obs.prepare(w, h, self.s.encoder or None)
             self.ready = True
 
+    @property
+    def tracks(self) -> list[str] | None:
+        """The audio tracks OBS was set up with (obs.OBS.prepare), in file order; None before it was. The Recorder
+        writes this layout for the recording, never the settings at that moment (they may change during the start)."""
+        return getattr(self.obs, "tracks", None)
+
     START_WAIT_S = 8
 
     def start(self):
