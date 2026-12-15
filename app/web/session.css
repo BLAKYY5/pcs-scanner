@@ -39,6 +39,9 @@
 .wt-item{display:flex;align-items:center;gap:8px;padding:4px 0;border-top:1px solid var(--line)}
 .wt-item.wt-seen{opacity:.6}   /* not .seen: app.css uses it for the review overlay */
 .wt-talk p{margin:6px 0 10px}
+/* review talk held: someone in the session hasn't agreed to the call being recorded (coach only) */
+.wt-own.wt-hold{background:var(--warn-soft);border-color:#5c4719}
+.wt-hold b{color:var(--warn)}
 /* review player: what a session left (review-extras.js) */
 .rv-extras{margin-top:12px;padding:12px 16px;display:flex;flex-direction:column;gap:8px}
 .rv-extras h3{margin:0;font:600 14px var(--display);letter-spacing:.06em;text-transform:uppercase}

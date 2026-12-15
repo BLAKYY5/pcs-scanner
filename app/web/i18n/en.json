@@ -1303,5 +1303,14 @@
  "a recording without a known game": "a recording without a known game",
  "Theatre (T)": "Theatre (T)",
  "Normal view (T)": "Normal view (T)",
- "Exit full screen (F)": "Exit full screen (F)"
+ "Exit full screen (F)": "Exit full screen (F)",
+ "Talk not recorded: {name} hasn't agreed": "Talk not recorded: {name} hasn't agreed",
+ "Talk not recorded: {names} haven't agreed": "Talk not recorded: {names} haven't agreed",
+ "Talk not recorded: a player hasn't agreed": "Talk not recorded: a player hasn't agreed",
+ "Talk not recorded: the team hub doesn't say who agreed (update the hub)": "Talk not recorded: the team hub doesn't say who agreed (update the hub)",
+ "It goes on when everyone in the session agreed.": "It goes on when everyone in the session agreed.",
+ "It records only while every player in this session agreed to the call being recorded. Someone in your call who is not in the session is not checked.": "It records only while every player in this session agreed to the call being recorded. Someone in your call who is not in the session is not checked.",
+ "Talk paused": "Talk paused",
+ "Talk stopped: OBS didn't go on recording": "Talk stopped: OBS didn't go on recording",
+ "Talk paused: connection to the hub lost": "Talk paused: connection to the hub lost"
 }
