@@ -8691,5 +8691,76 @@ def test_game_sound_off_description_and_scan_sound_check():
     assert called == [] and "skipped" in r["error"]
 
 
+def test_events_tracks_are_obs_layout_at_start():
+    """events.json `tracks` is the layout OBS recorded with (set when it started), not the settings at stop: a
+    change in Settings during the game must not shift the indices (the voice app sent as the player's mic, or taken
+    for the game sound on YouTube)."""
+    import json
+    for before, change, layout in (
+            ({"game_audio": True, "comms_consent": True, "discord_audio": True}, {"discord_audio": False},
+             ["game", "discord", "mic"]),                         # voice app turned off mid-game
+            ({"game_audio": False, "comms_consent": True, "discord_audio": True}, {"game_audio": True},
+             ["discord", "mic"])):                                # game sound turned on mid-game
+        retention.INDEX_FILE.unlink(missing_ok=True)
+        s = settings.load()
+        s.folder = str(TMP / f"vids-{_uniq()}")
+        s.enabled, s.mic_audio = True, True
+        for k, v in before.items():
+            setattr(s, k, v)
+        apex = {"on": False}
+        obs = FakeOBS(s.folder_path)
+        obs.tracks = list(layout)                                 # what the real Obs sets when it prepares OBS
+        r = Recorder(s, obs, FakeHub(), FakeUI(False), fake_scan, is_apex_running=lambda: apex["on"])
+        r._final_file = lambda p, wait_s=0: p
+        apex["on"] = True; r.tick()
+        for k, v in change.items():
+            setattr(s, k, v)
+        assert s.tracks() != layout
+        apex["on"] = False; r.tick()
+        e = list(r.idx.values())[0]
+        data = json.loads(Path(e.path).with_suffix(".events.json").read_text(encoding="utf-8"))
+        assert data["tracks"] == layout, (data, layout)
+        if "discord" in layout:
+            assert data["voice"] == "Discord"
+    # through the app's real adapter (runtime.ObsAdapter wraps obs.OBS): the voice app turned off while OBS starts
+    # (ensure_ready + start take up to ~50 s) must not change the layout OBS prepared with
+    import types
+    from pcs_recorder import runtime
+    retention.INDEX_FILE.unlink(missing_ok=True)
+    s = settings.load()
+    s.folder = str(TMP / f"vids-{_uniq()}")
+    s.enabled, s.game_audio, s.comms_consent, s.discord_audio, s.mic_audio = True, True, True, True, True
+    fake = FakeOBS(s.folder_path)
+    adapter = runtime.ObsAdapter.__new__(runtime.ObsAdapter)
+    adapter.s, adapter.obs, adapter.ready = s, types.SimpleNamespace(), False
+
+    def ready():
+        adapter.obs.tracks = s.tracks()              # what obs.OBS.prepare sets
+        s.discord_audio = False                      # the player switches the voice app off meanwhile
+    adapter.ensure_ready, adapter.start, adapter.stop = ready, fake.start, fake.stop
+    assert adapter.tracks is None
+    apex = {"on": False}
+    r = Recorder(s, adapter, FakeHub(), FakeUI(False), fake_scan, is_apex_running=lambda: apex["on"])
+    r._final_file = lambda p, wait_s=0: p
+    apex["on"] = True; r.tick()
+    assert adapter.tracks == ["game", "discord", "mic"] and s.tracks() == ["game", "mic"]
+    apex["on"] = False; r.tick()
+    e = list(r.idx.values())[0]
+    assert json.loads(Path(e.path).with_suffix(".events.json").read_text(encoding="utf-8"))["tracks"] == ["game", "discord", "mic"]
+    # an OBS without a layout (older stand-ins): the settings at the start, not at the stop
+    retention.INDEX_FILE.unlink(missing_ok=True)
+    s = settings.load()
+    s.folder = str(TMP / f"vids-{_uniq()}")
+    s.enabled, s.game_audio, s.comms_consent, s.discord_audio, s.mic_audio = True, True, True, True, True
+    apex = {"on": False}
+    r = Recorder(s, FakeOBS(s.folder_path), FakeHub(), FakeUI(False), fake_scan, is_apex_running=lambda: apex["on"])
+    r._final_file = lambda p, wait_s=0: p
+    apex["on"] = True; r.tick()
+    s.discord_audio = False
+    apex["on"] = False; r.tick()
+    e = list(r.idx.values())[0]
+    assert json.loads(Path(e.path).with_suffix(".events.json").read_text(encoding="utf-8"))["tracks"] == ["game", "discord", "mic"]
+
+
 if __name__ == "__main__":
     sys.exit(run_all([(n, f) for n, f in list(globals().items()) if n.startswith("test_")]))
