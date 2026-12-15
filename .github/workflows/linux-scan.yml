@@ -72,6 +72,19 @@ jobs:
           test -s "$RUNNER_TEMP/out2/Apex Legends_2026.12.15-12.00.scan.json"
           cat "$PCS_DATA_DIR/decoder.json"
 
+      # A real recording is cut into several chunks scanned by a process pool (mp.Pool; fork on Linux, spawn on
+      # Windows). 30 s gives one chunk by default, so force 3 here; also a 1080p HEVC copy (scaled to 1440p).
+      - name: Scan in 3 chunks with 2 processes, and a 1080p HEVC copy
+        run: |
+          V="$RUNNER_TEMP/Apex Legends_2026.12.15-12.00.mp4"
+          H="$RUNNER_TEMP/Apex Legends_2026.12.15-12.30.mp4"
+          ffmpeg -hide_banner -v error -i "$V" -map 0:v -map 0:a:0 -vf scale=1920:1080 -c:v libx265 -preset ultrafast \
+            -x265-params log-level=error:keyint=60 -c:a copy "$H"
+          export PCS_DATA_DIR="$RUNNER_TEMP/scanner-data3"; mkdir -p "$PCS_DATA_DIR"
+          python scanner/pcs_scan.py "$V" "$H" --out "$RUNNER_TEMP/out3" --chunks 3 --workers 2 --cpu
+          test -s "$RUNNER_TEMP/out3/Apex Legends_2026.12.15-12.00.scan.json"
+          test -s "$RUNNER_TEMP/out3/Apex Legends_2026.12.15-12.30.scan.json"
+
       - name: Mode probe (what the app asks before sending a recording to the team server)
         run: python scanner/pcs_scan.py "$RUNNER_TEMP/Apex Legends_2026.12.15-12.00.mp4" --mode-probe
 
