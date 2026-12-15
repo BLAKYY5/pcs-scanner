@@ -1268,5 +1268,7 @@
  "Active only while Apex is being recorded. A soft sound confirms (falling tones = muted).": "Actifs seulement pendant l'enregistrement d'Apex. Un son doux confirme (notes descendantes = coupé).",
  "Hotkey sound": "Son des raccourcis",
  "Quiet": "Discret",
- "Normal": "Normal"
+ "Normal": "Normal",
+ "Roster: {name}": "Roster : {name}",
+ "All rosters": "Tous les rosters"
 }

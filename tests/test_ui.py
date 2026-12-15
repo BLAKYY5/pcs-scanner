@@ -3850,6 +3850,33 @@ def test_squad_paths_from_a_scan():
     assert squadpaths.slug("Moe X!") == "moe-x" and squadpaths.slug("") == "unknown"
 
 
+def test_squad_paths_keep_to_the_roster():
+    """Two rosters of one team in the same lobby (hub with rosters, Dec 2026): a player's squad paths show his own
+    roster only; the coach (roster 0), an older hub (no /api/rosters) or an unknown uploader: everyone."""
+    from pcs_recorder import hub, squadpaths
+    docs = [{"data": {"gameKey": "g-1", "uploadedBy": "Moe", "recording": {"file": "a", "jumpAt": 1}, "roster": 1}},
+            {"data": {"gameKey": "g-1", "uploadedBy": "Zed", "recording": {"file": "b", "jumpAt": 1}}},
+            {"data": {"gameKey": "g-1", "uploadedBy": "Kai", "recording": {"file": "c", "jumpAt": 1}, "roster": 2}},
+            {"data": {"gameKey": "g-1", "uploadedBy": "Old", "recording": {"file": "d", "jumpAt": 1}}}]
+    games = squadpaths._games(docs)
+    assert games[0]["roster"] == 1 and "roster" not in games[1]
+    ro = squadpaths._roster_list({"me": {"roster": 1}, "members": [{"name": "Moe", "roster": 1}, {"name": "Zed", "roster": 2},
+                                                                    {"name": "Kai", "roster": 2}, {"name": "x", "roster": "?"}]})
+    assert ro == {"me": 1, "members": {"moe": 1, "zed": 2, "kai": 2, "x": 0}}
+    keep = lambda lists: [g["player"] for g in games if squadpaths.same_squad(lists, g)]
+    assert keep({"rosters": ro}) == ["Moe", "Old"]                     # Zed by the member list, Kai by his document
+    assert keep({"rosters": {**ro, "me": 2}}) == ["Zed", "Kai", "Old"]
+    assert keep({"rosters": {**ro, "me": 0}}) == ["Moe", "Zed", "Kai", "Old"]      # the coach
+    assert keep({}) == keep({"rosters": {}}) == ["Moe", "Zed", "Kai", "Old"]       # an older hub, an old cache
+    assert squadpaths._roster_list(None) == {} and squadpaths._roster_list({"rosters": []}) == {}
+    # the hub's /api/me: the key's roster for Settings and the Team tab; an older hub: nothing
+    assert hub.roster_of_me({"name": "Moe", "roster": 2, "roster_name": "PCS B", "rosters": [{}, {}]}) == \
+        {"roster": 2, "roster_name": "PCS B", "rosters": 2}
+    assert hub.roster_of_me({"name": "Moe"}) == {} and hub.roster_of_me({"roster": "x"}) == {}
+    web = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
+    assert "function rosterHTML" in web and "rosterHTML(l)" in web
+
+
 def test_minimap_layers_and_quiet_drawing():
     """Map panel: rings (when the scan has `ringCircles`), kill feed and coach notes placed on the path, teammates'
     paths, Watch together's map; drawn at most 4 times a second, nothing while the window is hidden, no loop."""
