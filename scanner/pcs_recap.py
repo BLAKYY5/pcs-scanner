@@ -43,6 +43,7 @@ GAP = 22                            # columns without ink that end a number
 HDR = (222, 292, 1700, 2520)        # title band, right part: '#n' placement and the squad's total kills (yellow, ~56 px)
 HDR_H = (44, 62)                    # height of the big yellow characters
 ACCEPT, MARGIN = 0.17, 0.04         # mean grey difference to the nearest shape; lead over another label
+MARGIN43 = 0.025                    # 4:3 stretched (rows drawn at 75 % and scaled back up): 8 / 6 / 9 lead by 0.03..0.04
 FIELDS = ('kills', 'assists', 'knocks', 'damage', 'survival', 'revives', 'respawns')
 
 
@@ -114,7 +115,7 @@ def patch(a, b):
     return (_lin(18, g.shape[0]) @ g @ _lin(12, g.shape[1]).T).ravel()
 
 
-def char(a, b, y, h=RH):
+def char(a, b, y, h=RH, margin=MARGIN):
     """-> (label, distance, lead). ',' and ':' by place; others against the shapes; None = doubtful."""
     x0, x1, y0, y1 = b
     if y0 - y > 0.55 * h and y1 - y0 < 0.45 * h: return ',', 0.0, 1.0           # low and short: a comma
@@ -130,14 +131,14 @@ def char(a, b, y, h=RH):
     d = np.abs(S - p).mean(1) + 0.5 * (np.abs(R - (x1 - x0) / max(1, y1 - y0)) > 0.12)
     i = int(d.argmin()); lab = str(labels[i]); di = float(d[i])
     rest = d[labels != labels[i]]; other = float(rest.min()) if len(rest) else 1.0
-    if di > ACCEPT or other - di < MARGIN: return None, di, other - di
+    if di > ACCEPT or other - di < margin: return None, di, other - di
     return lab, di, other - di
 
 
-def text(a, bs, y, h=RH):
+def text(a, bs, y, h=RH, margin=MARGIN):
     s = ''
     for b in bs:
-        c = char(a, b, y, h)[0]
+        c = char(a, b, y, h, margin)[0]
         if c is None: return None
         s += c
     return s
@@ -149,12 +150,12 @@ TIME = re.compile(r'^(\d{1,2}):([0-5]\d)$')
 ONE = re.compile(r'^(\d{1,2})$')
 
 
-def card(a, x0):
+def card(a, x0, margin=MARGIN):
     """The numbers of one card -> {field: value} with the ones read cleanly ({} when none)."""
     out = {}
     for key, y in ROWS:
         bs = glyphs(a, y, x0)
-        s = text(a, bs, y) if bs else None
+        s = text(a, bs, y, RH, margin) if bs else None
         if not s: continue
         if key == 'kak':
             m = KAK.match(s)
@@ -172,7 +173,7 @@ def card(a, x0):
     return out
 
 
-def header(a):
+def header(a, margin=MARGIN):
     """'#n' (squad placed) and the squad's total kills, the big yellow characters at the title band's right.
     -> {'placement', 'squadKills'} with what was read."""
     y0, y1, x0, x1 = HDR
@@ -195,7 +196,7 @@ def header(a):
         x = e + int(nxt[0])
     out = {}
     if len(groups) != 2: return out
-    p = text(a, groups[0], groups[0][0][2], 56); k = text(a, groups[1], groups[1][0][2], 56)
+    p = text(a, groups[0], groups[0][0][2], 56, margin); k = text(a, groups[1], groups[1][0][2], 56, margin)
     if p and re.match(r'^#([1-9]\d?)$', p): out['placement'] = int(p[1:])
     if k and re.match(r'^(0|[1-9]\d?)$', k): out['squadKills'] = int(k)
     return out
@@ -211,14 +212,15 @@ def banner(a):
     return None
 
 
-def read(a):
+def read(a, margin=MARGIN):
     """a: full 16:9 frame (2560 x 1440). -> None (no finished recap screen) or {'cards': [left, player, right]
-    ({field: value} each), 'placement'?, 'squadKills'?, 'banner'}."""
+    ({field: value} each), 'placement'?, 'squadKills'?, 'banner'}. margin: MARGIN43 for a 4:3 stretched recording's
+    remapped view (pcs_scan.view_recap)."""
     if not shown(a): return None
-    cards = [card(a, x0) for x0 in CARDS]
+    cards = [card(a, x0, margin) for x0 in CARDS]
     if not cards[ME]: return None
     r = {'cards': cards, 'banner': banner(a)}
-    r.update(header(a))
+    r.update(header(a, margin))
     return r
 
 

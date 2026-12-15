@@ -12,6 +12,9 @@ This rebuilds such a picture from a 16:9 one, band by band:
 then down to 1440 x 1080 (the game's render size) and back up to 2560 x 1440 (the recording). The 3D scene between
 the bands is cut, which does not matter for the HUD readers; the full map and the drop screen are not rebuilt the way
 the game draws them (use real frames for those).
+Not like the game either (seen on the first real 4:3 recording, 15 Dec 2026): the legend select roster (scaled by the
+screen's height: same rows, x x 4/3), the summary screen (cards centred, title band from the top), the debug overlay
+(drawn at the render size) and the exact softness of a 1280 x 960 render. Never use these copies for truths.
 
   python tools/stretch43.py video <16:9 recording> <out.mp4> [--start s] [--end s]
       keyframes only, each one stretched, all-intra H.264, same times, game audio track copied

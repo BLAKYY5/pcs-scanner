@@ -67,6 +67,31 @@ def view_drop(img):
     b[1125:1180, 1740:2075] = img[1140:1195, 1983:2318]    # legend ('Your / Enemy Drop Point') moves right
     return b
 
+# Checked on the first real 4:3 stretched recording (15 Dec 2026: Apex at 1280 x 960 stretched, recorded at 2560 x 1440),
+# against the game files' layout rules (pcs-next research note 13: the 4:3 HUD canvas is 1920 x 1440 design units):
+#   - HUD elements pinned to the bottom edge (squad cards, own bars, abilities) keep x and sit at 75 % of their
+#     distance from the bottom edge (ROWS_BOT); the heal panel and the end-of-game summary's cards are pinned to the
+#     centre line (ROWS_MID), the summary's title band to the top. Measured on the real frames within 2 px.
+#   - the legend select roster is scaled by the screen's height, not squashed: the same rows as 16:9, x distances from
+#     the left edge x 4/3 (COLS_ROSTER). The old squashed guess never found it, so no game started at legend select.
+#   - the minimap is at the top (the HUD rule), not 180 design units lower (the game's minimap position predictor).
+ROWS_BOT = np.clip(np.round(H - (H - _Y) * 0.75), 0, H - 1).astype(int)
+ROWS_MID = np.clip(np.round(H / 2 + (_Y - H / 2) * 0.75), 0, H - 1).astype(int)
+COLS_ROSTER = np.clip(np.round(np.arange(700) * 4 / 3), 0, W - 1).astype(int)
+#   low:    squad cards + own bars 860..1400 x 0..600, abilities 1180..1440 x 600..1440 (bottom); heal panel 900..1060 x
+#           1560..2300 (centre)  -> rows 800..1440 from the bottom rule, then the heal panel's box from the centre rule
+#   recap:  the summary screen's cards, rows 330..1000 (centre), and its title band 200..330 (top: it hangs under the tabs)
+#   roster: legend select roster rows 0..600 x 0..700 (from source columns 0..933)
+LOW_ROWS = 800
+def view_low(img):
+    b = np.zeros_like(img); b[LOW_ROWS:] = img[ROWS_BOT[LOW_ROWS:]]
+    b[880:1080, 1500:2400] = img[ROWS_MID[880:1080], 1500:2400]
+    return b
+def view_recap(img):
+    b = np.zeros_like(img); b[330:1000] = img[ROWS_MID[330:1000]]; b[200:330] = img[ROWS_TOP[200:330]]; return b
+def view_roster(img):
+    b = np.zeros_like(img); b[:600, :700] = img[:600][:, COLS_ROSTER]; return b
+
 # ---------- image helpers ----------
 def blobs(mask, amin, amax):
     """Connected blobs -> [(cx, cy, area)] with amin <= area <= amax (bincount based: fast with many specks)."""
@@ -533,7 +558,7 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
         sel = []
         for v in tops:
             st43 = v is None
-            try: r = (legends43 if st43 else legends).read(view_top_once() if st43 else v)
+            try: r = (legends43 if st43 else legends).read(view_roster(img) if st43 else v)     # 4:3: height-scaled roster
             except Exception: r = None
             if r: sel.append(r)
         if len(sel) > 1:
@@ -545,6 +570,10 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
             except Exception: bz = None
             if bz: perf.setdefault('_bans', []).append((round(t, 2), bz))
             try: rc = None if d else pcs_recap.read(img)     # end-of-game summary: the player's real knocks (16:9)
+            except Exception: rc = None
+            if rc: perf.setdefault('_recap', []).append((round(t, 2), rc))
+        else:            # 4:3 stretched: the summary screen is pinned to the centre line (view_recap)
+            try: rc = None if d else pcs_recap.read(view_recap(img), pcs_recap.MARGIN43)
             except Exception: rc = None
             if rc: perf.setdefault('_recap', []).append((round(t, 2), rc))
         for v in ([] if d else tops):
@@ -588,7 +617,7 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
             for st in cands:
                 HUD.LOOSE = st
                 a = view_top_once() if st else img
-                rg = HUD.read_ring(a); pos, vel = HUD.read_dbg(a)
+                rg = HUD.read_ring(a); pos, vel = HUD.read_dbg43(img) if st else HUD.read_dbg(a)   # 4:3: overlay at render size
                 if rg or pos: hud = (st, a, rg, pos, vel); votes[st] += 1; break
             st = hud[0] if hud else (mode if mode is not None else votes[True] > votes[False])
             if hud:
@@ -598,15 +627,13 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
                                + (pos if pos else [None, None, None]) + [vel, bool(rg and rg['fine']), bool(rg and rg.get('pre'))])
             try: feed.read(view_top_once() if st else img, t)
             except Exception: pass
-            if not st:          # ranked: green '+N RP' feed lines and the victim's rank badge (16:9 only)
-                try: rpfeed.read(img, t)
-                except Exception: pass
+            try: rpfeed.read(view_top_once() if st else img, t)     # ranked: green '+N RP' feed lines, victim's rank badge
+            except Exception: pass
             try: perf.setdefault('_storm', []).append((round(t, 2), pcs_fights.read_storm(img)))   # ring damage: red screen edges
             except Exception: pass
-            if not st:          # ranked: the game's RP so far, under the rank emblem (16:9 only so far)
-                try: rp = pcs_ranked.panel_rp(img)
-                except Exception: rp = None
-                if rp is not None and not (hud and hud[2] and hud[2]['spec']): perf.setdefault('_rp', []).append((round(t, 2), rp))
+            try: rp = pcs_ranked.panel_rp(view_top_once() if st else img)    # ranked: the game's RP so far, under the rank emblem
+            except Exception: rp = None
+            if rp is not None and not (hud and hud[2] and hud[2]['spec']): perf.setdefault('_rp', []).append((round(t, 2), rp))
             # "N SQUADS LEFT" and the own stats strip under it: 4:3 stretched on the remapped top, with the stretched
             # readers (softer text: the game draws the HUD at its 4:3 render size)
             try: sq = (HUD.SquadsLeft43 if st else HUD.SquadsLeft).read(view_top_once() if st else img)
@@ -619,11 +646,10 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
             try: rng = HUD.RangePanel.read(view_top_once() if st else img)     # the Firing Range's settings box
             except Exception: rng = False
             if rng: perf.setdefault('_range', []).append(round(t, 2))
-            if not st:
-                if t - mm_at >= pcs_minimap.EVERY and not (hud and hud[2] and hud[2]['spec']):   # HUD minimap: position
-                    try: mm = pcs_minimap.grab(img)
-                    except Exception: mm = None
-                    if mm is not None: mm_at = t; perf.setdefault('_minimap', []).append((round(t, 2), mm))
+            if t - mm_at >= pcs_minimap.EVERY and not (hud and hud[2] and hud[2]['spec']):   # HUD minimap: position
+                try: mm = pcs_minimap.grab(view_top_once() if st else img)     # 4:3: at the top, squashed (view_top)
+                except Exception: mm = None
+                if mm is not None: mm_at = t; perf.setdefault('_minimap', []).append((round(t, 2), mm))
         lay = mode if mode is not None else votes[True] > votes[False]
         if (not d or bn) and t - emb_at >= EMBLEM_EVERY:     # playlist emblem, top right (pubs, Wildcard)
             emb_at = t
@@ -633,24 +659,25 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
                 try: em = HUD.ModeEmblem.read(view_top_once())
                 except Exception: em = None
             if em: perf.setdefault('_emblem', []).append((round(t, 2),) + em)
-        if not lay:      # squad cards (16:9 only so far)
-            try: cards = pcs_respawn.read_cards(img)
-            except Exception: cards = []
-            if cards: perf.setdefault('_cards', []).append((round(t, 2), cards, bool(hud[2]['spec']) if hud and hud[2] else None))
-            try: own_bar = pcs_bars.read_own(img); mate_bars = pcs_bars.read_mates(img, cards)    # shields, health, knocks
-            except Exception: own_bar, mate_bars = None, []
-            if own_bar or mate_bars:
-                perf.setdefault('_bars', []).append((round(t, 2), own_bar, mate_bars, bool(hud[2]['spec']) if hud and hud[2] else None))
-            if not d:                                                       # own HUD only (no map, drop or select)
-                try: us = pcs_usage.read(img, t, perf)                   # heal panel, ult and tactical icons
-                except Exception: us = None
-                if us: perf.setdefault('_usage', []).append(us)
-                try: am = pcs_ammo.read(img, t)                         # ammo in hand, heals carried
-                except Exception: am = None
-                if am: perf.setdefault('_ammo', []).append(am)
-                try: iv = pcs_inventory.read(img, t)                    # inventory screen open (Tab): what the player carries
-                except Exception: iv = None
-                if iv: perf.setdefault('_inventory', []).append(iv)
+        low = view_low(img) if lay else img     # 4:3 stretched: bottom HUD (cards, bars, abilities) + heal panel
+        # squad cards
+        try: cards = pcs_respawn.read_cards(low)
+        except Exception: cards = []
+        if cards: perf.setdefault('_cards', []).append((round(t, 2), cards, bool(hud[2]['spec']) if hud and hud[2] else None))
+        try: own_bar = pcs_bars.read_own(low); mate_bars = pcs_bars.read_mates(low, cards)    # shields, health, knocks
+        except Exception: own_bar, mate_bars = None, []
+        if own_bar or mate_bars:
+            perf.setdefault('_bars', []).append((round(t, 2), own_bar, mate_bars, bool(hud[2]['spec']) if hud and hud[2] else None))
+        if not d:                                                       # own HUD only (no map, drop or select)
+            try: us = pcs_usage.read(low, t, perf)                   # heal panel, ult and tactical icons
+            except Exception: us = None
+            if us: perf.setdefault('_usage', []).append(us)
+            try: am = None if lay else pcs_ammo.read(img, t)        # ammo in hand, heals carried (16:9 only)
+            except Exception: am = None
+            if am: perf.setdefault('_ammo', []).append(am)
+            try: iv = None if lay else pcs_inventory.read(img, t)   # inventory screen open (Tab): what the player carries (16:9 only)
+            except Exception: iv = None
+            if iv: perf.setdefault('_inventory', []).append(iv)
         if mode is None and max(votes.values()) >= 3 and min(votes.values()) == 0:
             mode = votes[True] > votes[False]
             if not quiet: print(f'  layout: {"4:3 stretched" if mode else "16:9"}', flush=True)

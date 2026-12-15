@@ -740,10 +740,26 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   stretched view only; while nothing is known in a chunk (votes tied) both views are read and the select read whose
   named slots score higher wins (the 16:9 reader "reads" a stretched roster with slots misplaced); a stretched banner
   read must name its mode or map then. 16:9 recordings: identical scans (4 recordings, 18 games, every field of
-  scan.json and feed.json). Checked on synthetic stretched copies only (`tools/stretch43.py`; no real 4:3 recording
-  on the coach's PC): per keyframe never a wrong number for own stats (2 recordings, ~2,400 keyframes), squads 1 wrong
+  scan.json and feed.json). Checked then on synthetic stretched copies only (`tools/stretch43.py`): the legend select
+  part was wrong on real footage (see "4:3 stretched, real recording"): per keyframe never a wrong number for own stats (2 recordings, ~2,400 keyframes), squads 1 wrong
   read (a higher count, ignored by the timeline). Not done: 16:10 (1728 x 1080) stretched, the RP panel / RP lines,
   minimap, squad cards, bars and heals (bottom band) on stretched recordings.
+- **4:3 stretched, real recording** (16 Dec 2026, the coach's 15 Dec 20:42 session: Apex 1280 x 960 stretched, recorded
+  2560 x 1440; the only real 4:3 footage so far, 3 ranked Storm Point games). The game files' rules hold (pcs-next
+  research note 13): top HUD x unchanged, y x 0.75 from the top (`view_top`, also the minimap: at the top, not 180
+  design units lower); bottom HUD (squad cards, own bars, abilities) y x 0.75 from the bottom, heal panel and the
+  summary screen's cards from the centre line, the summary's title band from the top (`view_low`, `view_recap`).
+  Exceptions: the legend select roster is scaled by the screen's height (same rows as 16:9, x distances x 4/3:
+  `view_roster`; the old squashed guess never found it, so main found 1 game of 3), and the debug overlay is engine text
+  at the render size (12.79 px per character, POS glyphs from row 74, VEL from 108; `read_dbg43`, glyphs `dbg43` from
+  that recording; with adaptive resolution the text size changes now and then: those frames read nothing). The 16:9
+  readers run on these views: legend select (`Legends43`), recap (`pcs_recap.read(view, MARGIN43)`: 8 / 6 / 9 lead by
+  only 0.03..0.04 once the rows are scaled back up), minimap, landing (POS), squad cards, own bars and knocks, heals and
+  abilities, RP panel and RP feed lines. `SquadsLeft43` drops white specks under 8 px (the plate's checker pattern);
+  `OwnStats43` adds the shapes of the dev games (`strip43`) to the softened 16:9 ones. Still 16:9 only: ammo, inventory,
+  legend bans. Check set `pcs-handoff\checkset\checkset-43.json` (games 1-2 dev, game 3 held, split before tuning;
+  `tools/check_set.py score ... --video <folder> --layout 4:3`); numbers in the PR (one session only). 16:9 scans
+  unchanged (every field of scan.json / feed.json on a 2 h recording; all readers on both region caches).
 - **Own stats**: `pcs_hud.OwnStats` reads the recording player's kills, assists, team assists (reader key `knocks`:
   legacy name) and damage from the strip under the squads counter. Nothing there is at a fixed place (plates come and
   go, the group shifts left as numbers grow, pubs has no team assists plate and smaller kills / assists digits): the strip is cut into white shapes (brighter than the
