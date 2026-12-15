@@ -39,7 +39,7 @@ REC_FIELDS = ("folder", "keep_days", "max_gb", "bitrate_mbps", "game_audio", "au
               "mic_audio", "mic_device", "send_mic", "share_tracks", "share_clips", "transcript_consent", "share_asked",
               "transcript_asked",
               "hk_mute_game", "hk_mute_discord", "hk_mute_mic", "hk_mark", "hk_sounds", "hk_sound_volume",
-              "yt_enabled", "yt_privacy", "yt_audio", "yt_scrims_only", "yt_gap_min",
+              "yt_enabled", "yt_privacy", "yt_audio", "yt_scrims_only", "yt_eec_verified", "yt_gap_min",
               "yt_when", "night_from", "night_to", "night_idle_min", "night_shutdown",
               "yt_team", "yt_wait_eec", "yt_wait_eec_h", "nogame_keep_h",
               "min_record_min", "hl_chain_s", "hl_multi_min", "hl_double_s",

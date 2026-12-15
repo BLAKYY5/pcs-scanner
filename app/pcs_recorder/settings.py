@@ -94,6 +94,7 @@ class Settings:
     yt_privacy: str = "unlisted"                       # unlisted | private
     yt_audio: str = "game"                             # game | mix (game + Discord + mic, needs comms_consent)
     yt_scrims_only: bool = True                        # skip blocks without a scrim game (ranked, pubs)
+    yt_eec_verified: bool = True                       # by itself only scrims the scan saw AND the EEC lobby matches
     yt_gap_min: int = 45                               # recordings closer than this belong to the same block
     yt_since: float = 0.0                              # only blocks recorded after upload was turned on
     yt_team: str = "PCS"                               # team name in titles and descriptions
