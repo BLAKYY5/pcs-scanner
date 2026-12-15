@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Python packages (the scanner's own: numpy, scipy, pillow)
+      - name: Install Python packages (the scanner's own - numpy, scipy, pillow)
         run: python -m pip install numpy==2.2.6 scipy==1.15.3 pillow==11.3.0
 
       # The same BtbN build as build.yml (FFMPEG_TAG), its Linux file, checked by SHA-256.
