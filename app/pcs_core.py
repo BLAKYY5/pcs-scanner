@@ -36,57 +36,84 @@ def save_settings(): json.dump(SETTINGS, open(SETTINGS_F, 'w', encoding='utf-8')
 # ---------------- log (never a password in it) ----------------
 # The OBS remote-control library logs its connection settings, password included, at INFO ("Connecting with
 # parameters: ... password='...'"). Up to 1.10.10 that went to app.log. Now: that library logs warnings only, every
-# line is passed through redact() on its way to the file, and lines already written are cleaned at start.
+# line (its message, its Python traceback and stack) is passed through redact() on its way to the file, and lines
+# already written are cleaned at start. What redact() hides: pcs_recorder/redaction.py (shared with crash reports).
 LOG_F = os.path.join(DATA, 'app.log')
 import re as _re
-_SECRET = _re.compile(r"""(password\s*[=:]\s*)('[^']*'|"[^"]*"|[^\s,;)'"]+)""", _re.IGNORECASE)
-
-_HUBSECRET = _re.compile(r"pcsi?_[A-Za-z0-9_-]{43}")
+from pcs_recorder import redaction as _redaction
 
 def redact(text):
-    """password=... / password: ... values replaced by ***; a hub key or invite code (pcs_… / pcsi_…) too."""
-    return _HUBSECRET.sub('pcs_***', _SECRET.sub(r'\1***', text))
+    """Keys, invite codes, passwords, tokens, e-mails, IP addresses, hosts, Discord names, device names… taken out
+    (pcs_recorder/redaction.py)."""
+    return _redaction.redact(text)
 
 class RedactFilter(logging.Filter):
+    """Cleans each record before any handler writes it: message, exception text (exc_info) and stack (stack_info)."""
     def filter(self, record):
-        try: msg = record.getMessage()
-        except Exception: return True
-        clean = redact(msg)
-        if clean != msg: record.msg, record.args = clean, None
+        try: _redaction.clean_record(record)
+        except Exception: pass
         return True
 
+class RedactFormatter(logging.Formatter):
+    """The whole formatted line cleaned again (catches what a filter can't: text added by the formatter)."""
+    def format(self, record):
+        return redact(super().format(record))
+
+def _scrub_mark(path):
+    return path + '.redacted'
+
 def scrub_log(path=None):
-    """Clean password values out of a log written by an older version. The file is rewritten next to itself and
-    swapped in one step; if another program holds it open (Windows refuses the swap), it is left as it is and
-    tried again at the next start. -> number of lines cleaned."""
+    """Clean every secret redact() knows out of a log written by an older version (the whole file, not only lines
+    with "password"). The file is rewritten next to itself and swapped in one step; if another program holds it
+    open (Windows refuses the swap), it is left as it is and tried again at the next start. Once a file is clean,
+    a small mark (`app.log.redacted`: the cleaner's version) saves reading it again at each start: lines written
+    since were cleaned on their way in. -> number of lines cleaned."""
     path = path or LOG_F
-    tmp = path + '.scrub'
+    tmp, mark = path + '.scrub', _scrub_mark(path)
     try:
         with open(path, 'rb') as f: data = f.read()
     except OSError:
         return 0
-    if b'password' not in data.lower(): return 0
-    lines, n = data.decode('utf-8', errors='surrogateescape').splitlines(keepends=True), 0
-    for i, ln in enumerate(lines):
-        if 'password' in ln.lower():
-            clean = redact(ln)
-            if clean != ln: lines[i], n = clean, n + 1
-    if not n: return 0
     try:
-        with open(tmp, 'wb') as f: f.write(''.join(lines).encode('utf-8', errors='surrogateescape'))
-        os.replace(tmp, path)
+        with open(mark, encoding='utf-8') as f: done = json.load(f)
+        if done.get('v') == _redaction.VERSION and len(data) >= int(done.get('size', 0)): return 0
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    lines, out, n = data.decode('utf-8', errors='surrogateescape').splitlines(keepends=True), [], 0
+    for i in range(0, len(lines), 400):                       # in pieces: each rule runs only where it may apply
+        part = lines[i:i + 400]
+        text = ''.join(part)
+        clean = redact(text)
+        if clean != text:
+            new = clean.splitlines(keepends=True)
+            n += sum(a != b for a, b in zip(part, new)) if len(new) == len(part) else len(part)
+        out.append(clean)
+    clean = ''.join(out)
+    if n:
+        try:
+            with open(tmp, 'wb') as f: f.write(clean.encode('utf-8', errors='surrogateescape'))
+            os.replace(tmp, path)
+        except OSError:
+            try: os.remove(tmp)
+            except OSError: pass
+            return 0
+    try:
+        with open(mark, 'w', encoding='utf-8') as f: json.dump({'v': _redaction.VERSION, 'size': len(clean.encode('utf-8', errors='surrogateescape'))}, f)
     except OSError:
-        try: os.remove(tmp)
-        except OSError: pass
-        return 0
+        pass
     return n
+
+LOG_FORMAT = '%(asctime)s %(levelname)s %(name)s: %(message)s'
 
 def setup_logging():
     if not any(a in sys.argv for a in ('--scan', '--finish-update', '--selftest')):
         scrub_log()                                            # before the log is opened by this process
-    logging.basicConfig(filename=LOG_F, level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
+    logging.basicConfig(filename=LOG_F, level=logging.INFO, format=LOG_FORMAT)
     for h in logging.getLogger().handlers:
         if not any(isinstance(f, RedactFilter) for f in h.filters): h.addFilter(RedactFilter())
+        if not isinstance(h.formatter, RedactFormatter):
+            fmt = h.formatter
+            h.setFormatter(RedactFormatter(fmt._fmt if fmt else LOG_FORMAT, fmt.datefmt if fmt else None))
     logging.getLogger('obsws_python').setLevel(logging.WARNING)
 setup_logging()
 

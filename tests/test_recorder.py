@@ -4965,6 +4965,133 @@ def test_crash_redaction():
         _crash_teardown()
 
 
+_INVITE_T = "pcsi_" + "Inv1te" * 7 + "x"                 # 43 characters after pcsi_, like the hub's codes
+_KEY_T = "pcs_" + "K3yz" * 10 + "abc"
+
+
+def test_redaction_is_shared():
+    """app.log (pcs_core.redact) and crash reports (crash.redact) use one cleaner: pcs_recorder/redaction.py."""
+    import re as _re
+    from pcs_recorder import crash, redaction
+    assert crash._PATTERNS is redaction.PATTERNS
+    for line in (f"key {_KEY_T} invite {_INVITE_T}", "GET http://192.168.1.20:8420/api/x", "plain line 1.15.0"):
+        assert crash.redact(line) == redaction.redact(line), line
+    src = (Path(__file__).resolve().parent.parent / "app" / "pcs_core.py").read_text(encoding="utf-8")
+    assert "_redaction.redact(text)" in src and not _re.search(r"^_SECRET\s*=", src, _re.M)     # no second list
+
+
+def test_redaction_keys_invites_and_secrets():
+    """Hub keys and invite codes (pcsi_, missed by crash reports before), tokens and password values."""
+    from pcs_recorder import crash, redaction as R
+    for text in (f"invite {_INVITE_T} used", f"http://h:8420/join#code={_INVITE_T}", f"Bearer {_KEY_T}",
+                 f"key={_KEY_T}", f'{{"code": "{_INVITE_T}"}}'):
+        for out in (R.redact(text), crash.redact(text), "\n".join(crash.clean_lines([text]))):
+            assert _INVITE_T not in out and _KEY_T not in out, (text, out)
+    assert R.redact(f"x {_INVITE_T} y") == "x pcsi_<code> y" and R.redact(f"x {_KEY_T}") == "x pcs_<key>"
+    # long lower-case names are not keys
+    assert R.redact("module pcs_recorder_teamtracks_download_thing") == "module pcs_recorder_teamtracks_download_thing"
+    assert R.redact("password: 'hunter22' and api_key=abc123") == "password: *** and api_key=***"
+
+
+def test_redaction_ip_addresses():
+    """IP addresses are masked by kind (home network, Tailscale, other) with a short stable tag; 127.0.0.1,
+    localhost and ::1 stay readable."""
+    import re as _re
+    from pcs_recorder import redaction as R
+    out = R.redact("lan 192.168.1.20:4466, 10.0.0.5 and 172.16.3.4; tailscale 100.101.102.103:8420; public 8.8.8.8.")
+    for ip in ("192.168.1.20", "10.0.0.5", "172.16.3.4", "100.101.102.103", "8.8.8.8"):
+        assert ip not in out, (ip, out)
+    assert _re.search(r"lan-ip#[0-9a-f]{4}:4466,", out) and _re.search(r"ts-ip#[0-9a-f]{4}:8420", out), out
+    assert _re.search(r"public ip#[0-9a-f]{4}\.$", out), out
+    assert R.redact("a 192.168.1.20 b")[2:-2] == R.redact("c 192.168.1.20 d")[2:-2]     # same address, same tag
+    assert R.redact("192.168.1.20") != R.redact("192.168.1.21")                   # still told apart
+    for v6 in ("fe80::1c2b:3a4d%12", "2001:4860:4860::8888", "fd7a:115c:a1e0:ab12::5"):
+        assert v6.split("%")[0] not in R.redact(f"addr {v6} x"), v6
+    assert "ts-ip#" in R.redact("[fd7a:115c:a1e0::5]:8420")
+    keep = "http://127.0.0.1:4466 localhost:8420 ws://localhost:4466 [::1]:80 bind 0.0.0.0:8420 127.0.0.1"
+    assert R.redact(keep) == keep
+
+
+def test_redaction_hosts_in_links():
+    """The host of a link is masked (the team hub's own host as <hub>), scheme, port and path kept; public services
+    the app uses stay readable; host='…' in Python errors and *.ts.net names are masked too."""
+    import re as _re
+    from pcs_recorder import redaction as R
+    R.remember_host("https://hub.ourteam-example.gg")
+    out = R.redact("GET https://hub.ourteam-example.gg:443/api/scans?x=1 -> 200")
+    assert out == "GET https://<hub>:443/api/scans?x=1 -> 200", out
+    out = R.redact("HTTPSConnectionPool(host='hub.ourteam-example.gg', port=443): Max retries exceeded with url: /api/crash")
+    assert "ourteam" not in out and "host='<hub>'" in out and "url: /api/crash" in out, out
+    out = R.redact("wss://other-site.net/watch/abc and Failed to resolve 'other-site.net'")
+    assert "other-site" not in out and _re.search(r"wss://host#[0-9a-f]{4}/watch/abc", out), out
+    out = R.redact("http://pcs-hub.tail1234.ts.net:8420/x and pcs-hub.tail1234.ts.net")
+    assert "tail1234" not in out and ":8420/x" in out, out
+    out = R.redact("http://someone:pw@pcs-box:8420/api")
+    assert "someone" not in out and "pw@" not in out and out.endswith(":8420/api"), out
+    keep = ("https://github.com/BLAKYY5/pcs-scanner/releases/latest https://api.github.com/repos/x "
+            "https://www.googleapis.com/upload/youtube/v3 https://youtu.be/abc https://huggingface.co/x")
+    assert R.redact(keep) == keep
+
+
+def test_redaction_discord_and_devices():
+    """Discord names (window titles OBS logs, name= values) are masked; audio device names become a short stable
+    tag (dev#a1b2) so different devices can still be told apart; "Default" stays."""
+    import re as _re
+    from pcs_recorder import redaction as R
+    for title in ("@blakey_fr - Discord", "#scrims | Project Conquerors - Discord"):
+        out = R.redact(f"\twindow: {title}:Chrome_WidgetWin_1:Discord.exe")
+        assert "blakey" not in out and "scrims" not in out and "<discord-name> - Discord:Chrome_WidgetWin_1" in out, out
+    out = R.redact("discord username='Blakey#1234' display_name=Coachy nick: Bob")
+    assert "Blakey" not in out and "Coachy" not in out and "Bob" not in out, out
+    a = R.redact("\tdevice name: Microphone (Blue Yeti)")
+    b = R.redact("WASAPI: Device 'Microphone (Blue Yeti)' [48000 Hz] initialized")
+    c = R.redact("\tdevice name: Headset Microphone (Arctis 7 Chat)")
+    ta, tb, tc = (_re.search(r"dev#[0-9a-f]{4}", x).group(0) for x in (a, b, c))
+    assert ta == tb != tc and "Yeti" not in a + b and "Arctis" not in c, (a, b, c)
+    assert b.endswith("' [48000 Hz] initialized") and a == "\tdevice name: " + ta
+    assert R.redact("\tdevice name: Default") == "\tdevice name: Default"
+    assert R.tag("dev", "Microphone (Blue Yeti)") == ta                       # same name, same tag, any day / PC
+    assert R.redact("\tdevice id: {0.0.1.00000000}.{1c7d0f4b-aaaa-bbbb-cccc-1234567890ab}") == \
+        "\tdevice id: {0.0.1.00000000}.{1c7d0f4b-aaaa-bbbb-cccc-1234567890ab}"   # ids are not names: kept
+
+
+def test_redaction_keeps_useful_numbers():
+    """Not over-masked: versions, timestamps, durations, file sizes, ports, Windows / driver versions stay readable,
+    and cleaning twice changes nothing."""
+    from pcs_recorder import redaction as R
+    keep = ["2026-12-15 10:23:45,123 INFO recorder: Recording started (app 1.15.0, scanner v1.10.14)",
+            "12:00:00.000: [obs-websocket] port 4466, 59.94 fps, 2560x1440, 1:02:03 long",
+            "clip made: Apex Legends_2026.11.02-09.03.mp4 (1234.5 MB, 3.2 GB free), took 12.5 s",
+            "Windows 11 Pro 10.0.26200, driver 32.0.15.6094, OBS 30.2.3, Python 3.12.7, ffmpeg n7.1",
+            "encoder jim_av1_nvenc 12 Mb/s, capture window, hotkey ctrl+alt+m, 48000 Hz, -60.0 dBFS",
+            "File \"pcs_recorder\\core.py\", line 812, in tick", "std::bad_alloc Class::Method 0x7ff6a0b3"]
+    for line in keep:
+        assert R.redact(line) == line, (line, R.redact(line))
+    dirty = (f"key {_KEY_T} invite {_INVITE_T} http://hub.x-example.gg:8420/a 192.168.1.4 fe80::1 "
+             "\tdevice name: Mic (USB) WASAPI: Device 'Mic (USB)' window: @bob - Discord password=x mail a@b.org")
+    once = R.redact(dirty)
+    assert R.redact(once) == once, (once, R.redact(once))
+
+
+def test_crash_report_masks_network_and_devices():
+    """A crash report with an OBS log attachment: invite code, IPs, the hub's host and device names masked."""
+    crash, s, sent = _crash_setup(hub_url="https://hub.crash-example.gg")
+    try:
+        obs_lines = ["12:00:00.000: [win-wasapi: 'PCS Mic'] update settings:", "12:00:00.001: \tdevice name: Mic (Rode NT-USB)",
+                     "12:00:00.002: WASAPI: Device 'Mic (Rode NT-USB)' [48000 Hz] initialized",
+                     "12:00:00.003: window: @teammate - Discord:Chrome_WidgetWin_1:Discord.exe"]
+        assert crash.report("record_start", f"join failed http://100.80.1.2:8420/join#code={_INVITE_T}",
+                            f"ConnectionError: HTTPSConnectionPool(host='hub.crash-example.gg', port=443) {_INVITE_T}",
+                            [("OBS log", obs_lines)])
+        import json
+        text = json.dumps(sent[0])
+        for bad in (_INVITE_T, "100.80.1.2", "crash-example", "Rode", "teammate"):
+            assert bad not in text, (bad, text[:2000])
+        assert "dev#" in text and "ts-ip#" in text and "<hub>" in text, text[:2000]
+    finally:
+        _crash_teardown()
+
+
 def test_crash_report_contents_and_limits():
     """A report: kind, error, versions, Windows, GPU, context, the last 200 log lines (each cut), small in all."""
     import json
