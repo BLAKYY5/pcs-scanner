@@ -246,6 +246,8 @@ class TeamTracks:
                 return False
             if self.st.pop("no_hub_since", None) is not None:
                 self._save()
+            if self.st.get("refused_since") is not None:
+                self._no_hub("refused_since", "key refused")  # still refused: the copies go after NO_HUB_DAYS
             self.sync_sharing()
             self.sync_transcripts()
             self.cleanup()
@@ -294,6 +296,8 @@ class TeamTracks:
             self.next_try = self.now() + 300
         except hub.HubError as e:
             log.info("team tracks: %s", e)
+            if getattr(e, "status", 0) in (401, 403):     # key refused (revoked): as no key once it lasts
+                self._no_hub("refused_since", "key refused")
             self.next_try = self.now() + (REFUSED_WAIT_S if getattr(e, "status", 0) in (401, 403) else 900)
         except Exception:
             log.exception("team tracks")
@@ -342,6 +346,7 @@ class TeamTracks:
                     log.info("teammate's mic track downloaded for %s (%s)", stem, entry["player"])
                 rec["tracks"][sid] = entry
         rec["checked"] = self.now()
+        self.st.pop("refused_since", None)                # the key works again
         self._save()
         return rec
 
@@ -401,8 +406,14 @@ class TeamTracks:
 
     @staticmethod
     def _delete_copy(folder: Path, t: dict) -> bool:
-        f = folder / str(t.get("file") or "")
-        if not (TRACK_RE.fullmatch(f.name) and f.is_file()):
+        """Delete one teammate's copy: only a file named as this module names them, inside the team-tracks folder.
+        -> True when it is gone (or was never a file of ours: the entry is simply dropped)."""
+        name = str(t.get("file") or "")
+        if not TRACK_RE.fullmatch(name):
+            return True
+        root = base_dir().resolve()
+        f = (folder / name).resolve()
+        if root not in f.parents or not f.is_file():
             return True
         try:
             f.unlink()
@@ -410,12 +421,13 @@ class TeamTracks:
         except OSError:
             return False
 
-    def _no_hub(self) -> None:
-        """No hub address or no key: after NO_HUB_DAYS every teammate's copy here goes (the player left the team)."""
+    def _no_hub(self, mark: str = "no_hub_since", why: str = "no team hub") -> None:
+        """No hub address or no key (or the key refused, `mark` "refused_since"): after NO_HUB_DAYS every teammate's
+        copy here goes (the player left the team)."""
         now = self.now()
-        since = self.st.get("no_hub_since")
+        since = self.st.get(mark)
         if since is None:
-            self.st["no_hub_since"] = now
+            self.st[mark] = now
             self._save()
             return
         if now - float(since) < NO_HUB_DAYS * 86400:
@@ -428,7 +440,7 @@ class TeamTracks:
                     rec["tracks"].pop(sid)
                     changed = True
         if changed:
-            log.info("teammates' mic tracks removed: no team hub for %d days", NO_HUB_DAYS)
+            log.info("teammates' mic tracks removed: %s for %d days", why, NO_HUB_DAYS)
             self._save()
 
     # ---------------------------------------------------------------- what the review player gets

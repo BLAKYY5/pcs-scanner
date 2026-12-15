@@ -252,8 +252,12 @@ def test_review_page_texts():
     assert "'banner picked up'" in js and "'banner crafted'" in js and "t('beacon') + at(r.beaconAt)" in js   # respawn steps
     assert "+ 480)" not in js and "r.gbPerHour + ' GB" not in js               # GB per hour: one formula (gbHour)
     assert "File missing" in js and "Video format not supported" in js
-    # the Ranked strip's third number: "Participation", only when the scan has it (pubs and scrims show no such plate)
-    assert "if (own.knocks != null) stats.push(v('knocks'" in js and "t('Participation')" in js and "t('Knocks')" not in js
+    # the Ranked strip's third number: "Team assists" (coach, 15 Dec 2026), only when the scan has it (pubs and scrims
+    # show no such plate); older scans carry it as 'participation' or only as 'knocks' (legacy name)
+    assert "['teamAssists', 'participation', 'knocks'].find(k => own[k] != null)" in js
+    assert "t('Team assists')" in js and "t('Participation')" not in js and "t('Knocks')" not in js
+    # legends: the scanner's keys are internal names; the review shows the public ones (nova = Horizon, overdrive = Axle)
+    assert "nova: 'Horizon'" in js and "overdrive: 'Axle'" in js and "madmaggie: 'Mad Maggie'" in js
 
 
 class _S:            # recorder settings stand-in
@@ -4632,7 +4636,8 @@ def test_review_talk_recording():
         assert "Close Apex" in t.why_not()
         r.current = None
         assert t.state()["tracks"] == ["voice", "mic"] and t.why_not() == ""
-        st0 = {"id": "s-1", "playing": False, "t": 10.0, "at": 999.0, "speed": 1, "gameKey": "g-1"}
+        st0 = {"id": "s-1", "playing": False, "t": 10.0, "at": 999.0, "speed": 1, "gameKey": "g-1", "recordOk": True,
+               "recordMissing": []}
         assert t.start("s-1", st0)["active"] and r.obs.readied == 1
         c = r.obs.obs.c
         assert c.calls[:3] == [("dir", str(talkmod.TALK_DIR)), ("param", "Output", "FilenameFormatting", talkmod.TALK_FILENAME), ("start",)]
@@ -4657,6 +4662,7 @@ def test_review_talk_recording():
         fake.upload_code = 200
         assert talkmod.send_pending(fake.url) == 2 and talkmod.pending_count() == 0
         assert b'name="track"' in fake.uploads[-1] and b"s-1" in fake.uploads[-1] and b'"g1": 16.0' in fake.uploads[-1]
+        assert b'name="recorded"' in fake.uploads[-1] and b"[[1000.0, 1010.0]]" in fake.uploads[-1]
         assert fake.calls[-1][3] == "Bearer " + GOOD_KEY and not list(talkmod.TALK_DIR.glob("*.m4a"))
         # refused by the hub (e.g. a player's key): kept here, not sent again and again
         t.start("s-1", st0)
@@ -4687,6 +4693,278 @@ def test_review_talk_recording():
     finally:
         reccore.extract_track = real_extract
         fake.stop()
+        _fresh_hub()
+        talkmod.save_pending([])
+
+
+def test_review_talk_only_while_everyone_agreed():
+    """Coach's decision 7 (15 Dec 2026): review talk is recorded only while every player in the session said yes to
+    the voice call being recorded (the hub's recordOk). Record pressed while someone hasn't: OBS waits; someone
+    without a yes joins: OBS pauses and the coach reads "Talk not recorded: <name> hasn't agreed"; he leaves or
+    agrees: it goes on. Paused time is not in the audio and the segments skip it. A hub that doesn't say = not
+    recorded. The app hears it from the hub's members pushes, at once."""
+    import threading
+    from pcs_recorder import core as reccore, settings as st, talk as talkmod
+    folder = TMP / "talkconsent"
+    s = st.Settings(folder=str(folder), comms_consent=True, discord_audio=True, mic_audio=True)
+
+    class Status:
+        def __init__(self, active):
+            self.output_active = active
+
+    class Client:
+        def __init__(self):
+            self.active, self.calls, self.cant_pause = False, [], False
+
+        def get_record_status(self):
+            return Status(self.active)
+
+        def set_record_directory(self, d):
+            pass
+
+        def set_profile_parameter(self, *a):
+            pass
+
+        def start_record(self):
+            self.active = True
+            self.calls.append("start")
+
+        def pause_record(self):
+            if self.cant_pause:
+                raise RuntimeError("pause not supported")
+            self.calls.append("pause")
+
+        def resume_record(self):
+            self.calls.append("resume")
+
+        def stop_record(self):
+            self.active = False
+            f = talkmod.TALK_DIR / "PCS talk 2026.12.15-20.00.00.mkv"
+            f.write_bytes(b"v" * 500)
+            self.calls.append("stop")
+
+            class R:
+                output_path = str(f)
+            return R()
+
+    class Obs:
+        def __init__(self):
+            self.obs, self.ready = type("I", (), {})(), True
+            self.obs.c = Client()
+
+        def ensure_ready(self):
+            pass
+
+    class Rec:
+        current, lock = None, threading.RLock()
+
+        def is_apex_running(self):
+            return False
+    r = Rec()
+    r.s, r.obs = s, Obs()
+    c = r.obs.obs.c
+    clock = [1000.0]
+    t = talkmod.Talk(r, clock=lambda: clock[0])
+    real_extract = reccore.extract_track
+    reccore.extract_track = lambda video, index, out: Path(out).write_bytes(b"a" * 100) and Path(out)
+    base = {"id": "s-1", "playing": True, "t": 0.0, "at": 1000.0, "speed": 1, "gameKey": "g-1"}
+
+    def st_(ok, missing=()):
+        return dict(base, recordOk=ok, recordMissing=list(missing))
+    try:
+        # the words the coach reads
+        assert talkmod.hold_reason(st_(True)) == ""
+        assert talkmod.hold_reason(st_(False, ["Zed"])) == "Talk not recorded: Zed hasn't agreed"
+        assert talkmod.hold_reason(st_(False, ["Moe", "Zed"])) == "Talk not recorded: Moe, Zed haven't agreed"
+        assert talkmod.hold_reason(base) == talkmod.OLD_HUB and talkmod.hold_reason(None) == talkmod.OLD_HUB
+        # Record pressed while Zed hasn't agreed: nothing recorded, OBS not even started
+        out = t.start("s-1", st_(False, ["Zed"]))
+        assert out["active"] and out["held"] == "Talk not recorded: Zed hasn't agreed" and not out["recording"]
+        assert c.calls == [] and t.status == out["held"]
+        t.consent(dict(st_(True), id="s-other"))                    # another session's news: ignored
+        assert c.calls == []
+        # Zed agrees (or leaves): OBS starts now
+        clock[0] = 1010.0
+        t.consent(st_(True))
+        assert c.calls == ["start"] and t.state()["recording"] and t.state()["held"] == "" and t.t0 == 1010.0
+        # Kai joins without a yes: paused; members pushes saying the same change nothing
+        clock[0] = 1020.0
+        t.consent(st_(False, ["Kai"]))
+        t.consent(st_(False, ["Kai"]))
+        assert c.calls == ["start", "pause"] and not t.state()["recording"]
+        assert t.state()["held"] == "Talk not recorded: Kai hasn't agreed"
+        # Kai leaves: goes on
+        clock[0] = 1050.0
+        t.consent(st_(True))
+        assert c.calls == ["start", "pause", "resume"] and t.state()["recording"] and t.status == "Recording talk"
+        clock[0] = 1060.0
+        made = t.stop(0.0)
+        # audio: 1010..1020 then 1050..1060 (the 30 s paused are not in it); game time follows the session's clock
+        assert made and made[0]["segments"] == [
+            {"a0": 0.0, "a1": 10.0, "g0": 10.0, "g1": 20.0, "speed": 1.0, "gameKey": "g-1"},
+            {"a0": 10.0, "a1": 20.0, "g0": 50.0, "g1": 60.0, "speed": 1.0, "gameKey": "g-1"}]
+        # when OBS wrote, in the hub's clock (offset 0 here): the hub checks it against its consent timeline
+        assert made[0]["recorded"] == [[1010.0, 1020.0], [1050.0, 1060.0]]
+        assert not t.active and t.state()["held"] == ""
+        talkmod.save_pending([])
+        # stopped while still waiting: nothing recorded, nothing sent
+        c.calls.clear()
+        t.start("s-1", st_(False, ["Zed"]))
+        assert t.stop(0.0) == [] and c.calls == [] and not t.active and talkmod.pending_count() == 0
+        # a hub that doesn't say who agreed: not recorded
+        t.start("s-1", base)
+        assert t.state()["held"] == talkmod.OLD_HUB and c.calls == []
+        t.stop(0.0)
+        # OBS can't pause: talk stops at once (what was said with everyone's yes is kept)
+        c.cant_pause = True
+        clock[0] = 2000.0
+        t.start("s-1", st_(True))
+        clock[0] = 2010.0
+        t.consent(st_(False, ["Zed"]))
+        assert c.calls == ["start", "stop"] and not t.active and t.status == "Talk not recorded: Zed hasn't agreed"
+        talkmod.save_pending([])
+
+        # the app hears it from the hub's members pushes: they reach the review talk at once
+        b = pcs_server.Backend(_Auto(str(TMP / "talkconsent-b")))
+
+        class FakeTalk:
+            active, sid, seen = True, "s-1", []
+
+            def consent(self, st, whole=True):
+                self.seen.append(("consent", st.get("recordOk"), st.get("recordMissing")))
+
+            def event(self, st):
+                self.seen.append(("event",))
+        ft = FakeTalk()
+        b.auto.rec.talk = ft
+        w = b.watch
+        w.sid, w.state = "s-1", st_(True)
+        w._apply({"type": "members", "members": {"Zed": {"recordCall": None}}, "recordOk": False, "recordMissing": ["Zed"]})
+        assert w.state["recordOk"] is False and w.state["recordMissing"] == ["Zed"] and w.state["members"]["Zed"]
+        assert ft.seen[0] == ("consent", False, ["Zed"])
+        w._apply({"type": "members", "members": {}, "recordOk": True, "recordMissing": []})
+        assert ("consent", True, []) in ft.seen and w.state["recordOk"] is True
+        w._apply({"type": "members", "members": {}})                # an older hub's push: last answer kept
+        assert w.state["recordOk"] is True
+    finally:
+        reccore.extract_track = real_extract
+        talkmod.save_pending([])
+
+
+def test_review_talk_pauses_when_the_hub_link_is_lost():
+    """The coach's websocket to the hub drops: his app can't know who joins meanwhile, so review talk pauses ("Talk
+    paused: connection to the hub lost"). Reconnecting alone doesn't resume it: the first session state after the
+    reconnect decides (someone hasn't agreed = stays paused with his name; everyone agreed = goes on)."""
+    import threading
+    from pcs_recorder import core as reccore, settings as st, talk as talkmod
+    hub = _fresh_hub()
+    fake = SessionHub()
+    auto = _Auto(str(TMP / "talklink"))
+    auto.s.hub_url = fake.url
+    b = pcs_server.Backend(auto)
+    srv = pcs_server.Server(b)
+    srv.start()
+
+    class Status:
+        def __init__(self, active):
+            self.output_active = active
+
+    class Client:
+        def __init__(self):
+            self.active, self.calls = False, []
+
+        def get_record_status(self):
+            return Status(self.active)
+
+        def set_record_directory(self, d):
+            pass
+
+        def set_profile_parameter(self, *a):
+            pass
+
+        def start_record(self):
+            self.active = True
+            self.calls.append("start")
+
+        def pause_record(self):
+            self.calls.append("pause")
+
+        def resume_record(self):
+            self.calls.append("resume")
+
+        def stop_record(self):
+            self.active = False
+            f = talkmod.TALK_DIR / "PCS talk 2026.12.15-21.00.00.mkv"
+            f.write_bytes(b"v" * 500)
+            self.calls.append("stop")
+
+            class R:
+                output_path = str(f)
+            return R()
+
+    class Obs:
+        def __init__(self):
+            self.obs, self.ready = type("I", (), {})(), True
+            self.obs.c = Client()
+
+        def ensure_ready(self):
+            pass
+
+    class Rec:
+        current, lock = None, threading.RLock()
+
+        def is_apex_running(self):
+            return False
+    r = Rec()
+    r.s = st.Settings(folder=str(TMP / "talklink"), comms_consent=True, discord_audio=True, mic_audio=True)
+    r.obs = Obs()
+    c = r.obs.obs.c
+    t = talkmod.Talk(r)
+    auto.rec.talk = t
+    real_extract = reccore.extract_track
+    reccore.extract_track = lambda video, index, out: Path(out).write_bytes(b"a" * 100) and Path(out)
+
+    def wait_for(cond, s=10):
+        end = time.time() + s
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return False
+    try:
+        hub.set_key(GOOD_KEY)
+        assert call(srv, "/api/watch/start", {"gameKey": "g-1"})[0] == 200
+        w = b.watch
+        assert wait_for(lambda: w.connected and w.me.get("role") == "coach")
+        fake.state = dict(fake.state, recordOk=True, recordMissing=[], rev=1)
+        fake.push({"type": "state", "state": fake.state})
+        assert wait_for(lambda: (w.state or {}).get("recordOk") is True)
+        code, ts, _ = call(srv, "/api/watch/talk", {"on": True})
+        assert code == 200 and ts["active"] and ts["recording"] and c.calls == ["start"], ts
+        # the hub link drops (Zed joins meanwhile, without a yes): paused at once
+        fake.state = dict(fake.state, recordOk=False, recordMissing=["Zed"], rev=2)
+        import socket
+        for s_ in list(fake.socks):
+            try:
+                s_.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            s_.close()
+        assert wait_for(lambda: c.calls == ["start", "pause"])
+        assert t.held == talkmod.LINK_LOST and call(srv, "/api/watch/talk")[1]["held"] == talkmod.LINK_LOST
+        # reconnected: the first state says Zed hasn't agreed: still paused, now with his name
+        assert wait_for(lambda: w.connected and t.held == "Talk not recorded: Zed hasn't agreed", 20)
+        assert c.calls == ["start", "pause"] and t.paused
+        # everyone agreed: goes on
+        fake.state = dict(fake.state, recordOk=True, recordMissing=[], rev=3)
+        fake.push({"type": "state", "state": fake.state})
+        assert wait_for(lambda: c.calls == ["start", "pause", "resume"]) and t.held == "" and not t.paused
+        t.stop(0.0)
+    finally:
+        reccore.extract_track = real_extract
+        srv.stop()
+        fake.stop()
+        b.watch.leave()
         _fresh_hub()
         talkmod.save_pending([])
 
@@ -4834,7 +5112,7 @@ def test_hub_backup_folder_rules():
         assert hubbackup.check_folder("  ") == "" and hubbackup.check_folder("E:\\PCS Hub backups") == "E:\\PCS Hub backups"
         hubbackup.system_drive = lambda: "E:"                  # Windows on E: -> no default there either
         assert hubbackup.default_folder(lambda p: True) == ""
-        for k in (0, 366, "x"):
+        for k in (0, 15, 366, "x"):
             try:
                 hubbackup.validate(None, k)
             except ValueError:
@@ -4843,6 +5121,30 @@ def test_hub_backup_folder_rules():
                 raise AssertionError(k)
     finally:
         hubbackup.system_drive = real
+
+
+def test_hub_backup_copies_kept_14_days_at_most():
+    """Coach's decision 8 (15 Dec 2026): deleted data leaves backups within 14 days. At most 14 copies, none dated 14
+    or more days before the newest; a higher "keep" saved by an older version counts as 14. Only pcs-hub-<8>.zip."""
+    from pcs_recorder import hubbackup
+    import tempfile
+    folder = Path(tempfile.mkdtemp(prefix="hb14-", dir=TMP))
+    for d in range(1, 31):                                        # 1..30 Nov 2026, one a day
+        (folder / f"pcs-hub-202611{d:02d}.zip").write_text("copy")
+    (folder / "pcs-hub-20260101.zip.bak").write_text("mine")
+    hubbackup.prune(folder, 30)
+    left = sorted(p.name for p in hubbackup.own_zips(folder))
+    assert left == [f"pcs-hub-202611{d:02d}.zip" for d in range(17, 31)], left
+    assert (folder / "pcs-hub-20260101.zip.bak").exists()
+    for p in folder.glob("pcs-hub-2026*.zip"):                     # gaps: the PC was off for weeks
+        p.unlink()
+    for d in ("20261001", "20261020", "20261125", "20261130"):
+        (folder / f"pcs-hub-{d}.zip").write_text("copy")
+    hubbackup.prune(folder, 14)
+    assert sorted(p.name for p in hubbackup.own_zips(folder)) == ["pcs-hub-20261125.zip", "pcs-hub-20261130.zip"]
+    b = hubbackup.HubBackup.__new__(hubbackup.HubBackup)
+    b.st = {"keep": 60}
+    assert b.keep == 14
 
 
 def test_hub_backup_download_skip_and_keep():
@@ -5547,6 +5849,53 @@ def test_team_tracks_withdrawn_copy_removed():
         assert not tt.tick() and got.is_file()
         clock["t"] += 2 * 86400
         assert not tt.tick() and not got.exists() and tt.for_recording(str(rec)) == []
+    finally:
+        fake.stop()
+        _fresh_hub()
+
+
+def test_team_tracks_refused_key_and_safe_delete():
+    """A key the hub keeps refusing (revoked) for NO_HUB_DAYS counts as no key: teammates' copies here are removed.
+    A state entry whose file name isn't one this module writes is dropped, never followed outside its folder."""
+    from pcs_recorder import retention, teamtracks
+    hub = _fresh_hub()
+    hub.set_key(GOOD_KEY)
+    shutil.rmtree(teamtracks.base_dir(), ignore_errors=True)
+    teamtracks.state_file().unlink(missing_ok=True)
+    folder = TMP / "ttrefused"
+    folder.mkdir(exist_ok=True)
+    rec = folder / "Apex Legends_2026.11.09-21.42.mp4"
+    rec.write_bytes(b"video")
+    fake = TeamHub(rec.stem)
+    s = _S(str(folder))
+    s.hub_url = fake.url
+    s.share_asked = s.share_tracks = s.comms_consent = s.mic_audio = s.send_mic = True
+    now = time.time()
+    idx = {"a": retention.Entry(str(rec), now - 3600, "uploaded")}
+    clock = {"t": now}
+    tt = teamtracks.TeamTracks(lambda: s, lambda: idx, lambda: None, now=lambda: clock["t"])
+    try:
+        assert tt.tick()
+        _tt_wait(tt)
+        got = teamtracks.base_dir() / rec.stem / "Zed-7.mic.m4a"
+        assert got.is_file()
+        # a crafted entry pointing outside: dropped, the outside file untouched
+        outside = TMP / "Zed-9.mic.m4a"
+        outside.write_bytes(b"mine")
+        assert tt._delete_copy(got.parent, {"file": "../../Zed-9.mic.m4a"}) and outside.read_bytes() == b"mine"
+        hub.set_key(BAD_KEY)                                              # the coach revoked the key
+        clock["t"] += 86400
+        assert tt.tick()
+        _tt_wait(tt)
+        assert got.is_file() and tt.st.get("refused_since")              # refused once: kept for now
+        clock["t"] += 5 * 86400
+        tt.tick()
+        _tt_wait(tt)
+        assert got.is_file()
+        clock["t"] += 3 * 86400                                           # refused for more than 7 days
+        tt.tick()
+        _tt_wait(tt)
+        assert not got.exists() and tt.for_recording(str(rec)) == []
     finally:
         fake.stop()
         _fresh_hub()
@@ -6751,6 +7100,44 @@ def test_settings_hotkey_sound_volume():
     fr = _i18n_tables()["fr"]
     assert fr["Hotkey sound"] and fr["Quiet"] and fr["Normal"]
 
+
+
+def test_player_buttons_on_picture():
+    """Theatre and Full screen buttons on the player itself, bottom right (coach, 15 Dec 2026): icons with a tooltip and an
+    aria-label through t(), keyboard reachable (real buttons), theatre remembered (pcs-theatre), full screen = the player
+    box (the video's own full-screen button stays hidden so drawings show)."""
+    web = Path(__file__).resolve().parent.parent / "app" / "web"
+    js = (web / "app.js").read_text(encoding="utf-8")
+    css = (web / "app.css").read_text(encoding="utf-8")
+    for k in ('id="pctl"', '<button type="button" class="pbtn" id="pTheatre">', '<button type="button" class="pbtn" id="pFull">',
+              "t('Theatre (T)')", "t('Normal view (T)')", "t('Full screen (F)')", "t('Exit full screen (F)')",
+              "b.setAttribute('aria-label', label)", "b.title = label", "'aria-pressed'",
+              "addEventListener('fullscreenchange', playerButtons)", "$('#pTheatre').onclick", "$('#pFull').onclick",
+              "controlslist=\"nofullscreen\"", "localStorage.setItem('pcs-theatre'", "p.requestFullscreen()"):
+        assert k in js, k
+    assert "else if (k === 't' || k === 'T') theatre();" in js and "else if (k === 'f' || k === 'F') fullScreen();" in js
+    for k in (".pctl{position:absolute;right:10px;bottom:", ".player:hover .pctl,.pctl:focus-within{opacity:1}",
+              ".pbtn:focus-visible"):
+        assert k in css, k
+    fr = _i18n_tables()["fr"]
+    for k in ("Theatre (T)", "Normal view (T)", "Full screen (F)", "Exit full screen (F)"):
+        assert fr.get(k), k
+
+
+def test_review_never_scrolls_the_page_by_itself():
+    """While a recording plays (and is being scanned) the page stayed put only in full screen: the Events list followed
+    the video with scrollIntoView, which also scrolled the whole window (coach, 15 Dec 2026). The list now scrolls
+    inside its own box only, and nothing on the poll or time-update path calls scrollIntoView."""
+    js = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
+    assert "scrollIntoView" not in js
+    i = js.index("function onTime(force)")
+    body = js[i:js.index("\n}\n", i)]
+    assert "keepInBox(body, best)" in body and "scrollTo" not in body
+    k = js.index("function keepInBox(box, el)")
+    assert "box.scrollTop" in js[k:js.index("\n}\n", k)]
+    i = js.index("async function poll()")
+    body = js[i:js.index("\n}\n", i)]
+    assert "renderReview" not in body and "scroll" not in body.lower()
 
 if __name__ == "__main__":
     try:

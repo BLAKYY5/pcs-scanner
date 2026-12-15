@@ -2815,9 +2815,13 @@ def test_squads_left_counter():
     o = games[0]["own"]
     assert (o["knocks"], o["knocksAt"], o["knocksLastRead"]) == (2, 50, 51), o
     assert (o["participation"], o["participationAt"], o["participationLastRead"]) == (2, 50, 51), o
+    # coach, 15 Dec 2026: the number is "team assists" (squad kills without the player); 'knocks' and 'participation'
+    # stay as legacy names with the same value
+    assert (o["teamAssists"], o["teamAssistsAt"], o["teamAssistsLastRead"]) == (2, 50, 51), o
     games = [{"tStart": 0.0, "drop": None, "map": "?", "select": {"tFirst": 0.0}}]
     SCAN.timeline(games, [], own=[(t, {"kills": 1, "damage": 300}) for t in (50, 51)])
     assert "participation" not in games[0]["own"] and "knocks" not in games[0]["own"]        # pubs: no third plate
+    assert "teamAssists" not in games[0]["own"]
 
 
 def test_game_end_time():
@@ -4342,6 +4346,10 @@ def test_check_set_scoring():
     assert "squadsLeft" in CS.table(res) and "miss damage" in CS.table(res)
     ex = Path(__file__).resolve().parent.parent / "tools" / "checkset_example.json"
     assert len(CS.load(str(ex))) >= 2
+    # the strip's third number: legacy field 'knocks' (old truth files) and 'teamAssists' score the same read
+    ta = CS.score([{"recording": "r.mp4", "t": 500, "knocks": 2, "teamAssists": 2}],
+                  lambda rec, t0, t1, readers: [(500.0, {"own": {"knocks": 2}})])
+    assert ta["knocks"]["nearOk"] == ta["teamAssists"]["nearOk"] == 1, ta
 
 
 def test_landing_place_broken_moon():
@@ -7629,6 +7637,98 @@ def test_start_checks_the_folder_first():
         assert len(sent) == 1, ascii([x.get("error") for x in sent])
     finally:
         _crash_teardown()
+
+
+def test_capture_fills_the_canvas():
+    """4:3 stretched (coach, 15 Dec 2026: the recording showed the picture cut off): the picture source is stretched over
+    the whole canvas (OBS bounds 'stretch', top left at 0, 0, no crop), right after it is made and again at every
+    recording start, for every capture choice. The canvas is the desktop's saved size, not the mode a game in
+    exclusive fullscreen switched the screen to."""
+    from pcs_recorder import obs as obsmod
+    from pcs_recorder import runtime
+    want = {"positionX": 0.0, "positionY": 0.0, "rotation": 0.0, "alignment": 5,
+            "boundsType": "OBS_BOUNDS_STRETCH", "boundsAlignment": 0, "boundsWidth": 2560.0, "boundsHeight": 1440.0,
+            "cropLeft": 0, "cropRight": 0, "cropTop": 0, "cropBottom": 0}
+    assert obsmod.canvas_transform(2560, 1440) == want
+
+    def prepared(capture, fail=False):
+        calls = []
+
+        class C:
+            def __getattr__(self, name):
+                def f(*a, **k):
+                    calls.append((name, a))
+                    if name == "get_scene_item_id":
+                        if fail:
+                            raise RuntimeError("no such item")
+                        return type("x", (), {"scene_item_id": 7})()
+                    if name == "get_scene_list":
+                        return type("x", (), {"scenes": []})()
+                    if name == "get_input_list":
+                        return type("x", (), {"inputs": []})()
+                    if name == "get_special_inputs":
+                        return type("x", (), {})()
+                return f
+        o = obsmod.OBS(settings.Settings(capture=capture))
+        o.c = C()
+        o.prepare(2560, 1440)
+        return o, calls
+    for capture in ("window", "game", "display"):
+        o, calls = prepared(capture)
+        names = [n for n, _ in calls]
+        made = next(i for i, (n, a) in enumerate(calls) if n == "create_input" and a[1] == obsmod.SOURCE)
+        fit = names.index("set_scene_item_transform")
+        assert fit > made, (capture, names)                          # fitted right after the source is made
+        assert calls[fit][1] == (obsmod.SCENE, 7, want), calls[fit]
+        assert calls[names.index("get_scene_item_id")][1] == (obsmod.SCENE, obsmod.SOURCE)
+        calls.clear()
+        assert o.fit_capture() is True and [n for n, _ in calls] == ["get_scene_item_id", "set_scene_item_transform"]
+    # OBS refusing never stops the setup or a recording
+    o, calls = prepared("window", fail=True)
+    assert "set_scene_item_transform" not in [n for n, _ in calls] and o.fit_capture() is False
+    assert obsmod.OBS(settings.Settings()).fit_capture() is False        # not prepared yet: nothing asked
+
+    # every recording start fits it again, before OBS starts recording
+    saved = (obsmod.newest_log, obsmod.log_size, obsmod.read_log)
+    obsmod.newest_log, obsmod.log_size, obsmod.read_log = lambda: None, lambda p=None: 0, lambda p=None, start=0: ""
+    try:
+        order = []
+
+        class O:
+            def fit_capture(self):
+                order.append("fit")
+                return True
+
+            def start(self):
+                order.append("start")
+
+            def recording(self):
+                return True
+        a = runtime.ObsAdapter(settings.Settings())
+        a.obs, a.ready = O(), True
+        a.start()
+        assert order == ["fit", "start"], order
+    finally:
+        obsmod.newest_log, obsmod.log_size, obsmod.read_log = saved
+
+    # canvas: the desktop's saved size wins over the size right now (Apex 4:3 in exclusive fullscreen = 1440 x 1080)
+    assert runtime.canvas_size((2560, 1440), (1440, 1080)) == (2560, 1440)
+    assert runtime.canvas_size((1920, 1080), (1728, 1080)) == (1920, 1080)
+    assert runtime.canvas_size((2560, 1440), (2560, 1440)) == (2560, 1440)    # 16:9: unchanged
+    assert runtime.canvas_size(None, (1920, 1080)) == (1920, 1080)
+    assert runtime.canvas_size((0, 0), (1920, 1080)) == (1920, 1080)
+    # desktop itself at 4:3 (driver stretch) on a 16:9 screen: 16:9 of the same height, else the next taller one
+    modes = [(1280, 960), (1440, 1080), (1920, 1080), (2560, 1440), (3840, 2160)]
+    assert runtime.canvas_size((1440, 1080), (1440, 1080), modes) == (1920, 1080)
+    assert runtime.canvas_size((1280, 960), (1280, 960), modes) == (1920, 1080)
+    assert runtime.canvas_size((1440, 1080), (1440, 1080), [(1024, 768), (1440, 1080)]) == (1440, 1080)  # 4:3 screen
+    assert runtime.canvas_size((2560, 1440), (2560, 1440), modes) == (2560, 1440)    # 16:9 desktop: never moved
+    assert runtime.canvas_size((1920, 1200), (1920, 1200), modes) == (1920, 1200)    # 16:10 screen: kept
+    if os.name == "nt":
+        d = runtime.desktop_mode()
+        assert d is None or (d[0] >= 640 and d[1] >= 360), d
+        w, h = runtime.screen_size()
+        assert w > 0 and h > 0
 
 
 def test_obs_start_failure_closes_obs():

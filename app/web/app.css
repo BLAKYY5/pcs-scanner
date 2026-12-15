@@ -398,3 +398,12 @@ input:disabled{opacity:.5}
 .gamelist{display:flex;flex-direction:column;gap:6px}
 .gamerow{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--line)}
 .gamerow .row{gap:6px}
+/* Theatre and Full screen on the picture, bottom right above the video's own bar (shown on hover or keyboard focus) */
+.pctl{position:absolute;right:10px;bottom:52px;display:flex;gap:4px;z-index:4;opacity:0;transition:opacity .15s}
+.player:hover .pctl,.pctl:focus-within{opacity:1}
+.pbtn{display:grid;place-items:center;width:34px;height:30px;padding:0;border:1px solid rgba(255,255,255,.14);border-radius:6px;background:rgba(10,10,9,.72);color:#f2efe8;cursor:pointer}
+.pbtn:hover{background:rgba(40,40,36,.9)}
+.pbtn:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+.pbtn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.pbtn[aria-pressed="true"]{color:var(--accent)}
+.player:fullscreen .pctl #pTheatre{display:none}

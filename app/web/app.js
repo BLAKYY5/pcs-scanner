@@ -597,7 +597,8 @@ function voiceName(s) {          /* the voice app recorded on track 2, as the pl
 }
 /* ---- one game's header: mode, map, squad, the player's own numbers, squads left (scanner 1.10.8+; older scans show less) */
 const MODES = {ranked: 'Ranked', pubs: 'Pubs', wildcard: 'Wildcard', scrim: 'Scrim'};
-const LEGENDS = {madmaggie: 'Mad Maggie'};
+// scanner keys are the game's internal names: shown by their public names (others: key capitalised). Keys stay in data.
+const LEGENDS = {nova: 'Horizon', madmaggie: 'Mad Maggie', overdrive: 'Axle', dummie: 'Dummy (Firing Range)'};
 const legendName = l => l ? (LEGENDS[l] || l[0].toUpperCase() + l.slice(1)) : '?';
 function squadText(g) {
   const sq = ((g.select && g.select.squad) || []).slice().sort((a, b) => a.slot - b.slot);
@@ -625,10 +626,12 @@ function gameHeadHTML(g, i, total) {
   const own = g.own, sl = g.squadsLeft || [], stats = [];
   if (own) {
     const v = (k, tip, label) => `<span class="gstat"${tip ? ` title="${esc(tip)}"` : ''}><small>${label || k[0].toUpperCase() + k.slice(1)}</small><b>${own[k] != null ? own[k] : '–'}</b></span>`;
-    // the strip's third number is "participation" (scans before it had that name only have 'knocks', same number);
+    // the strip's third number is "team assists" (squad kills the player did not take part in); older scans have it as
+    // 'participation' or only as 'knocks' (legacy name: this is team assists, not knocks), same number.
     // Ranked only: pubs and scrims show no such plate, so no column there
     stats.push(v('kills'), v('assists'));
-    if (own.knocks != null) stats.push(v('knocks', t("Ranked only: your squad's kills you took part in, without the kill or an assist"), t('Participation')));
+    const ta = ['teamAssists', 'participation', 'knocks'].find(k => own[k] != null);
+    if (ta) stats.push(v(ta, t("Ranked only: kills your squad made without you (no kill, no assist from you)"), t('Team assists')));
     stats.push(v('damage', own.damageSingleRead ? t('Read once, at the very end of the game') : ''));
   }
   const lv = livesOf(g);
@@ -870,7 +873,8 @@ async function renderReview(id) {
         <div class="player" id="player"><video id="vid" controls controlslist="nofullscreen" preload="metadata" src="/video/${d.id}?t=${encodeURIComponent(TOKEN)}"></video>
           <canvas class="ink" id="ink" hidden></canvas><div class="cnote" id="cnote" hidden></div>
           <div class="seen" id="seen" ${d.scan ? '' : 'hidden'}></div>
-          <div class="err" id="vidErr" hidden><div><h2 id="vidErrT">${t('This recording can\'t play here')}</h2><p class="muted" id="vidErrP"></p><button class="btn brand" id="vidOpen">${t('Open file')}</button></div></div></div>
+          <div class="err" id="vidErr" hidden><div><h2 id="vidErrT">${t('This recording can\'t play here')}</h2><p class="muted" id="vidErrP"></p><button class="btn brand" id="vidOpen">${t('Open file')}</button></div></div>
+          <div class="pctl" id="pctl"><button type="button" class="pbtn" id="pTheatre"></button><button type="button" class="pbtn" id="pFull"></button></div></div>
         <div class="card gamebar" id="gameBar" hidden></div>
         <div class="card coachbar" id="coachBar" hidden></div>
         <div class="card" style="margin-top:12px;padding:12px 16px 14px">
@@ -917,6 +921,10 @@ async function renderReview(id) {
   loadLevels(d.id);
   $('#rvFull').onclick = fullScreen;
   $('#rvTheatre').onclick = () => theatre(); theatre(theatreOn(), true);
+  // the same two on the picture itself, bottom right (a mouse click lets go of the focus: Space plays again)
+  $('#pTheatre').onclick = e => { theatre(); if (e.detail) e.currentTarget.blur(); };
+  $('#pFull').onclick = e => { fullScreen(); if (e.detail) e.currentTarget.blur(); };
+  playerButtons();
   setupInk(v);
   loadNotes(d.id);
   if (window.reviewExtras) reviewExtras(d, v);
@@ -942,6 +950,19 @@ function fullScreen() {           /* the player box, not the bare video: the coa
   const p = $('#player'); if (!p) return;
   document.fullscreenElement ? document.exitFullscreen() : p.requestFullscreen().catch(() => {});
 }
+/* the Theatre and Full screen buttons on the player (icons): their tooltip, label and icon follow the state */
+const PICON = {
+  theatre: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="1.5"/></svg>',
+  normal: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="7" width="14" height="10" rx="1.5"/></svg>',
+  full: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>',
+  exit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/></svg>'};
+function playerButtons() {
+  const set = (b, icon, label, pressed) => { if (!b) return; b.innerHTML = icon; b.title = label; b.setAttribute('aria-label', label); if (pressed != null) b.setAttribute('aria-pressed', pressed ? 'true' : 'false'); };
+  const r = $('.review'), on = !!(r && r.classList.contains('theatre')), fs = !!document.fullscreenElement;
+  set($('#pTheatre'), on ? PICON.normal : PICON.theatre, on ? t('Normal view (T)') : t('Theatre (T)'), on);
+  set($('#pFull'), fs ? PICON.exit : PICON.full, fs ? t('Exit full screen (F)') : t('Full screen (F)'));
+}
+document.addEventListener('fullscreenchange', playerButtons);
 /* theatre: the video across the whole window, the events / kill feed / drop panel below it (remembered) */
 function theatreOn() { try { return localStorage.getItem('pcs-theatre') === '1'; } catch (x) { return false; } }
 function theatre(on, quiet) {
@@ -949,6 +970,7 @@ function theatre(on, quiet) {
   if (on == null) on = !r.classList.contains('theatre');
   r.classList.toggle('theatre', on);
   const b = $('#rvTheatre'); if (b) { b.classList.toggle('brand', on); b.textContent = on ? t('Normal view') : t('Theatre'); }
+  playerButtons();
   if (quiet) return;
   try { localStorage.setItem('pcs-theatre', on ? '1' : '0'); } catch (x) {}
   fitInk(); drawSound();                    // the drawings follow the picture's new size at once
@@ -1120,6 +1142,12 @@ function dropHTML(g, i) {
     <div class="faint" style="font-size:12px;margin-top:4px">${t('Positions on the map as shown on the drop screen. Red = your squad.')}</div>
     <div class="pois">${rows.map(([k, v]) => `<div class="${v.ours ? 'ours' : ''}"><span${v.tip !== k ? ` title="${esc(v.tip)}"` : ''}>${esc(k)}${v.ours ? ' · ' + t('you') : ''}</span><span class="mono">${v.n > 1 ? t('{n} squads', {n: v.n}) : t('1 squad')}</span></div>`).join('')}</div>`;
 }
+/* scroll a list box so a row in it shows, never the page around it (the page moves only when the player scrolls) */
+function keepInBox(box, el) {
+  const b = box.getBoundingClientRect(), r = el.getBoundingClientRect();
+  if (r.top < b.top) box.scrollTop -= b.top - r.top;
+  else if (r.bottom > b.bottom) box.scrollTop += Math.min(r.bottom - b.bottom, r.top - b.top);
+}
 function onTime(force) {
   const v = $('#vid'); if (!v || !RV) return;
   const t = v.currentTime;
@@ -1132,7 +1160,9 @@ function onTime(force) {
   $$('[data-t]', body).forEach(el => { if (+el.dataset.t <= t + 0.25) best = el; });
   if (best !== onTime.last || force === true) {
     $$('.now', body).forEach(el => el.classList.remove('now'));
-    if (best) { best.classList.add('now'); if (!v.paused) best.scrollIntoView({block: 'nearest'}); }
+    // follow the list inside its own box only: moving the row into view the usual way moved the whole page too
+    // (coach, 15 Dec 2026: the page kept scrolling down by itself while a recording played, outside full screen)
+    if (best) { best.classList.add('now'); if (!v.paused) keepInBox(body, best); }
     onTime.last = best;
   }
 }
@@ -1956,7 +1986,7 @@ function hubBackupHTML(b) {
     <div class="form">
       <label class="field wide"><span>${t('Folder')}</span><input id="f-hub_backup_dir" type="text" value="${esc(b.folder)}" placeholder="E:\\PCS Hub backups" spellcheck="false">
         <small>${t('Empty = off. Not on C:. Only files named pcs-hub-&lt;date&gt;.zip are ever deleted here.')}</small></label>
-      <label class="field"><span>${t('Keep (copies)')}</span><input id="f-hub_backup_keep" type="number" min="1" max="365" value="${b.keep}"></label>
+      <label class="field"><span>${t('Keep (copies)')}</span><input id="f-hub_backup_keep" type="number" min="1" max="14" value="${b.keep}"></label>
       <div class="field wide hubfield"><span>${t('Last copy')}</span><div class="row"><span id="hb-last">${hubBackupLast(b)}</span>
         <button class="btn small" id="hb-copy" ${b.running || !b.folder ? 'disabled' : ''}>${t('Copy now')}</button></div></div>
     </div>`;
