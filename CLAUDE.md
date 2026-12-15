@@ -230,7 +230,13 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
 - **YouTube**: blocks = recordings less than `yt_gap_min` apart, one video per block per player, ffmpeg concat
   with stream copy, chapters per game. State in `youtube.json` keyed by the block's first recording.
   Sound (`game_sound_maps`): "Game only" = the game track; a recording without one ("Game sound" off) gets silence,
-  never track 1 (that is the voice app: teammates' voices on YouTube). "Game + comms" mixes every track.
+  never track 1 (that is the voice app: teammates' voices on YouTube). "Game + comms" mixes every track, but only
+  when everyone agreed (coach's decision 1, 15 Dec 2026): the uploader's own `record_call` yes, and for every game of
+  the block the hub's `GET /api/comms-consent?gameKey=` says `all` (game keys from `/api/db/timings` by recording file
+  name, `game_keys`; a scanned game without one = not known). Otherwise, also hub down / older hub (404), the video gets
+  game + the uploader's own mic (`game_sound_maps(..., "mic")`), never the voice app's track. `youtube.json` keeps
+  `sound` per block ({mode mix | mic, why own | hub | nogames | nokey | players, missing: names}; a recording of the block without a scanned game, or any player the hub lists for a game (his team, either roster) without a yes = the fallback); the queue shows "comms:
+  everyone agreed" / "your mic only: <names>", the description (`sound_line`) "Sound: game + team comms" / "game + my mic" ("my mic only" where game sound was off).
   Firing Range minutes are cut out (coach, 27 Nov 2026: "Yes, cut them") when a recording has games and scan
   `firingRange` stretches (`range_cuts`; older scans: no cut): never within 150 s before / 30 s after a game
   (`GAME_MARGIN_S`) or 60 s of a hand mark, pieces of 60 s or more; the next kept piece starts on the keyframe at or
