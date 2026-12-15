@@ -25,6 +25,11 @@ it on unseen games; decide the split before tuning). Any subset of fields per tr
   ranked                Legends.read: rank badges on the select screen (true / false)
   mode, map             Banner.read: the loading banner's mode key (ranked, wildcard, pubs) and map code (SP, ED...)
   ringReveal            Feed.read on that frame: a "<name> revealed the next ring on map" line is in the feed (true / false)
+  recapKills recapAssists recapKnocks recapDamage recapSurvival (seconds) recapRevives recapRespawns
+                        pcs_recap.read: the end-of-game summary screen, the recording player's (middle) card
+  recapPlacement recapSquadKills   pcs_recap.read: "SQUAD PLACED #n", "TOTAL KILLS WITH SQUAD n"
+  recapLeft recapRight  pcs_recap.read: a teammate's card, all its numbers ({kills, assists, knocks, damage,
+                        survival, revives, respawns}); correct only when every number is
 Two measures per truth: the read at the nearest keyframe, and 'any read within +-3 s' (more lenient: correct when
 one of the reads in the window gives the truth, read when any gives a value).
 The real truth files reference private recordings: keep them out of this repo (tools/checkset_example.json is a
@@ -47,6 +52,12 @@ FIELDS = {   # field -> (reader in region_cache.READERS, function(read value) ->
     'mode':       ('banner', lambda v: v.get('mode')),
     'map':        ('banner', lambda v: v.get('map')),
     'ringReveal': ('ringreveal', lambda v: bool(v)),
+    **{'recap' + f[0].upper() + f[1:]: ('recap', (lambda f: lambda v: v['cards'][1].get(f))(f))
+       for f in ('kills', 'assists', 'knocks', 'damage', 'survival', 'revives', 'respawns')},
+    'recapPlacement': ('recap', lambda v: v.get('placement')),
+    'recapSquadKills': ('recap', lambda v: v.get('squadKills')),
+    'recapLeft':  ('recap', lambda v: v['cards'][0] or None),
+    'recapRight': ('recap', lambda v: v['cards'][2] or None),
 }
 WINDOW = 3.0
 
@@ -84,10 +95,11 @@ def score(truths, reads_at, fields=None, window=WINDOW):
     return res
 
 def table(res):
-    lines = [f'{"field":11s} {"truths":>6s} | {"nearest keyframe":^19s} | {"any read within 3 s":^19s}',
-             f'{"":11s} {"":6s} | {"read":>8s} {"correct":>9s} | {"read":>8s} {"correct":>9s}']
+    w = max([11] + [len(f) for f in res])
+    lines = [f'{"field":{w}s} {"truths":>6s} | {"nearest keyframe":^19s} | {"any read within 3 s":^19s}',
+             f'{"":{w}s} {"":6s} | {"read":>8s} {"correct":>9s} | {"read":>8s} {"correct":>9s}']
     for f, r in res.items():
-        lines.append(f'{f:11s} {r["n"]:6d} | {r["nearRead"]:8d} {r["nearOk"]:9d} | {r["winRead"]:8d} {r["winOk"]:9d}')
+        lines.append(f'{f:{w}s} {r["n"]:6d} | {r["nearRead"]:8d} {r["nearOk"]:9d} | {r["winRead"]:8d} {r["winOk"]:9d}')
     for f, r in res.items():
         for m in r['misses']:
             lines.append(f'  miss {f} {m["recording"]} t={m["t"]}: truth {json.dumps(m["truth"])}, nearest '
@@ -115,17 +127,42 @@ def cache_reads(root=None):
         return out
     return reads_at
 
+def video_reads(roots):
+    """reads_at() backed by the recordings themselves (the scanner's own keyframes() around each truth): for readers
+    whose screen region is not in the region cache (the recap screen fills the middle of the picture)."""
+    import glob, region_cache as RC
+    import pcs_scan as S
+    files = {}
+    for r in roots:
+        for f in glob.glob(os.path.join(r, '**', '*'), recursive=True):
+            if f.lower().endswith(('.mp4', '.mkv')): files.setdefault(os.path.basename(f), f)
+    def reads_at(rec, t0, t1, readers):
+        path = files.get(rec)
+        if path is None: print(f'  no recording {rec}: its truths count as unread', flush=True); return []
+        out = []
+        for t, a in S.keyframes(path, max(0.0, t0), t1):
+            vals = {}
+            for r in readers:
+                try: vals[r] = RC.READERS[r][1](a)
+                except Exception: vals[r] = None
+            out.append((t, vals))
+        return out
+    return reads_at
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('cmd', choices=('score',))
     ap.add_argument('checkset')
     ap.add_argument('--cache', help='region cache root (default: $PCS_REGION_CACHE)')
+    ap.add_argument('--video', help='read the recordings themselves (folders searched for the file names, ";" between '
+                    'folders) instead of the region cache')
     ap.add_argument('--fields', help='only these fields, comma-separated')
     ap.add_argument('--split', help="only the truths with this 'split' value (e.g. dev, held)")
     a = ap.parse_args()
     fields = [f.strip() for f in a.fields.split(',')] if a.fields else None
     truths = [t for t in load(a.checkset) if not a.split or t.get('split') == a.split]
-    print(table(score(truths, cache_reads(a.cache), fields)))
+    reads = video_reads(a.video.split(';')) if a.video else cache_reads(a.cache)
+    print(table(score(truths, reads, fields)))
 
 if __name__ == '__main__':
     main()

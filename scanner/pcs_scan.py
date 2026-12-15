@@ -19,7 +19,7 @@ from scipy import ndimage
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pcs_hud as HUD
 import pcs_ring, pcs_respawn, pcs_bars, pcs_mapicons, pcs_fights, pcs_usage, pcs_minimap, pcs_ranked, pcs_ammo, pcs_highlights, pcs_inventory
-import pcs_bans
+import pcs_bans, pcs_recap
 
 VERSION = '1.15.0'
 HERE = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))  # bundled data when frozen (PCS Scanner app)
@@ -544,6 +544,9 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
             try: bz = bans.read_if(img, bool(sel))
             except Exception: bz = None
             if bz: perf.setdefault('_bans', []).append((round(t, 2), bz))
+            try: rc = None if d else pcs_recap.read(img)     # end-of-game summary: the player's real knocks (16:9)
+            except Exception: rc = None
+            if rc: perf.setdefault('_recap', []).append((round(t, 2), rc))
         for v in ([] if d else tops):
             st43 = v is None
             try: bn = (HUD.Banner43 if st43 else HUD.Banner).read(view_top_once() if st43 else v)
@@ -883,14 +886,14 @@ def scan_video(path, snap=None, workers=0, chunks=0, resume=None, total=None):
     out.sort(key=lambda r: r[0])
     labels = HUD.Labels(); events = []; samples = []; perf = {}; feed = []; rpc = []; rpl = []; rps = []; rank = []; squads = []; own = []
     rings = []; cards = []; icons = []; bars = []; storm = []; usage = []; minimap = []; emblem = []; ammo = []; inventory = []
-    bans = []; rng = []
+    bans = []; rng = []; recap = []
     for start, ev, sm, reps, pf in out:
         rng += pf.pop('_range', [])
         feed += pf.pop('_feed', []); rpc += pf.pop('_rp', []); rpl += pf.pop('_rpLines', []); rps += pf.pop('_rpSeen', []); rank += pf.pop('_rank', []); squads += pf.pop('_squads', []); own += pf.pop('_own', [])
         rings += pf.pop('_rings', []); cards += pf.pop('_cards', []); icons += pf.pop('_icons', []); bars += pf.pop('_bars', []); storm += pf.pop('_storm', [])
         usage += pf.pop('_usage', []); minimap += pf.pop('_minimap', []); emblem += pf.pop('_emblem', []); pf.pop('_usageMaskAt', None)
         ammo += pf.pop('_ammo', []); inventory += pf.pop('_inventory', [])
-        bans += pf.pop('_bans', [])
+        bans += pf.pop('_bans', []); recap += pf.pop('_recap', [])
         remap = {}
         for i, (rep, n) in enumerate(reps):
             gid = labels.id(rep); labels.n[gid] += n - 1; remap[i] = gid
@@ -910,6 +913,7 @@ def scan_video(path, snap=None, workers=0, chunks=0, resume=None, total=None):
     perf['_ammo'] = sorted(ammo, key=lambda r: r[0])
     perf['_inventory'] = sorted(inventory, key=lambda r: r['t'])
     perf['_bans'] = sorted(bans, key=lambda r: r[0])
+    perf['_recap'] = sorted(recap, key=lambda r: r[0])
     perf['_minimap'] = sorted(minimap, key=lambda r: r[0])
     perf['_emblem'] = sorted(emblem, key=lambda r: r[0])
     perf['_range'] = sorted(rng)
@@ -1229,7 +1233,7 @@ def main():
                  perf.pop('_emblem', []))
         skip = skip_windows(games)          # Wildcard games: their reads go before any reader works on them
         if skip:
-            for k in ('_rings', '_icons', '_cards', '_bars', '_minimap', '_usage', '_storm', '_ammo', '_inventory', '_bans', '_rp',
+            for k in ('_rings', '_icons', '_cards', '_bars', '_minimap', '_usage', '_storm', '_ammo', '_inventory', '_bans', '_recap', '_rp',
                       '_rpLines', '_rpSeen', '_feed'):
                 if k in perf: perf[k] = drop_skipped(perf[k], skip)
             own_reads = drop_skipped(own_reads, skip)
@@ -1307,6 +1311,8 @@ def main():
         except Exception as e: perf['ringMapError'] = f'{type(e).__name__}: {e}'[:200]
         try: pcs_bans.attach(games, perf.pop('_bans', []), HUD.STRETCH)    # legends banned before each game (Ranked Diamond+)
         except Exception as e: perf['bansError'] = f'{type(e).__name__}: {e}'[:200]
+        try: pcs_recap.attach(games, perf.pop('_recap', []))      # end-of-game summary: real knocks, damage, survival...
+        except Exception as e: perf['recapError'] = f'{type(e).__name__}: {e}'[:200]
         if skip:            # the skipped games: a minimal entry each, no sound cue of theirs
             games = [minimal(g) if skipped(g) else g for g in games]
             if isinstance((audio or {}).get('cues'), dict):
