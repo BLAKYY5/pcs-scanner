@@ -27,7 +27,9 @@ Lining the talk up with game time: a session is paused and seeked while people t
 recording is kept with a timeline of the session's state (playing, game time t at hub time at, speed, game);
 `segments()` turns them into [{a0, a1, g0, g1, speed, gameKey}] (audio a0..a1 = game time g0..g1; g0 == g1 =
 talk while paused at that moment). The hub keeps them with the audio (`POST /api/session-audio`). Time with the
-recording paused (`gaps`) is not in the audio: audio time skips it.
+recording paused (`gaps`) is not in the audio: audio time skips it. The upload also says when OBS wrote, in the hub's
+clock (`recorded`): the hub refuses a voice track recorded while its consent timeline says someone hadn't agreed
+(403 consent_gap: kept here, not sent again).
 """
 from __future__ import annotations
 
@@ -287,13 +289,17 @@ class Talk:
         made = []
         try:
             video = self._final(path)
-            segs = segments(self.timeline, self.t0, t1, offset, [tuple(g) for g in self.gaps])
+            gaps = [tuple(g) for g in self.gaps]
+            segs = segments(self.timeline, self.t0, t1, offset, gaps)
+            # when OBS wrote, in the hub's clock: the hub checks it against its consent timeline (voice track)
+            recorded = [[round(a + offset, 3), round(b + offset, 3)] for a, b, _ in spans(self.t0, t1, gaps)]
             order = self.rec.s.tracks()
             for t in self.tracks():
                 out = TALK_DIR / f"{self.sid}-{TRACK_KEYS[t]}.m4a"
                 from .core import extract_track
                 extract_track(str(video), order.index(t), out)
-                made.append({"session": self.sid, "track": TRACK_KEYS[t], "file": str(out), "segments": segs})
+                made.append({"session": self.sid, "track": TRACK_KEYS[t], "file": str(out), "segments": segs,
+                             "recorded": recorded})
             for p in {Path(path), video, Path(path).with_suffix(".mp4")}:
                 if p.parent == TALK_DIR:                 # only the temporary video this made
                     p.unlink(missing_ok=True)
@@ -376,13 +382,16 @@ def send_pending(url: str, stop=None) -> int:
         try:
             done = None
             if f.stat().st_size > hub.PART_FILE:      # big: in parts (Cloudflare's 100 MB limit), resumable
-                done = hub.send_in_parts(url, "session-audio", f, {"session": it["session"], "track": it["track"],
-                                                                    "segments": it["segments"]}, stop=stop)
+                fields = {"session": it["session"], "track": it["track"], "segments": it["segments"]}
+                if it.get("recorded"):
+                    fields["recorded"] = it["recorded"]
+                done = hub.send_in_parts(url, "session-audio", f, fields, stop=stop)
             if done is None:                         # small, or a hub before 0.6: one request
                 with open(f, "rb") as fh:
                     r = hub.request(url, "POST", "/api/session-audio", timeout=600,
                                     data={"session": it["session"], "track": it["track"],
-                                          "segments": json.dumps(it["segments"])},
+                                          "segments": json.dumps(it["segments"]),
+                                          **({"recorded": json.dumps(it["recorded"])} if it.get("recorded") else {})},
                                     files={"file": (f.name, fh, "audio/mp4")})
                 if r.status_code in REFUSED_CODES:   # the hub won't take it: kept on this PC, not asked again
                     log.warning("hub refused review talk %s: %s", f.name, r.status_code)

@@ -4466,6 +4466,7 @@ def test_review_talk_recording():
         fake.upload_code = 200
         assert talkmod.send_pending(fake.url) == 2 and talkmod.pending_count() == 0
         assert b'name="track"' in fake.uploads[-1] and b"s-1" in fake.uploads[-1] and b'"g1": 16.0' in fake.uploads[-1]
+        assert b'name="recorded"' in fake.uploads[-1] and b"[[1000.0, 1010.0]]" in fake.uploads[-1]
         assert fake.calls[-1][3] == "Bearer " + GOOD_KEY and not list(talkmod.TALK_DIR.glob("*.m4a"))
         # refused by the hub (e.g. a player's key): kept here, not sent again and again
         t.start("s-1", st0)
@@ -4606,6 +4607,8 @@ def test_review_talk_only_while_everyone_agreed():
         assert made and made[0]["segments"] == [
             {"a0": 0.0, "a1": 10.0, "g0": 10.0, "g1": 20.0, "speed": 1.0, "gameKey": "g-1"},
             {"a0": 10.0, "a1": 20.0, "g0": 50.0, "g1": 60.0, "speed": 1.0, "gameKey": "g-1"}]
+        # when OBS wrote, in the hub's clock (offset 0 here): the hub checks it against its consent timeline
+        assert made[0]["recorded"] == [[1010.0, 1020.0], [1050.0, 1060.0]]
         assert not t.active and t.state()["held"] == ""
         talkmod.save_pending([])
         # stopped while still waiting: nothing recorded, nothing sent
