@@ -2363,15 +2363,18 @@ def test_tailscale_state():
 
 
 def test_setup_card_page():
-    """Home's "Get set up" card: name, the choices (auto-record, mic sharing, transcripts: one screen, one line each),
-    hub; the join call; the choices go through /api/setup/choice. Done once both questions are answered."""
+    """Home's "Get set up" card: name, the choices (auto-record, mic sharing, voice call, transcripts: one screen, one
+    line each), hub; the join call; the choices go through /api/setup/choice. Done once the questions are answered."""
     js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
     setup = js[js.index("function setupHTML"):js.index("function wireSetup")]
-    order = [setup.index(t) for t in ("Your EEC name", "Your choices", "Record Apex by itself",
-                                      "Share mic tracks with my team", "Comms transcripts", "Join the team hub")]
+    full = setup[setup.index("if (setupHidden() || setupDone(st))"):]       # after the "One new question" card
+    order = [full.index(t) for t in ("Your EEC name", "Your choices", "Record Apex by itself",
+                                     "Share my mic with my team", "callChoiceHTML(st)", "Comms transcripts",
+                                     "Join the team hub")]
     assert order == sorted(order), order
     assert "/api/hub/join" in js and "/api/setup/choice" in js
-    assert "Only if your team agreed that comms are recorded" in setup and "TRANSCRIPT_HINT" in setup
+    share = js[js.index("const SHARE_HINT"):js.index("function setupHTML")]
+    assert "Only if your team agreed that comms are recorded" in share and "TRANSCRIPT_HINT" in setup
     hint = js[js.index("const TRANSCRIPT_HINT"):js.index("function transcriptState")]
     assert "own mic" in hint and "Coming later" not in js
     done = js[js.index("function setupDone"):js.index("function choiceHTML")]
