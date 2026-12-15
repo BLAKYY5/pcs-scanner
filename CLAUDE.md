@@ -329,7 +329,8 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   message, else 1 (`UI._pump_ms`).
 - **No secrets in app.log**: `obsws_python` logs its password at INFO; it is set to WARNING and every log line goes
   through `pcs_core.redact` (message, traceback and stack: `RedactFilter` + `RedactFormatter`). `scrub_log` cleans
-  a whole old log once at start (mark `app.log.redacted` = the cleaner's `VERSION`: bump it when the rules change);
+  a whole old log once at start (mark `app.log.redacted` = the cleaner's `VERSION`: bump it when the rules change;
+  a log over 50 MB keeps only its last 5 MB, cleaned);
   the obs-websocket password is renewed once (`obs.renew_password`, only while our OBS is closed). One cleaner for
   app.log and crash reports: `pcs_recorder/redaction.py` (keys, invite codes, tokens, e-mails, user folder, IPs
   except loopback, link hosts except public services, Discord names, device names as `dev#a1b2`).

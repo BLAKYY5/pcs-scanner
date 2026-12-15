@@ -62,24 +62,41 @@ class RedactFormatter(logging.Formatter):
 def _scrub_mark(path):
     return path + '.redacted'
 
+SCRUB_MAX = 50 * 1024 * 1024        # an old log over this size is not cleaned whole: only its end is kept (cleaned)
+SCRUB_KEEP = 5 * 1024 * 1024
+
 def scrub_log(path=None):
     """Clean every secret redact() knows out of a log written by an older version (the whole file, not only lines
-    with "password"). The file is rewritten next to itself and swapped in one step; if another program holds it
-    open (Windows refuses the swap), it is left as it is and tried again at the next start. Once a file is clean,
-    a small mark (`app.log.redacted`: the cleaner's version) saves reading it again at each start: lines written
-    since were cleaned on their way in. -> number of lines cleaned."""
+    with "password"). The file is rewritten next to itself, flushed to disk, and swapped in one step; if another
+    program holds it open (Windows refuses the swap), it is left as it is and tried again at the next start.
+    Once a file is clean, a small mark (`app.log.redacted`: the cleaner's version and the size) means it is not read
+    again at the next starts: lines written since were cleaned on their way in. A log over SCRUB_MAX is not read
+    whole (start-up must stay quick): its last SCRUB_KEEP are kept, cleaned, and the older part is dropped.
+    -> number of lines cleaned (or dropped)."""
     path = path or LOG_F
     tmp, mark = path + '.scrub', _scrub_mark(path)
     try:
-        with open(path, 'rb') as f: data = f.read()
+        size = os.path.getsize(path)
     except OSError:
         return 0
     try:
         with open(mark, encoding='utf-8') as f: done = json.load(f)
-        if done.get('v') == _redaction.VERSION and len(data) >= int(done.get('size', 0)): return 0
+        if done.get('v') == _redaction.VERSION and size >= int(done.get('size', 0)): return 0
     except (OSError, ValueError, TypeError, AttributeError):
         pass
+    big = size > SCRUB_MAX
+    try:
+        with open(path, 'rb') as f:
+            if big: f.seek(size - SCRUB_KEEP)
+            data = f.read()
+    except OSError:
+        return 0
     lines, out, n = data.decode('utf-8', errors='surrogateescape').splitlines(keepends=True), [], 0
+    if big:
+        lines = lines[1:]                                     # the first line was cut in the middle
+        out.append(f"{time.strftime('%Y-%m-%d %H:%M:%S')} INFO app: older lines of this log removed "
+                   f"({size >> 20} MB, too big to clean at start)\n")
+        n = 1
     for i in range(0, len(lines), 400):                       # in pieces: each rule runs only where it may apply
         part = lines[i:i + 400]
         text = ''.join(part)
@@ -88,24 +105,36 @@ def scrub_log(path=None):
             new = clean.splitlines(keepends=True)
             n += sum(a != b for a, b in zip(part, new)) if len(new) == len(part) else len(part)
         out.append(clean)
-    clean = ''.join(out)
+    clean = ''.join(out).encode('utf-8', errors='surrogateescape')
     if n:
         try:
-            with open(tmp, 'wb') as f: f.write(clean.encode('utf-8', errors='surrogateescape'))
+            with open(tmp, 'wb') as f:
+                f.write(clean)
+                f.flush()
+                os.fsync(f.fileno())                           # on disk before it replaces the old log
             os.replace(tmp, path)
         except OSError:
             try: os.remove(tmp)
             except OSError: pass
             return 0
     try:
-        with open(mark, 'w', encoding='utf-8') as f: json.dump({'v': _redaction.VERSION, 'size': len(clean.encode('utf-8', errors='surrogateescape'))}, f)
+        with open(mark, 'w', encoding='utf-8') as f: json.dump({'v': _redaction.VERSION, 'size': len(clean)}, f)
     except OSError:
         pass
     return n
 
+def _remember_hub():
+    """The team hub's host (from recorder.json) is known before the old log is cleaned, so it shows as <hub> there."""
+    try:
+        with open(os.path.join(DATA, 'recorder.json'), encoding='utf-8') as f: url = json.load(f).get('hub_url') or ''
+        if url: _redaction.remember_host(url)
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+
 LOG_FORMAT = '%(asctime)s %(levelname)s %(name)s: %(message)s'
 
 def setup_logging():
+    _remember_hub()
     if not any(a in sys.argv for a in ('--scan', '--finish-update', '--selftest')):
         scrub_log()                                            # before the log is opened by this process
     logging.basicConfig(filename=LOG_F, level=logging.INFO, format=LOG_FORMAT)

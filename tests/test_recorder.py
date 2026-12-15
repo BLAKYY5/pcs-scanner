@@ -5073,6 +5073,61 @@ def test_redaction_keeps_useful_numbers():
     assert R.redact(once) == once, (once, R.redact(once))
 
 
+def test_redaction_never_crosses_lines():
+    """(review 1) A quote left open, or a key at a line's end, never eats the next lines (CRLF and LF)."""
+    from pcs_recorder import redaction as R
+    for nl in ("\r\n", "\n"):
+        text = nl.join(["l1 ok", "l3 auth: 'hello", "l4 keep me", "l5 Apex's thing", "l6 end", "l7 password:",
+                        "l8 still here", 'l9 username="open', "l10 last"]) + nl
+        out = R.redact(text)
+        assert out.count(nl) == text.count(nl), repr(out)
+        for keep in ("l4 keep me", "l5 Apex's thing", "l6 end", "l8 still here", "l10 last"):
+            assert keep in out, (keep, repr(out))
+        assert "hello" not in out and "open" not in out, repr(out)
+    out = R.redact("a\r\n\tdevice name: Mic (CRLF Yeti)\r\nb\r\n")              # (review 5) device names in CRLF files
+    assert "Yeti" not in out and out.count("\r\n") == 3 and "\tdevice name: dev#" in out, repr(out)
+
+
+def test_redaction_user_name_only_in_context():
+    """(review 3) The Windows user name is hidden in paths and after user= / username / account, never as an
+    ordinary word in any case ("Max retries", max_tokens); the PC name in exact case."""
+    from pcs_recorder import redaction as R
+    sec = [("Max", "<user>"), ("MAX-GAMINGPC", "<pc>")]
+    for line in ("urllib3: Max retries exceeded", "max_tokens=12 for the model", "the max value", "MAXimum"):
+        assert R.redact(line, sec) == line, (line, R.redact(line, sec))
+    out = R.redact("C:\\Users\\max\\Videos\\a.mp4 and D:/Users/Max/x and user=Max, username: 'max' on MAX-GAMINGPC", sec)
+    assert "max" not in out.lower().replace("<user>", "").replace("max-gamingpc", "x"), out
+    assert out.count("<user>") >= 3 and "<pc>" in out, out
+    assert R.redact("pc max-gamingpc lower case", sec) == "pc max-gamingpc lower case"
+
+
+def test_redaction_link_hosts_stop_at_query():
+    """(review 4) A link's host ends before its query: & = * % stay out of it (an OAuth redirect line stays whole)."""
+    import re as _re
+    from pcs_recorder import redaction as R
+    line = "redirect http://127.0.0.1:8085/?state=abc&code=***&scope=x and https://myhost&x=1/path"
+    out = R.redact(line)
+    assert out.startswith("redirect http://127.0.0.1:8085/?state=abc&code=***&scope=x"), out
+    assert _re.search(r"https://host#[0-9a-f]{4}&x=1/path$", out), out
+    assert R.redact("Connection to hub.conn-example.gg timed out. (connect timeout=15)").startswith(   # (review 2)
+        "Connection to host#")
+
+
+def test_redaction_not_over_masked_review():
+    """(review 6) Words and numbers that only look like secrets stay readable."""
+    from pcs_recorder import redaction as R
+    keep = ["basic settings applied", "Bearer of bad news", "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36",
+            "file version 1.0.0.0, driver 31.0.101.5186, build 10.0.0.1, v2.4.0.1",
+            "installed numpy@2.1.0 and scipy@1.14.1", "pcs_scan_2026_11_15_recording_abc", "pcs_" + "a" * 43,
+            "authenticated: True", "tokens_used=12", "auth flow ok, authorization pending", "obs@30.2.3"]
+    for line in keep:
+        assert R.redact(line) == line, (line, R.redact(line))
+    for dirty, bad in (("Authorization: Bearer abc123def456ghi", "abc123def456ghi"), ("Basic dXNlcjpwYXNzMTIz", "dXNlcj"),
+                       ("access_token=ya29.x refresh_token: 'zz9'", "zz9"), ("client_secret=GOCSPX-abc", "GOCSPX-abc"),
+                       ("mail me at someone@team-example.org", "someone"), ("ip 192.168.0.12 up", "192.168.0.12")):
+        assert bad not in R.redact(dirty), (dirty, R.redact(dirty))
+
+
 def test_crash_report_masks_network_and_devices():
     """A crash report with an OBS log attachment: invite code, IPs, the hub's host and device names masked."""
     crash, s, sent = _crash_setup(hub_url="https://hub.crash-example.gg")

@@ -26,6 +26,7 @@ Pure text work: standard library only, nothing here logs (it runs inside the log
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import ipaddress
 import os
@@ -33,7 +34,7 @@ import re
 import threading
 from pathlib import Path
 
-VERSION = 2          # bump when what is hidden changes: an old app.log is then cleaned again once at start
+VERSION = 3          # bump when what is hidden changes: an old app.log is then cleaned again once at start
 
 _KNOWN: dict[str, str] = {}            # exact value -> replacement (remember())
 _KNOWN_RX: re.Pattern | None = None
@@ -104,7 +105,13 @@ def _url(m: re.Match) -> str:
     return scheme + ("***@" if userinfo else "") + host_mask(host)
 
 
+_VERSION_BEFORE = re.compile(r"(?i)(?:version|ver\.?|build|release|driver|v)[ \t]*[:=]?[ \t]*$")
+
+
 def _ipv4(m: re.Match) -> str:
+    """An address, unless it reads as a version number (version 1.0.0.0, driver 31.0.15.1, Chrome/131.0.0.0)."""
+    if _VERSION_BEFORE.search(m.string[max(0, m.start() - 12):m.start()]):
+        return m.group(0)
     return ip_mask(m.group(0)) or m.group(0)
 
 
@@ -120,9 +127,18 @@ def _ipv6(m: re.Match) -> str:
 def _hubkey(m: re.Match) -> str:
     s = m.group(0)
     body = s.split("_", 1)[1]
-    if not re.search(r"[0-9A-Z]", body):                 # a long lower-case name (pcs_recorder_...), not a key
+    if not re.search(r"[0-9A-Z]", body) or not re.search(r"[A-Za-z]", body):   # a lower-case name, not a key
         return s
     return "pcsi_<code>" if s.startswith("pcsi_") else "pcs_<key>"
+
+
+def _bearer(m: re.Match) -> str:
+    """Bearer / Basic + a token: it has a digit, a capital after its first letter, or base64 padding. A plain word
+    ("basic settings") is left."""
+    v = m.group(2)
+    if re.search(r"\d", v) or re.search(r"[A-Z]", v[1:]) or v.endswith("="):
+        return m.group(1) + " <token>"
+    return m.group(0)
 
 
 def _device(m: re.Match) -> str:
@@ -133,8 +149,11 @@ def _device(m: re.Match) -> str:
 
 
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
-_HOSTCHARS = r"[^\s/:?#'\"<>\[\]\\@,;)]+"
+_HOSTCHARS = r"[^\s/:?#'\"<>\[\]\\@,;()&=*%]+"
 _HOST = r"(?:(?:host|ip|lan-ip|ts-ip)#[0-9a-f]{4}|<\w[\w-]*>|" + _HOSTCHARS + r")"          # an earlier tag is kept as is
+
+# key = value: the value ends at the line's end (a quote left open never eats the next lines)
+_KV_VALUE = r"([ \t]*[\"']?[ \t]*[:=][ \t]*)(\"[^\"\r\n]*\"?|'[^'\r\n]*'?|[^\s,;&)\"']+)"
 
 _IPV4_GATE = re.compile(r"\d\.\d{1,3}\.\d{1,3}\.\d")
 _IPV6_FULL = re.compile(r"(?:[0-9A-Fa-f]{1,4}:){7}")
@@ -143,37 +162,39 @@ _IPV6_FULL = re.compile(r"(?:[0-9A-Fa-f]{1,4}:){7}")
 # lower-cased text, or a function of it). Keeps a log line, or an old log read in pieces, quick to clean.
 RULES: list[tuple[re.Pattern, object, object]] = [
     # keys and tokens
-    (re.compile(r"pcsi?_[A-Za-z0-9_-]{20,}"), _hubkey, ("pcs_", "pcsi_")),
-    (re.compile(r"(?i)\b(bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{8,}"), r"\1 <token>", ("bearer", "basic")),
+    (re.compile(r"(?<![\w-])pcsi?_[A-Za-z0-9_-]{43}(?![\w-])"), _hubkey, ("pcs_", "pcsi_")),
+    (re.compile(r"(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})"), _bearer, ("bearer", "basic")),
     (re.compile(r"ya29\.[\w.-]+"), "<google-token>", ("ya29.",)),
     (re.compile(r"1//[\w-]{20,}"), "<google-token>", ("1//",)),
     (re.compile(r"GOCSPX-[\w-]+"), "<google-secret>", ("gocspx-",)),
     (re.compile(r"eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+"), "<token>", ("eyj",)),                    # JWT
-    (re.compile(r"(?i)((?:password|passwd|pwd|secret|token|api_?key|hub_?key|auth)[\w-]*)"
-                r"(\s*[\"']?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;&)\"']+)"), r"\1\2***",
+    (re.compile(r"(?i)\b([\w-]*?(?:password|passwd|pwd|secret|token|api_?key|hub_?key|auth)(?![a-z])[\w-]*)"
+                + _KV_VALUE), r"\1\2***",
      ("pass", "pwd", "secret", "token", "key", "auth")),
     (re.compile(r"(?i)([?&#](?:key|token|access_token|refresh_token|code|sig|signature|password)=)[^&\s#\"']+"),
      r"\1***", ("key=", "token=", "code=", "sig=", "signature=", "password=")),
     # people
-    (re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+"), "<email>", ("@",)),
+    (re.compile(r"[\w.+-]{1,64}@(?:[\w-]{1,63}\.)+[A-Za-z]{2,24}(?![\w-])"), "<email>", ("@",)),
     (re.compile(r"(?i)\b([a-z]:[\\/]+(?:users|documents and settings)[\\/]+)([^\\/:*?\"<>|\r\n]+)"), r"\1<user>",
      ("users", "documents and settings")),
     (re.compile(r"(?i)\b(onedrive - )([^\\/\r\n]+)"), r"\1<name>", ("onedrive - ",)),
     (re.compile(r"(?i)(drive\.google\.com/\S*?/d/|[?&]id=)[\w-]{20,}"), r"\1<id>", ("drive.google.com", "id=")),
     (re.compile(r"(?<![\w<])[@#][^\r\n:'\"\[\]<>]{1,100}?(?=\s+-\s+Discord\b)"), "<discord-name>", ("discord",)),
     (re.compile(r"(?i)\b((?:discord_?)?(?:user_?name|display_?name|global_?name|nick(?:name)?)|discord_?user)"
-                r"(\s*[\"']?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;&)\"']+)"), r"\1\2<name>", ("name", "nick", "discord")),
+                + _KV_VALUE), r"\1\2<name>", ("name", "nick", "discord")),
     # audio devices (OBS log)
-    (re.compile(r"(?i)(\bdevice name:[ \t]*)([^\r\n]+?)([ \t]*)$", re.M), _device, ("device name:",)),
+    (re.compile(r"(?i)(\bdevice name:[ \t]*)([^\r\n]+?)([ \t\r]*)$", re.M), _device, ("device name:",)),
     (re.compile(r"(?i)(\bdevice[ \t]+')([^'\r\n]{1,150})(')"), _device, ("device",)),
     # network: links, hosts, addresses
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,15}://)([^\s/@'\"<>]*@)?(\[[0-9a-f:.%\w#-]+\]|" + _HOST + r")"), _url,
      ("://",)),
     (re.compile(r"(?i)\b(host\s*=\s*['\"]?)(" + _HOST + r")"), lambda m: m.group(1) + host_mask(m.group(2)), ("host",)),
+    (re.compile(r"(?i)\b(connection to[ \t]+)(" + _HOST + r")"), lambda m: m.group(1) + host_mask(m.group(2)),
+     ("connection to",)),
     (re.compile(r"(?i)\b(resolve\s+['\"])([^'\"\s]+)"), lambda m: m.group(1) + host_mask(m.group(2)), ("resolve",)),
     (re.compile(r"(?i)(?<![\w.#-])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net\b"), lambda m: host_mask(m.group(0)),
      (".ts.net",)),
-    (re.compile(r"(?<![\w.])" + _OCTET + r"(?:\." + _OCTET + r"){3}(?![\w]|\.\d)"), _ipv4,
+    (re.compile(r"(?<![\w./\\-])" + _OCTET + r"(?:\." + _OCTET + r"){3}(?![\w-]|\.\d)"), _ipv4,
      lambda low: _IPV4_GATE.search(low) is not None),
     (re.compile(r"(?<![\w:.])(?=[0-9A-Fa-f:]*::|(?:[0-9A-Fa-f]{1,4}:){7})[0-9A-Fa-f:]{2,39}(?:%\w+)?(?![\w:])"),
      _ipv6, lambda low: "::" in low or (low.count(":") >= 7 and _IPV6_FULL.search(low) is not None)),
@@ -236,24 +257,43 @@ def machine_secrets() -> list[tuple[str, str]]:
     return list(_MACHINE)
 
 
-_MACHINE_RX: tuple | None = None
-
-
-def _machine_rx():
-    global _MACHINE_RX
-    if _MACHINE_RX is None:
-        reps = {v.lower(): r for v, r in machine_secrets()}
-        _MACHINE_RX = (_value_rx(reps), reps)
-    return _MACHINE_RX if _MACHINE_RX[0] is not None else None
+@functools.lru_cache(maxsize=32)
+def _people_rx(users: tuple, pcs: tuple):
+    """Windows user names: only as a path segment (C:\\Users\\<name>, \\\\server\\<name>, any case: Windows paths) or
+    after user / username / account / owner. A name is also an ordinary word ("Max retries"), so never anywhere
+    else. PC names: exact case, as a whole word."""
+    out = []
+    if users:
+        alt = "|".join(re.escape(u) for u in sorted(users, key=len, reverse=True))
+        out.append((re.compile(r"(?i)(?<=[\\/])(?:" + alt + r")(?=[\\/\"']|[ \t]*$|[ \t]*[\r\n])", re.M), "<user>"))
+        out.append((re.compile(r"(?i)\b((?:user(?:[ _]?name)?|account|owner)[ \t]*[:=]?[ \t]*[\"']?)(?:" + alt
+                               + r")(?![A-Za-z0-9])"), r"\1<user>"))
+    if pcs:
+        alt = "|".join(re.escape(p) for p in sorted(pcs, key=len, reverse=True))
+        out.append((re.compile(r"(?<![\w-])(?:" + alt + r")(?![\w-])"), "<pc>"))
+    return out
 
 
 def _replace_values(t: str, pairs) -> str:
-    pairs = [(str(v), r) for v, r in pairs if v and len(str(v)) >= 3]
-    if not pairs:
-        return t
-    reps = {v.lower(): r for v, r in pairs}
-    rx = _value_rx(reps)
-    return rx.sub(lambda m: reps.get(m.group(0).lower(), m.group(0)), t)
+    """Exact values: the Windows user name and PC name by context (_people_rx), the rest (keys, passwords, hosts,
+    device names) in any case as whole values."""
+    users, pcs, rest = [], [], {}
+    for v, r in pairs or ():
+        v = str(v or "")
+        if len(v) < 3:
+            continue
+        if r == "<user>":
+            users.append(v)
+        elif r == "<pc>":
+            pcs.append(v)
+        else:
+            rest[v.lower()] = r
+    if users or pcs:
+        for rx, rep in _people_rx(tuple(sorted(set(users))), tuple(sorted(set(pcs)))):
+            t = rx.sub(rep, t)
+    if rest:
+        t = _value_rx(rest).sub(lambda m: rest.get(m.group(0).lower(), m.group(0)), t)
+    return t
 
 
 # ------------------------------------------------------------------ the cleaner
@@ -264,12 +304,8 @@ def redact(text, secrets=None, machine: bool = True) -> str:
     t = "" if text is None else str(text)
     if not t:
         return t
-    if secrets:
-        t = _replace_values(t, secrets)
-    if machine:
-        rx = _machine_rx()
-        if rx is not None:
-            t = rx[0].sub(lambda m: rx[1].get(m.group(0).lower(), m.group(0)), t)
+    if secrets or machine:
+        t = _replace_values(t, list(secrets or ()) + (machine_secrets() if machine else []))
     rx = _KNOWN_RX
     if rx is not None:
         known = _KNOWN

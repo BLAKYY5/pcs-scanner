@@ -1196,6 +1196,49 @@ def test_scrub_log_cleans_every_secret():
     assert core.scrub_log(str(old)) == 0
 
 
+def test_scrub_log_keeps_every_line_crlf():
+    """(review 1) A CRLF log with a quote left open after a secret key: the secret goes, no other line is lost."""
+    old = TMP / "old-crlf.log"
+    lines = ["l1 start", "l3 auth: 'hello", "l4 keep me", "l5 Apex's thing", "l6 end"] * 300     # over one 400-line piece
+    raw = ("\r\n".join(lines) + "\r\n").encode("utf-8")
+    old.write_bytes(raw)
+    assert core.scrub_log(str(old)) == 300
+    out = old.read_bytes().decode("utf-8")
+    assert out.count("\r\n") == 1500 and out.count("l4 keep me") == 300 and out.count("l5 Apex's thing") == 300
+    assert "hello" not in out and out.count("l3 auth: ***\r\n") == 300
+
+
+def test_scrub_log_hides_hub_host_and_caps_size():
+    """(review 2) The hub's host from recorder.json is known before the old log is cleaned. (review 7) A log over
+    SCRUB_MAX is not read whole: its end is kept, cleaned, with a line saying older lines were removed."""
+    import json
+    folder = TMP / "scrub-hub"
+    folder.mkdir(exist_ok=True)
+    (folder / "recorder.json").write_text(json.dumps({"hub_url": "https://hub.scrubhost-example.gg"}), encoding="utf-8")
+    old_data = core.DATA
+    try:
+        core.DATA = str(folder)
+        core._remember_hub()
+    finally:
+        core.DATA = old_data
+    log = folder / "app.log"
+    log.write_text("2026-11-15 18:00:01 WARNING hub: hub.scrubhost-example.gg did not answer\n", encoding="utf-8")
+    assert core.scrub_log(str(log)) == 1 and log.read_text(encoding="utf-8").endswith("WARNING hub: <hub> did not answer\n")
+    big = folder / "big.log"
+    line = "2026-11-15 18:00:01 INFO recorder: line 192.168.1.9 ok\n"
+    big.write_text("FIRST " + line * 5000, encoding="utf-8")
+    old_max, old_keep = core.SCRUB_MAX, core.SCRUB_KEEP
+    try:
+        core.SCRUB_MAX, core.SCRUB_KEEP = 100_000, 20_000
+        assert core.scrub_log(str(big)) > 1
+    finally:
+        core.SCRUB_MAX, core.SCRUB_KEEP = old_max, old_keep
+    text = big.read_text(encoding="utf-8")
+    assert "older lines of this log removed" in text.splitlines()[0] and "FIRST" not in text and "192.168" not in text
+    assert len(text.encode()) <= 20_000 + 200 and text.splitlines()[1].startswith("2026-11-15 18:00:01 INFO recorder: line ")
+    assert core.scrub_log(str(big)) == 0                        # marked: not read again
+
+
 class Skipped(Exception):
     """A test that cannot run here: the runner reports it as skipped, not failed."""
 
