@@ -1757,7 +1757,7 @@ function renderSettings() {
       <div class="form">
         <label class="field"><span>${t('Who can watch')}</span><select id="f-yt_privacy">${[['unlisted', t('Unlisted (anyone with the link)')], ['private', t('Private (accounts you share it with)')]].map(([v, l]) => `<option value="${v}" ${v === s.yt_privacy ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label class="field"><span>${t('Sound on YouTube')}</span><select id="f-yt_audio">${[['game', t('Game only')], ['mix', t('Game + comms ({app} and mic)', {app: voiceName(s)})]].map(([v, l]) => `<option value="${v}" ${v === s.yt_audio ? 'selected' : ''} ${v === 'mix' && !s.comms_consent ? 'disabled' : ''}>${l}</option>`).join('')}</select>
-          <small>${s.comms_consent ? t('Comms on YouTube means your team\'s voices are on the channel too.') : t('Comms need the team agreement above.')}</small></label>
+          <small>${s.comms_consent ? t('The call goes on YouTube only when the team hub says every player of the games agreed to it being recorded, and you too. Guests in the call the hub can\'t know about must agree too. Otherwise: game + your mic.') : t('Comms need the team agreement above.')}</small></label>
         <label class="field"><span>${t('Same block if less than (minutes) apart')}</span><input id="f-yt_gap_min" type="number" min="10" max="240" value="${s.yt_gap_min}"><small>${t('Restarting Apex mid-block stays one video.')}</small></label>
         <div class="field">${switchHTML('f-yt_scrims_only', s.yt_scrims_only, t('Scrims only'), t('Skip blocks labelled ranked, pubs or wildcard (see the YouTube page)'))}</div>
         <label class="field"><span>${t('Team name (titles)')}</span><input id="f-yt_team" type="text" value="${esc(s.yt_team)}" maxlength="30"></label>
@@ -2120,6 +2120,14 @@ function renderYouTube() {
   ytTimer = setInterval(() => { if (page !== 'youtube') return clearInterval(ytTimer); if (!ytEdit && !document.hidden) loadQueue(); }, 5000);
   loadQueue();
 }
+/* "Game + comms": which sound the block got (coach's decision 1, 15 Dec 2026): the voice call only with everyone's yes */
+const SOUND_WHY = {own: t('you said no to recording the call'), hub: t('the team hub couldn\'t tell'), nokey: t('games not on the team hub yet'), nogames: t('a recording without a known game')};
+function soundNote(sd) {
+  if (!sd || !sd.mode) return '';
+  const txt = sd.mode === 'mix' ? t('comms: everyone agreed')
+    : t('your mic only: {why}', {why: esc((sd.missing || []).length ? sd.missing.join(', ') : SOUND_WHY[sd.why] || '?')});
+  return ` · <span class="faint" style="font-size:12px">${txt}</span>`;
+}
 async function loadQueue() {
   let q; try { q = await api('/api/youtube/queue'); } catch (e) { return; }
   if (page !== 'youtube') return;
@@ -2147,7 +2155,7 @@ async function loadQueue() {
     return `<div class="ytrow" data-id="${esc(b.id)}">
       <div style="min-width:0"><div class="name">${fmtDate(b.start)} <span class="faint">→ ${new Date(b.end * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</span></div>
         <div class="sub">${done || busy ? (b.label ? `<span class="chip">${KINDS[b.label]}</span>` : '') : labelSelect(b.label, b.label_by_hand, 'data-label', b.label_why, b.label_source)}
-          <span class="faint" style="font-size:12px">${b.games === 1 ? t('1 game') : t('{n} games', {n: b.games})}${b.maps.length ? ' · ' + esc(b.maps.join(', ')) : ''} · ${b.recordings === 1 ? t('1 recording') : t('{n} recordings', {n: b.recordings})}${res}${b.eec && !b.res ? ' · ' + t('EEC link') : ''}</span></div>${custom}</div>
+          <span class="faint" style="font-size:12px">${b.games === 1 ? t('1 game') : t('{n} games', {n: b.games})}${b.maps.length ? ' · ' + esc(b.maps.join(', ')) : ''} · ${b.recordings === 1 ? t('1 recording') : t('{n} recordings', {n: b.recordings})}${res}${b.eec && !b.res ? ' · ' + t('EEC link') : ''}</span>${soundNote(b.sound)}</div>${custom}</div>
       <div class="ytstate"><span class="pill ${cls}">${word}</span><small class="muted">${esc(tx(busy ? b.progress : b.why))}</small></div>
       <div class="acts">${acts}</div>${form}</div>`;
   }).join('');
