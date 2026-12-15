@@ -35,13 +35,80 @@ PANEL, INK, MUTED, RED = "#1b1a18", "#f1efea", "#a39f96", "#ba1c14"
 GUARD_PORT = 4467          # localhost only: one background recorder per PC, and "show window" requests
 
 
+class _DevMode(ctypes.Structure):
+    """Windows' DEVMODEW (display fields only matter here)."""
+    _fields_ = [("dmDeviceName", ctypes.c_wchar * 32), ("dmSpecVersion", ctypes.c_ushort),
+                ("dmDriverVersion", ctypes.c_ushort), ("dmSize", ctypes.c_ushort), ("dmDriverExtra", ctypes.c_ushort),
+                ("dmFields", ctypes.c_ulong), ("dmPositionX", ctypes.c_long), ("dmPositionY", ctypes.c_long),
+                ("dmDisplayOrientation", ctypes.c_ulong), ("dmDisplayFixedOutput", ctypes.c_ulong),
+                ("dmColor", ctypes.c_short), ("dmDuplex", ctypes.c_short), ("dmYResolution", ctypes.c_short),
+                ("dmTTOption", ctypes.c_short), ("dmCollate", ctypes.c_short), ("dmFormName", ctypes.c_wchar * 32),
+                ("dmLogPixels", ctypes.c_ushort), ("dmBitsPerPel", ctypes.c_ulong), ("dmPelsWidth", ctypes.c_ulong),
+                ("dmPelsHeight", ctypes.c_ulong), ("dmDisplayFlags", ctypes.c_ulong),
+                ("dmDisplayFrequency", ctypes.c_ulong), ("dmICMMethod", ctypes.c_ulong), ("dmICMIntent", ctypes.c_ulong),
+                ("dmMediaType", ctypes.c_ulong), ("dmDitherType", ctypes.c_ulong), ("dmReserved1", ctypes.c_ulong),
+                ("dmReserved2", ctypes.c_ulong), ("dmPanningWidth", ctypes.c_ulong), ("dmPanningHeight", ctypes.c_ulong)]
+
+
+def desktop_mode() -> tuple[int, int] | None:
+    """The primary screen's size as saved in Windows' display settings (ENUM_REGISTRY_SETTINGS). A game in exclusive
+    fullscreen changes the screen's mode only for as long as it runs (Apex 4:3 stretched: 1440 x 1080 on a 2560 x 1440
+    screen) and never this saved size. None if Windows doesn't say."""
+    try:
+        dm = _DevMode()
+        dm.dmSize = ctypes.sizeof(_DevMode)
+        if ctypes.windll.user32.EnumDisplaySettingsW(None, -2, ctypes.byref(dm)):
+            return int(dm.dmPelsWidth), int(dm.dmPelsHeight)
+    except Exception:
+        pass
+    return None
+
+
+def display_modes() -> list[tuple[int, int]]:
+    """Every size the primary screen offers (EnumDisplaySettings), [] if Windows doesn't say."""
+    out = set()
+    try:
+        dm = _DevMode()
+        dm.dmSize = ctypes.sizeof(_DevMode)
+        i = 0
+        while i < 2000 and ctypes.windll.user32.EnumDisplaySettingsW(None, i, ctypes.byref(dm)):
+            out.add((int(dm.dmPelsWidth), int(dm.dmPelsHeight)))
+            i += 1
+    except Exception:
+        pass
+    return sorted(out)
+
+
+def canvas_size(saved: tuple[int, int] | None, current: tuple[int, int],
+                modes: list[tuple[int, int]] | None = None) -> tuple[int, int]:
+    """OBS's canvas: the screen's saved desktop size (what the player's screen shows, a 4:3 stretched game included),
+    else the size right now. 16:9 players: both are the same, so nothing changes for them.
+    A desktop itself set to 4:3 or 5:4 (the graphics driver stretches it to a 16:9 screen) while the screen offers
+    16:9 sizes: the 16:9 size of the same height (else the smallest taller one), so the recording looks like the screen."""
+    w, h = saved if saved and saved[0] >= 640 and saved[1] >= 360 else current
+    if h > 0 and w / h < 1.55 and modes:
+        wide = [m for m in modes if 1.7 <= m[0] / m[1] <= 1.8]
+        same = [m for m in wide if m[1] == h]
+        taller = sorted((m for m in wide if m[1] > h), key=lambda m: m[1])
+        if same or taller:
+            return max(same) if same else taller[0]
+    return w, h
+
+
 def screen_size() -> tuple[int, int]:
+    """The size OBS records at (its canvas): see canvas_size."""
     try:
         u = ctypes.windll.user32
         u.SetProcessDPIAware()
-        return u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+        current = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
     except Exception:
         return 2560, 1440
+    saved = desktop_mode()
+    w, h = saved if saved and saved[0] >= 640 and saved[1] >= 360 else current
+    size = canvas_size(saved, current, display_modes() if h > 0 and w / h < 1.55 else None)
+    if size != current:
+        log.info("screen is at %dx%d now (a game in fullscreen?): OBS canvas %dx%d", *current, *size)
+    return size
 
 
 # ------------------------------------------------------------------ single instance
@@ -115,7 +182,11 @@ class ObsAdapter:
     def ensure_ready(self) -> None:
         if not obsmod.installed():
             raise RuntimeError("OBS isn't set up yet: open PCS Scanner and turn on Auto-record")
-        sig = obsmod.config_signature(self.s)
+        w, h = screen_size()
+        # the canvas size is part of what OBS was started with: a canvas made while a game had the screen in another
+        # mode (1.15.0 and older: 1440 x 1080 under Apex 4:3 stretched, the right part of the picture cut off) is
+        # replaced by a restart before the next recording, and basic.ini is written again with the right size
+        sig = f"{obsmod.config_signature(self.s)}|{w}x{h}"
         if obsmod.is_running() and getattr(self, "sig", None) != sig:
             # settings changed, or OBS was left running by an older start: restart it with the current
             # settings (this happens as Apex starts, before recording, and takes a few seconds)
@@ -123,14 +194,12 @@ class ObsAdapter:
             self.ready = False
         if not obsmod.is_running():
             self.ready = False
-            w, h = screen_size()
             obsmod.renew_password(self.s)                 # once (closed OBS only), before OBS reads its config
             obsmod.write_config(self.s, self.s.encoder or "av1_texture_amf", w, h)
             obsmod.launch()
             self.sig = sig
         if not self.ready:
             self.obs.connect()
-            w, h = screen_size()
             self.obs.prepare(w, h, self.s.encoder or None)
             self.ready = True
 
@@ -148,6 +217,9 @@ class ObsAdapter:
         at = obsmod.newest_log()
         mark = obsmod.log_size(at)
         err = None
+        fit = getattr(self.obs, "fit_capture", None)
+        if fit:                                      # every start: the picture fills the canvas (4:3 stretched)
+            fit()
         try:
             self.obs.start()
         except Exception as e:                       # OBS's error box can hold the answer until it times out
