@@ -263,9 +263,23 @@ def tags_for(s: Settings, desc: str, kind: str | None = "scrims") -> list[str]:
     return [t for t in dict.fromkeys(tags) if t][:15]
 
 
+def sound_line(audio: str, tracks: list | None = None) -> str:
+    """What the video's description says about its sound. tracks: per recording, its audio tracks (events.json);
+    a recording without a game track ("Game sound" off) is silent under "game only" (`game_sound_maps`)."""
+    if audio == "mix":
+        return "game + team comms"
+    missing = [t for t in tracks or [] if t and "game" not in t]
+    if missing and len(missing) == len(tracks or []):
+        return "no game sound (game sound was off when recording)"
+    if missing:
+        return "game only (silent where game sound was off when recording)"
+    return "game only"
+
+
 def describe(s: Settings, idx, keys: list[str], offsets: list[float], links: list[str] | None = None,
              audio: str = "game", results: dict | None = None, kind: str | None = None,
-             check: dict | None = None, segments: list | None = None) -> tuple[str, str, int]:
+             check: dict | None = None, segments: list | None = None,
+             tracks: list | None = None) -> tuple[str, str, int]:
     """Title, description with chapters, and the number of games. check (eec.check_block): EEC's drop is shown for
     the games it was compared on; where our scan says otherwise, ours follows in brackets. segments: per recording,
     the kept pieces when Firing Range minutes were cut out (`video_at`), else None."""
@@ -335,7 +349,7 @@ def describe(s: Settings, idx, keys: list[str], offsets: list[float], links: lis
                                          for r in results["games"]), ""]
     if marks:
         lines += ["Marked moments: " + ", ".join(fmt(t) for t in sorted(marks)), ""]
-    lines.append("Sound: " + ("game + team comms" if audio == "mix" else "game only") + ".")
+    lines.append("Sound: " + sound_line(audio, tracks) + ".")
     lines.append("Recorded and uploaded by PCS Scanner.")
     return title, "\n".join(lines), len(games)
 
@@ -732,7 +746,7 @@ class Uploader:
             if chk and chk["verdict"] == "mismatch":        # the lobby the drops refused isn't linked either
                 links = [l for l in links if l != chk.get("lobby")]
             title, desc, n_games = describe(self.s, idx, keys, offsets, links=links, audio=audio,
-                                            results=res, kind=kind, check=chk, segments=segments)
+                                            results=res, kind=kind, check=chk, segments=segments, tracks=tracks)
             title = (st.get("custom_title") or title)[:100]
             if segments is None:
                 build_video(paths, tracks, audio, out)
