@@ -229,6 +229,8 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   Wildcard / pubs games (69 to 369 reads each, never the other one) and was read once in 38 ranked games.
 - **YouTube**: blocks = recordings less than `yt_gap_min` apart, one video per block per player, ffmpeg concat
   with stream copy, chapters per game. State in `youtube.json` keyed by the block's first recording.
+  Sound (`game_sound_maps`): "Game only" = the game track; a recording without one ("Game sound" off) gets silence,
+  never track 1 (that is the voice app: teammates' voices on YouTube). "Game + comms" mixes every track.
   Firing Range minutes are cut out (coach, 27 Nov 2026: "Yes, cut them") when a recording has games and scan
   `firingRange` stretches (`range_cuts`; older scans: no cut): never within 150 s before / 30 s after a game
   (`GAME_MARGIN_S`) or 60 s of a hand mark, pieces of 60 s or more; the next kept piece starts on the keyframe at or
@@ -524,7 +526,8 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   in `.partial`, and the rerun lost a game's last 7 minutes, the next game and every feed line up to the next chunk).
 - **Scan on the team server** (`pcs_recorder/serverscan.py`, hub `hub/scanjobs.py`, setting `server_scan`, off by
   default; prototype 19 Nov 2026): the headless scan process (`pcs_app.py --scan`) first tries the hub. It makes a
-  light copy (stream copy of the keyframe packets + track 1, `-copyts`: ~0.7-0.95 GB per hour, seconds, no decoding),
+  light copy (stream copy of the keyframe packets + the game track, never another track: none when "Game sound" was
+  off, `serverscan.game_track`; `-copyts`: ~0.7-0.95 GB per hour, seconds, no decoding),
   sends it through `/api/uploads` kind `scan-source` with the recording's length, this PC's chunk count, decoder family
   and scanner version (results depend on all four), and polls `/api/scan-jobs/<id>`. The scanner's 60 fps reads
   (`pcs_hud._corner`: frame-exact jump, landing, ring 1) need frames between keyframes: with `--clips DIR` the scanner

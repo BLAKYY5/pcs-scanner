@@ -4,7 +4,8 @@ Instead of decoding the recording on the player's PC, the app sends the team hub
 back; the hub runs the same scanner at low priority (hub/scanjobs.py). Same result files, same upload afterwards.
 
 - **Light copy**: a stream copy of the recording with only its keyframes (one per second: all the scanner reads) and
-  track 1 (Apex's sound, for the ring alarm). No decoding, no Discord, no mic: about 0.7 GB per hour of 1440p60 AV1
+  the game track (Apex's sound, for the ring alarm; `game_track`: none when "Game sound" was off, never track 1 then).
+  No decoding, no Discord, no mic: about 0.7 GB per hour of 1440p60 AV1
   (13-14 % of the recording), made in seconds, sent in resumable parts of 50 MB.
 - **Clips**: the scanner's frame-exact reads (jump, landing, ring 1 start) need the 60 fps frames between two
   keyframes. The hub's first pass lists those windows; the app cuts them from the recording (stream copy, a few MB
@@ -63,10 +64,24 @@ def _run(cmd: list[str], timeout: float = 900) -> None:
     subprocess.run(cmd, check=True, capture_output=True, timeout=timeout, creationflags=flags)
 
 
-def light_cmd(video: str, out: Path) -> list[str]:
-    """Keyframes + track 1, stream copy, the recording's own times (-copyts: the clips are cut the same way)."""
+def game_track(video: str) -> int | None:
+    """Index of the game sound among the recording's audio tracks (events.json `tracks`), None = it has none
+    ("Game sound" off: track 1 is then the voice app or the mic). No events file (older or imported) = 0."""
+    try:
+        tracks = json.loads(Path(video).with_suffix(".events.json").read_text(encoding="utf-8")).get("tracks")
+    except (OSError, ValueError, AttributeError):
+        return 0
+    if not isinstance(tracks, list) or not tracks:
+        return 0
+    return tracks.index("game") if "game" in tracks else None
+
+
+def light_cmd(video: str, out: Path, game: int | None = 0) -> list[str]:
+    """Keyframes + the game track, stream copy, the recording's own times (-copyts: the clips are cut the same way).
+    Never a voice track: a recording without game sound goes without sound (the scan's sound check is then skipped)."""
+    sound = ["-map", f"0:a:{game}?"] if game is not None else []
     return ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(video), "-map", "0:v:0",
-            "-map", "0:a:0?", "-c", "copy", "-copyts", "-bsf:v", "noise=drop=not(key)", str(out)]
+            *sound, "-c", "copy", "-copyts", "-bsf:v", "noise=drop=not(key)", str(out)]
 
 
 def clip_cmd(video: str, a: float, b: float, out: Path) -> list[str]:
@@ -168,7 +183,7 @@ class ServerScan:
         f = self.work / self.name                   # same file name: the scanner names its results after it
         if not (f.exists() and self._state().get("light") == f.stat().st_size):
             t = time.time()
-            _run(light_cmd(self.video, f))
+            _run(light_cmd(self.video, f, game_track(self.video)))
             self._save(light=f.stat().st_size)
             self.say(f"server scan: light copy {f.stat().st_size / 2**20:.0f} MB in {time.time() - t:.0f} s")
         return f
