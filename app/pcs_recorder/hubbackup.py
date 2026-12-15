@@ -11,7 +11,9 @@ key; players' keys are refused by the hub), so the team's data survives the hub 
   while Apex is closed and nothing records or scans. HEAD first (date, size); that date already in the folder =
   nothing to do. Else downloaded to `<name>.partial` at background priority, checked (size, zip), renamed.
   Apex starting meanwhile stops the download (partial removed, tried again later; not a failure).
-- Keeps the newest `keep` files named exactly `pcs-hub-<8 digits>.zip`; its own leftover `.partial` files go too.
+- Keeps the newest `keep` files named exactly `pcs-hub-<8 digits>.zip` (at most MAX_KEEP = 14, and none dated 14 or
+  more days before the newest: coach's decision 8, 15 Dec 2026, "deleted data leaves backups within 14 days"; a
+  higher number saved by an older version counts as 14); its own leftover `.partial` files go too.
   Nothing else in the folder is ever touched.
 - No window, no pop-up. A failure is retried RETRY_S later the same day; after failures on FAIL_DAYS days in a row,
   one line in Activity: "Hub backup copy failed: <reason>" (once, until a copy works again).
@@ -39,7 +41,8 @@ NAME_RE = re.compile(r"pcs-hub-(\d{8})\.zip")
 PARTIAL_RE = re.compile(r"pcs-hub-\d{8}\.zip\.partial")
 DEFAULT_DIR = "E:\\PCS Hub backups"
 DEFAULT_KEEP = 14
-MAX_KEEP = 365
+MAX_KEEP = 14                     # copies; also the age limit in days (decision 8)
+MAX_AGE_DAYS = 14
 DUE_HOUR = 4
 ROLE_TTL = 6 * 3600
 RETRY_S = 3600
@@ -87,9 +90,9 @@ def validate(folder=None, keep=None) -> tuple[str | None, int | None]:
         try:
             keep = int(keep)
         except (TypeError, ValueError):
-            raise ValueError("Keep: a number of copies, 1 to 365.") from None
+            raise ValueError("Keep: a number of copies, 1 to 14.") from None
         if not 1 <= keep <= MAX_KEEP:
-            raise ValueError("Keep: a number of copies, 1 to 365.")
+            raise ValueError("Keep: a number of copies, 1 to 14.")
     return folder, keep
 
 
@@ -102,10 +105,22 @@ def own_zips(folder: Path) -> list[Path]:
 
 
 def prune(folder: Path, keep: int, current: str = "") -> list[str]:
-    """Keep the newest `keep` hub zips; remove our own leftover .partial files. Nothing else is touched."""
+    """Keep the newest `keep` hub zips (at most MAX_KEEP), none dated MAX_AGE_DAYS or more before the newest; remove
+    our own leftover .partial files. Nothing else is touched."""
     removed = []
     zips = own_zips(folder)
-    for p in zips[:-keep] if keep > 0 else []:
+    keep = max(1, min(MAX_KEEP, keep))
+    old = zips[:-keep]
+    if zips:
+        newest = datetime.strptime(NAME_RE.fullmatch(zips[-1].name).group(1), "%Y%m%d")
+        for p in zips[-keep:]:
+            try:
+                day = datetime.strptime(NAME_RE.fullmatch(p.name).group(1), "%Y%m%d")
+            except ValueError:
+                continue
+            if (newest - day).days >= MAX_AGE_DAYS:
+                old.append(p)
+    for p in old:
         try:
             p.unlink()
             removed.append(p.name)
