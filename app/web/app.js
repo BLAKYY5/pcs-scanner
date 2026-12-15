@@ -1778,7 +1778,8 @@ function renderSettings() {
       </div></section>` : '<div class="notice">' + t('Auto-record isn\'t available in this build.') + '</div>'}
     <section class="card section"><h2>${t('About')}</h2>
       <div class="row between"><span class="muted">PCS Scanner ${esc(S.version)}${r && r.encoder ? ' · ' + t('encoder {name}', {name: esc(r.encoder)}) : ''}</span>
-        <span class="row">${r ? '<button class="btn small ghost" id="f-retest" title="' + t('Test the graphics card\'s encoders again, e.g. after a driver or graphics card change') + '">' + t('Test encoder again') + '</button><button class="btn small ghost" id="f-obslogs" title="' + t('The recorder\'s log files, to send to your coach if recording fails') + '">' + t('Recorder logs') + '</button>' : ''}<button class="btn small ghost" id="f-results">${t('Open results folder')}</button><button class="btn small ghost" id="f-quit">${t('Quit PCS Scanner')}</button></span></div></section>`;
+        <span class="row">${r ? '<button class="btn small ghost" id="f-retest" title="' + t('Test the graphics card\'s encoders again, e.g. after a driver or graphics card change') + '">' + t('Test encoder again') + '</button><button class="btn small ghost" id="f-obslogs" title="' + t('The recorder\'s log files, to send to your coach if recording fails') + '">' + t('Recorder logs') + '</button>' : ''}<button class="btn small ghost" id="f-results">${t('Open results folder')}</button><button class="btn small ghost" id="f-quit">${t('Quit PCS Scanner')}</button></span></div></section>
+    ${hubSet() ? myDataHTML() : ''}`;
   const q = $('#f-bitrate_mbps');
   const qh = () => { if (!q) return; $('#q-val').textContent = q.value + ' Mb/s'; $('#q-hint').textContent = t('≈ {n} GB per hour', {n: gbHour(q.value)}); };
   if (q) { q.oninput = qh; qh(); }
@@ -1793,6 +1794,7 @@ function renderSettings() {
   wireHotkeys();
   wireHubKey();
   wireHubBackup();
+  wireMyData();
   wireGames(s);
   const ys = $('#f-ytsignin'); if (ys) ys.onclick = () => { api('/api/youtube/signin', {}); toast(t('Your browser opens: sign in and pick the team channel.')); };
   settingsBase = settingsSnap();
@@ -1950,6 +1952,55 @@ function wireHubBackup() {
     try { const r = await api('/api/hubbackup/copy', {}); S.hubBackup = r.hubBackup; syncHubBackup(); toast(t('Copying the hub backup…')); }
     catch (e) { toast(e.message, true); c.disabled = false; }
   };
+}
+
+/* ------------------------------------------------------------------ my data (Settings, at the very bottom; coach 15 Dec 2026)
+   The app downloads the hub's zip with the hub key (the page never sees it) into the Downloads folder. */
+let myData = {state: 'idle'};
+function myDataLine(d) {
+  if (d.state === 'running') return '<span class="hubmsg">' + (d.got ? t('Downloading… {done}', {done: fmtGB(d.got) + (d.total ? ' / ' + fmtGB(d.total) : '')}) : t('The hub is preparing your file…')) + '</span>';
+  if (d.state === 'done') return `<span class="hubmsg good">${t('Saved to {path}', {path: esc(d.shown || d.file || '')})}</span>`;
+  if (d.state !== 'failed') return '';
+  const why = {refused: t('the team hub refused your key'), network: t('the team hub can\'t be reached'),
+    wait: t('the team hub asks to wait'), too_soon: t('one download every 10 minutes: try again in {n} min', {n: d.wait_min || 10}),
+    old_hub: t('your team hub doesn\'t have this yet (it needs an update)'), hub_error: t('hub error {code}', {code: d.status || ''}),
+    broke: t('the download broke off'), disk: t('can\'t save in your Downloads folder')}[d.why] || t('something went wrong');
+  return `<span class="hubmsg bad">${t('Failed: {why}', {why: why})}</span>`;
+}
+function myDataHTML() {
+  return `<section class="card section"><h2>${t('Your data')}</h2>
+      <p class="muted" style="margin:0">${t('Everything the team hub keeps about you (your files, mic tracks, answers, sign-ins, coach notes) in one zip file, saved in your Downloads folder.')}</p>
+      <div class="row" style="margin-top:8px"><button class="btn small" id="md-go" ${myData.state === 'running' ? 'disabled' : ''}>${t('Download my data')}</button>
+        <span id="md-line">${myDataLine(myData)}</span>
+        <button class="btn small ghost" id="md-show" ${myData.state === 'done' ? '' : 'hidden'}>${t('Show in folder')}</button></div></section>`;
+}
+function syncMyData() {
+  const el = $('#md-line'); if (!el) return;
+  const html = myDataLine(myData); if (el.innerHTML !== html) el.innerHTML = html;
+  const g = $('#md-go'); if (g) g.disabled = myData.state === 'running';
+  const s = $('#md-show'); if (s) s.hidden = myData.state !== 'done';
+}
+async function pollMyData() {
+  if (pollMyData.on) return;
+  pollMyData.on = true;
+  try { await pollMyDataLoop(); } finally { pollMyData.on = false; }
+}
+async function pollMyDataLoop() {
+  while (myData.state === 'running') {
+    await new Promise(r => setTimeout(r, 700));
+    try { myData = await api('/api/mydata'); } catch (e) { break; }
+    syncMyData();
+  }
+}
+function wireMyData() {
+  const g = $('#md-go'); if (!g) return;
+  g.onclick = async () => {
+    g.disabled = true;
+    try { myData = await api('/api/mydata/download', {}); syncMyData(); pollMyData(); }
+    catch (e) { toast(e.message, true); g.disabled = false; }
+  };
+  const s = $('#md-show'); if (s) s.onclick = () => api('/api/mydata/show', {}).catch(e => toast(e.message, true));
+  if (myData.state === 'idle' || myData.state === 'running') api('/api/mydata').then(d => { myData = d; syncMyData(); if (d.state === 'running') pollMyData(); }).catch(() => {});
 }
 
 /* ------------------------------------------------------------------ team hub: key (Settings) and Team page */

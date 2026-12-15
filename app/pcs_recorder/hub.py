@@ -411,7 +411,7 @@ def request(url: str, method: str, path: str, *, timeout: float = TIMEOUT, force
             S.refused = (url, _fp(key))
         log.info("team hub: key refused (%s)", _code(r))
         raise HubError(REFUSED if key else NO_KEY, "refused", 401, reach="refused")
-    if r.status_code == 429 and _code(r) == "too_many_uploads":
+    if r.status_code == 429 and _code(r) in ("too_many_uploads", "too_many_exports"):
         return r                                     # not the wrong-key limit: the caller says what to do
     if r.status_code == 429:
         try:

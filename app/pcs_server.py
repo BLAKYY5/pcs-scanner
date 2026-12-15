@@ -238,6 +238,40 @@ def scan_files(video: str) -> tuple[Path | None, Path | None]:
     return None, None
 
 
+class _Broke(Exception):
+    """A download of "my data" that broke off or isn't a zip."""
+
+
+def downloads_folder() -> Path:
+    """The Windows user's Downloads folder (where it really is, also when moved to another drive), else ~/Downloads."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            import uuid
+            rid = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID("374DE290-123F-4565-9164-39C4925E467B").bytes_le)
+            p = ctypes.c_wchar_p()
+            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(rid), 0, None, ctypes.byref(p)) == 0:
+                try:
+                    if p.value:
+                        return Path(p.value)
+                finally:
+                    ctypes.windll.ole32.CoTaskMemFree(p)
+        except Exception:
+            pass
+    return Path.home() / "Downloads"
+
+
+def free_name(folder: Path, name: str) -> Path:
+    """`folder/name`, or `name (2)`, `(3)`... when a file of that name is already there (never overwritten)."""
+    p = Path(folder) / name
+    stem, ext = os.path.splitext(name)
+    n = 2
+    while p.exists() or p.with_name(p.name + ".partial").exists():
+        p = Path(folder) / f"{stem} ({n}){ext}"
+        n += 1
+    return p
+
+
 class Backend:
     """What the server needs from the app. The app replaces these with the real window/tray functions."""
 
@@ -1230,6 +1264,106 @@ class Backend:
         if self.auto and self.auto.s.hub_url:
             self.hubbackup.tick()
 
+    # ------------------------------------------------------------- my data (Settings, bottom; coach 15 Dec 2026)
+    def my_data_state(self) -> dict:
+        """The "Download my data" line: state idle | running | done | failed, bytes got / total, the file saved
+        (`shown` = "Downloads\\pcs-my-data-<date>.zip"), why it failed (a code the page words), minutes to wait."""
+        st = getattr(self, "_my_data", None) or {"state": "idle"}
+        return {k: v for k, v in st.items() if k != "path"}
+
+    def my_data_start(self) -> dict:
+        """Settings → "Download my data": the hub's zip of everything it keeps about this player (GET /api/me/export,
+        with the hub key: the page never sees it), saved into the Downloads folder. One at a time."""
+        url = self.auto.s.hub_url if self.auto else ""
+        if not url:
+            raise RuntimeError("No team hub address set (Settings → Team hub)")
+        with self._my_data_lock:
+            if (getattr(self, "_my_data", None) or {}).get("state") == "running":
+                return self.my_data_state()
+            self._my_data = {"state": "running", "got": 0, "total": None}
+        threading.Thread(target=self._my_data_run, args=(url,), daemon=True, name="my-data").start()
+        return self.my_data_state()
+
+    _my_data_lock = threading.Lock()
+
+    def my_data_show(self) -> dict:
+        """Show in folder: only the file this button saved."""
+        p = (getattr(self, "_my_data", None) or {}).get("path")
+        if not p or not Path(p).is_file():
+            raise RuntimeError("File not found.")
+        self.reveal_file(Path(p))
+        return {"ok": True}
+
+    def _my_data_set(self, **kw) -> None:
+        with self._my_data_lock:
+            self._my_data = {**(getattr(self, "_my_data", None) or {}), **kw}
+
+    def _my_data_run(self, url: str) -> None:
+        from pcs_recorder import hub
+        import requests
+        import zipfile
+        folder = downloads_folder()
+        partial = None
+        try:
+            try:
+                r = hub.request(url, "GET", "/api/me/export", timeout=(15, 600), stream=True)
+            except hub.HubError as e:
+                return self._my_data_set(state="failed", why="refused" if e.kind == "refused" else
+                                         "wait" if e.kind == "wait" else "network")
+            try:
+                if r.status_code == 429:
+                    try:
+                        wait = max(1, int(r.headers.get("Retry-After") or 600))
+                    except ValueError:
+                        wait = 600
+                    return self._my_data_set(state="failed", why="too_soon", wait_min=(wait + 59) // 60)
+                if r.status_code == 404 or r.status_code == 405:
+                    return self._my_data_set(state="failed", why="old_hub")
+                if r.status_code in (401, 403):
+                    return self._my_data_set(state="failed", why="refused")
+                if r.status_code != 200:
+                    return self._my_data_set(state="failed", why="hub_error", status=r.status_code)
+                try:
+                    total = int(r.headers.get("Content-Length") or 0) or None
+                except ValueError:
+                    total = None
+                self._my_data_set(total=total)
+                folder.mkdir(parents=True, exist_ok=True)
+                final = free_name(folder, f"pcs-my-data-{time.strftime('%Y-%m-%d')}.zip")
+                partial = final.with_name(final.name + ".partial")
+                got, shown = 0, 0.0
+                with open(partial, "wb") as f:
+                    try:
+                        for part in r.iter_content(1 << 20):
+                            f.write(part)
+                            got += len(part)
+                            if time.monotonic() - shown > 0.25:
+                                shown = time.monotonic()
+                                self._my_data_set(got=got)
+                    except requests.RequestException:
+                        raise _Broke() from None
+            finally:
+                r.close()
+            if (total and got != total) or not zipfile.is_zipfile(partial):
+                raise _Broke()
+            os.replace(partial, final)
+            import logging
+            logging.getLogger("pcs.mydata").info("my data: saved %s (%d MB)", final.name, got >> 20)
+            self._my_data_set(state="done", got=got, file=final.name, path=str(final),
+                              shown=f"{folder.name}\\{final.name}", at=time.time())
+        except _Broke:
+            self._my_data_set(state="failed", why="broke")
+        except OSError:
+            self._my_data_set(state="failed", why="disk", folder=str(folder))
+        except Exception as e:                                   # never leave the button spinning
+            self._my_data_set(state="failed", why="error", error=type(e).__name__)
+        finally:
+            if partial is not None:
+                try:
+                    partial.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
     # ------------------------------------------------------------- watch together (team hub sessions)
     @property
     def watch(self):
@@ -1914,6 +2048,8 @@ class Server:
                         return self._json(snap)
                     if path == "/api/clips/state":
                         return self._json(b.clipper.state())
+                    if path == "/api/mydata":                    # Settings → Download my data: progress
+                        return self._json(b.my_data_state())
                     if path == "/api/games":                     # Settings → Games
                         return self._json(b.games_info())
                     if path == "/api/watch/talk":
@@ -1957,6 +2093,10 @@ class Server:
                         if not b.auto or not b.auto.s.hub_url:
                             raise RuntimeError("No team hub address set (Settings → Team hub)")
                         return self._json(b.hubbackup.copy_now() | {"hubBackup": b.hubbackup.public()})
+                    if path == "/api/mydata/download":           # Settings → Download my data (hub key stays here)
+                        return self._json(b.my_data_start())
+                    if path == "/api/mydata/show":
+                        return self._json(b.my_data_show())
                     if path == "/api/autorecord":
                         b.set_autorecord(bool(body.get("enabled")))
                         return self._json(b.state())

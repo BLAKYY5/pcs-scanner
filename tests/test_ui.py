@@ -5917,6 +5917,150 @@ def test_clip_in_review_page():
     assert "pcs_recorder.clips" in (root / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
     assert "import pcs_recorder.clips" in (root / "app" / "pcs_app.py").read_text(encoding="utf-8")
 
+
+# ------------------------------------------------------------------ my data (Settings → Download my data)
+
+class MyDataHub:
+    """A hub with GET /api/me/export (GOOD_KEY and PLAYER_KEY): `answer` = (status, headers, body) to give, else the
+    zip `data`. Every request is kept (method, path, Authorization)."""
+
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.data, self.answer, self.calls = _zip_bytes("mine", 2 << 20), None, []
+        hub = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, code, headers, body):
+                self.send_response(code)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                hub.calls.append((self.command, self.path, self.headers.get("Authorization", "")))
+                if self.headers.get("Authorization", "") not in ("Bearer " + GOOD_KEY, "Bearer " + PLAYER_KEY):
+                    return self._send(401, {"Content-Type": "application/json"}, b'{"error": "bad_key"}')
+                if self.path == "/api/me":
+                    return self._send(200, {"Content-Type": "application/json"}, b'{"name": "Moe", "role": "player"}')
+                if self.path != "/api/me/export":
+                    return self._send(404, {"Content-Type": "application/json"}, b'{"detail": "Not Found"}')
+                if hub.answer:
+                    return self._send(*hub.answer)
+                return self._send(200, {"Content-Type": "application/zip", "Cache-Control": "no-store"}, hub.data)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def _my_data_wait(srv, s=10):
+    end = time.time() + s
+    while time.time() < end:
+        st = call(srv, "/api/mydata")[1]
+        if st["state"] != "running":
+            return st
+        time.sleep(0.05)
+    raise AssertionError("my data download still running")
+
+
+def test_my_data_download():
+    """Settings → "Download my data": the app gets the hub's zip with the hub key (never given to the page) and saves
+    it as Downloads\\pcs-my-data-<date>.zip (a second one beside it, never over it); the hub's 429 says when to try
+    again without holding back the app's other hub calls; an old hub, a refused key and a broken download are said
+    plainly; nothing without a hub address. The button is at the very bottom of Settings, only with a hub."""
+    hub = _fresh_hub()
+    hub.set_key(PLAYER_KEY)
+    fake = MyDataHub()
+    downloads = TMP / "my-downloads" / "Downloads"
+    shutil.rmtree(downloads.parent, ignore_errors=True)
+    real_dl = pcs_server.downloads_folder
+    pcs_server.downloads_folder = lambda: downloads
+    auto = _Auto(str(TMP / "mydatarecs"))
+    b = pcs_server.Backend(auto)
+    shown = []
+    b.reveal_file = shown.append                                   # never Explorer on the test PC
+    srv = pcs_server.Server(b)
+    srv.start()
+    try:
+        auto.s.hub_url = ""
+        code, r, _ = call(srv, "/api/mydata/download", {})
+        assert code == 500 and "No team hub" in r["error"] and not fake.calls, r
+        assert call(srv, "/api/mydata")[1] == {"state": "idle"}
+        auto.s.hub_url = fake.url
+        code, r, _ = call(srv, "/api/mydata/download", {})
+        assert code == 200 and r["state"] in ("running", "done"), r
+        st = _my_data_wait(srv)
+        day = time.strftime("%Y-%m-%d")
+        f = downloads / f"pcs-my-data-{day}.zip"
+        assert st["state"] == "done" and st["file"] == f.name and st["shown"] == f"Downloads\\{f.name}", st
+        assert st["got"] == len(fake.data) and f.read_bytes() == fake.data and not list(downloads.glob("*.partial"))
+        assert fake.calls == [("GET", "/api/me/export", "Bearer " + PLAYER_KEY)]
+        assert PLAYER_KEY not in json.dumps(st) and PLAYER_KEY not in json.dumps(call(srv, "/api/state")[1])
+        assert "path" not in st                                    # the page gets the short name only
+        assert call(srv, "/api/mydata/show", {})[0] == 200 and shown == [f]
+        # again: beside the first one, never over it
+        fake.data = _zip_bytes("second")
+        call(srv, "/api/mydata/download", {})
+        st = _my_data_wait(srv)
+        assert st["state"] == "done" and st["file"] == f"pcs-my-data-{day} (2).zip", st
+        assert f.read_bytes() != fake.data and (downloads / st["file"]).read_bytes() == fake.data
+        # the hub's "one every 10 minutes": the wait is said, the app's other hub calls go on
+        fake.answer = (429, {"Content-Type": "application/json", "Retry-After": "540"},
+                       b'{"detail": "One download every 10 minutes.", "error": "too_many_exports"}')
+        call(srv, "/api/mydata/download", {})
+        st = _my_data_wait(srv)
+        assert st["state"] == "failed" and st["why"] == "too_soon" and st["wait_min"] == 9, st
+        assert hub.request(fake.url, "GET", "/api/me").status_code == 200       # not taken for the wrong-key limit
+        for answer, why in (((404, {"Content-Type": "application/json"}, b'{"detail": "Not Found"}'), "old_hub"),
+                            ((500, {"Content-Type": "application/json"}, b'{"error": "export_failed"}'), "hub_error"),
+                            ((200, {"Content-Type": "application/zip"}, b"not a zip at all"), "broke")):
+            fake.answer = answer
+            call(srv, "/api/mydata/download", {})
+            st = _my_data_wait(srv)
+            assert st["state"] == "failed" and st["why"] == why, (why, st)
+        assert sorted(p.name for p in downloads.iterdir()) == [f.name, f"pcs-my-data-{day} (2).zip"]   # no leftovers
+        fake.answer = None
+        hub.set_key(BAD_KEY)
+        call(srv, "/api/mydata/download", {})
+        st = _my_data_wait(srv)
+        assert st["state"] == "failed" and st["why"] == "refused", st
+        # the page: the section at the very bottom of Settings, only with a hub; every reason worded
+        js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
+        settings = js[js.index("function renderSettings()"):]
+        settings = settings[:settings.index("const q = $('#f-bitrate_mbps')")]
+        assert settings.rstrip().endswith("${hubSet() ? myDataHTML() : ''}`;"), settings[-200:]
+        assert settings.index("t('About')") < settings.index("myDataHTML()")
+        for why in ("refused", "network", "wait", "too_soon", "old_hub", "hub_error", "broke", "disk"):
+            assert why + ":" in js[js.index("function myDataLine"):js.index("function myDataHTML")], why
+        assert "/api/mydata/download" in js and "Download my data" in js
+    finally:
+        pcs_server.downloads_folder = real_dl
+        srv.stop()
+        fake.stop()
+        _fresh_hub()
+
+
+def test_my_data_file_names():
+    """A free name in the folder: the date name, then (2), (3)...; a .partial left by a broken download counts."""
+    d = TMP / "freename"
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir()
+    assert pcs_server.free_name(d, "pcs-my-data-2026-12-15.zip").name == "pcs-my-data-2026-12-15.zip"
+    (d / "pcs-my-data-2026-12-15.zip").write_bytes(b"x")
+    (d / "pcs-my-data-2026-12-15 (2).zip.partial").write_bytes(b"x")
+    assert pcs_server.free_name(d, "pcs-my-data-2026-12-15.zip").name == "pcs-my-data-2026-12-15 (3).zip"
+    assert isinstance(pcs_server.downloads_folder(), Path)
+
 # ------------------------------------------------------------------ languages (app/web/i18n, pcs_i18n)
 
 GAME_WORDS = ("knock", "third party", "ring", "care package", "harvester", "banner", "beacon", "Ranked", "Pubs", "Wildcard",
