@@ -1293,5 +1293,8 @@
  "Recording the voice call is now its own choice, apart from sharing your mic. Until you answer, nothing changes.": "Enregistrer l'appel vocal est maintenant un choix à part, séparé du partage de ton micro. Tant que tu n'as pas répondu, rien ne change.",
  "Record the voice call": "Enregistrer l'appel vocal",
  "{app}'s sound: everyone in the call. Everyone must agree, guests too: the team hub can't know about them.": "Le son de {app} : tout le monde dans l'appel. Tout le monde doit être d'accord, les invités aussi : le hub de l'équipe ne peut pas les connaître.",
- "Turning this off deletes your mic tracks from the team hub.": "Le couper supprime tes pistes micro du hub de l'équipe."
+ "Turning this off deletes your mic tracks from the team hub.": "Le couper supprime tes pistes micro du hub de l'équipe.",
+ "Theatre (T)": "Cinéma (T)",
+ "Normal view (T)": "Vue normale (T)",
+ "Exit full screen (F)": "Quitter le plein écran (F)"
 }

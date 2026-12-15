@@ -1293,5 +1293,8 @@
  "Recording the voice call is now its own choice, apart from sharing your mic. Until you answer, nothing changes.": "Recording the voice call is now its own choice, apart from sharing your mic. Until you answer, nothing changes.",
  "Record the voice call": "Record the voice call",
  "{app}'s sound: everyone in the call. Everyone must agree, guests too: the team hub can't know about them.": "{app}'s sound: everyone in the call. Everyone must agree, guests too: the team hub can't know about them.",
- "Turning this off deletes your mic tracks from the team hub.": "Turning this off deletes your mic tracks from the team hub."
+ "Turning this off deletes your mic tracks from the team hub.": "Turning this off deletes your mic tracks from the team hub.",
+ "Theatre (T)": "Theatre (T)",
+ "Normal view (T)": "Normal view (T)",
+ "Exit full screen (F)": "Exit full screen (F)"
 }
