@@ -508,6 +508,15 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   folder and file name are set back after; if that fails, the next game start prepares OBS again. Segments
   (`talk.segments`) map clock time to game time from the session states seen while recording; uploads wait in
   `talk/pending.json` until the hub takes them (4xx = kept, not resent).
+  Everyone in the session agreed (coach's decision 7, 15 Dec 2026): talk records only while the hub's session state
+  says `recordOk` (every member who is not a coach said yes to the voice call being recorded, `record_call`; the
+  members push carries it at once on join / leave / a new answer). Record pressed while someone hasn't: OBS waits;
+  someone without a yes joins: OBS pauses (`Talk.consent`, `gaps` left out of the audio by `talk.segments`), the
+  coach reads "Talk not recorded: <name> hasn't agreed"; goes on when he leaves or agrees. A hub that doesn't send
+  `recordOk` = not recorded. OBS can't pause = talk stops (what was said before is kept). Guests in the call who
+  are not in the session aren't known.
+  The coach's websocket to the hub dropping pauses talk too ("Talk paused: connection to the hub lost", `Watch.on_lost`
+  -> `Talk.link_lost`): only the first whole session state after the reconnect (websocket back) can let it go on.
 - **Clips for Discord** (`pcs_recorder/clips.py`, `web/clip.js` + `clip.css`, idea #8, 19 Nov 2026): review player →
   Clip (key C): start / end (Here buttons, keys I / O, or a typed time) or a moment from the list (events, own marks,
   coach notes, session bookmarks) with 3-30 s before / after; the range shows on the timeline. Sound: the recording's
