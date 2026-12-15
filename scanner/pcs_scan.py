@@ -305,6 +305,8 @@ def assemble(events):
             names = [b[1][key] for b in B if b[1].get(key)]
             out[key] = max(set(names), key=names.count) if names else None
             if not names: out[key + 'Sig'] = B[len(B) // 2][1][key + 'Sig']
+        rk = sum(1 for b in B if b[1].get('mode') == 'ranked')
+        if rk: out['rankedFrames'] = rk          # any RANKED read: a ranked sign next to a drop screen (mode_seen)
         g['banner'] = out
         if out['map'] in MAPS: g['map'] = out['map']
     for ev in events:
@@ -930,6 +932,13 @@ def split_restarts(games, samples):
             out.append(part)
     return out
 
+# Coach, 15 Dec 2026: Ranked can show a 20-team drop screen too, so a scrim = the drop screen AND no ranked sign in that
+# game: no RANKED word on the loading banner, no RP panel / rank badge at the top right, no rank badges at legend
+# select. Next to a drop screen a few RP panel reads already count (RP_DROP_READS reads and RP_DROP_SHARE of the HUD
+# reads; without a drop screen the panel still needs 20 %, as before), and so do 2 legend select frames with rank
+# badges, a single RANKED banner read, or the Ranked drop-point screen (rankedDrop). The YouTube gate (app youtube.scrim_proof) uses the same numbers.
+RP_DROP_READS, RP_DROP_SHARE = 3, 0.05
+SELECT_DROP_FRAMES = 2  # legend select frames with rank badges (the majority vote still decides without a drop screen)
 EMBLEM_BEFORE = 150     # s: the "waiting for players" screen (emblem 134 px lower) comes up to this long before a game's start
 
 def mode_seen(g, R, emblem, starts, gi):
@@ -943,6 +952,8 @@ def mode_seen(g, R, emblem, starts, gi):
     ekey, emode, counts = HUD.emblem_vote(emblem or [], lo, hi)
     out = {'mode': None, 'from': [], 'conflict': False, 'emblem': ekey, 'emblemReads': counts}
     badge = bool(R) and sum(R) / len(R) >= 0.2
+    rp = int(sum(R)) if R else 0
+    out['rpReads'] = rp
     sel = bool((g.get('select') or {}).get('ranked'))
     word = (g.get('banner') or {}).get('mode')
     word = word if word in ('ranked', 'wildcard', 'pubs') else None
@@ -952,6 +963,14 @@ def mode_seen(g, R, emblem, starts, gi):
     named = {k: v for k, v in seen.items() if v}
     if 'ranked' in named.values() and named.get('emblem') == 'other':
         named.pop('emblem')         # rank badges are round emblems too: an unnamed emblem never outvotes ranked signs
+    if seen['drop'] and 'ranked' not in named.values():
+        # weaker ranked signs count against a drop screen (coach, 15 Dec 2026): a few RP panel reads, one RANKED banner
+        # read, the Ranked drop-point screen. Each one is named, so the game is ranked (or unlabelled on a conflict).
+        if rp >= RP_DROP_READS and rp / len(R) >= RP_DROP_SHARE: named['badge'] = 'ranked'
+        if (g.get('banner') or {}).get('rankedFrames'): named['bannerRanked'] = 'ranked'
+        if (g.get('select') or {}).get('rankedFrames', 0) >= SELECT_DROP_FRAMES: named['select'] = 'ranked'
+        if g.get('rankedDrop'): named['rankedDrop'] = 'ranked'
+        if 'ranked' in named.values() and named.get('emblem') == 'other': named.pop('emblem')
     if seen['drop'] and 'ranked' in named.values():
         # Since the 17 Nov 2026 update Ranked shows a drop-point screen ("RANKED - DROPZONE") laid out like the scrim
         # drop screen: any ranked sign beats it. The drop read stays as data, marked ranked, never scrim proof.
