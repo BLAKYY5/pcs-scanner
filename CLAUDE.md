@@ -163,6 +163,9 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   like the scrim one, titled "RANKED - DROPZONE" where custom lobbies show the map's name: a drop screen read on a frame
   whose banner says ranked is kept as `games[].rankedDrop` (data only: it starts no game, proves no scrim), and any
   ranked sign (RP panel, rank badges at legend select, banner RANKED) beats a `drop` read (then `drop.ranked: true`).
+  Since 15 Dec 2026 (coach: scrim = drop screen AND no ranked sign in that game) weaker signs count too next to a drop
+  screen: RP panel >= 3 reads and >= 5 % (`RP_DROP_READS`, `RP_DROP_SHARE`; `modeSeen.rpReads`), one RANKED banner read
+  (`banner.rankedFrames`), 2 legend select frames with rank badges (`select.rankedFrames`), or `rankedDrop`.
   A banner read never hides the drop screen (1.10.8 to 1.10.14 it did: no scrim was recognised). Two signs naming different modes, or the emblem of a playlist we can't
   name, = no mode (unlabelled), never a guess (an unnamed emblem is ignored next to ranked
   signs: rank badges are round too). Wildcard and pubs come from the loading banner's word (pubs: trios
@@ -257,6 +260,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   `offset` stays right for the first piece for older hubs). Checked on a test video: the same frame at mapped times.
   `ready_blocks()` has side effects (marks skipped, asks for EEC once); `queue()` is the read-only view.
   Uploads pause while Apex runs; night mode gates them unless the block was requested by hand.
+  `yt_eec_verified` (default on, 15 Dec 2026): a block uploads by itself only with a game the scan saw as a scrim
+  (`youtube.scrim_proof`: drop screen, no ranked sign, re-checked on old scans) AND its EEC lobby attached with
+  `check_block` == match. Otherwise it waits up to `yt_wait_eec_h`, then is skipped "Not uploaded: ..." (no lobby /
+  lobby doesn't match / couldn't be checked; no scrim game = skipped at once). Upload now bypasses it; results added
+  later re-judge an auto-skipped block. Mixed blocks (scrims + other games) go up whole.
 - **EEC drops** (`eec.py`, coach's rule 18 Nov 2026: "EEC is correct 95% of the time"): drops come from the export's
   `draft` joined to each row's `map_pick_id` (as hub/eec.py), or from hub documents imported with the fixed drops
   (`draft` present; old Loot Book drops are not used). `eec.check_block` compares a block's scanned games with the

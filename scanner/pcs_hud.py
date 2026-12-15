@@ -1001,6 +1001,7 @@ def new_select(d, t):
     """First frame of a legend select screen."""
     sel = {'tFirst': t, 'tLast': t, 'frames': 1, 'squad': [dict(x) for x in d['squad']], 'ranked': bool(d.get('ranked')),
            '_rk': int(bool(d.get('ranked'))), '_own': {x['slot']: int(x['self']) for x in d['squad']}}
+    if sel['_rk']: sel['rankedFrames'] = 1      # frames with rank badges (pcs_scan.mode_seen: a sign next to a drop screen)
     return sel
 
 def merge_select(sel, d, t):
@@ -1018,6 +1019,7 @@ def merge_select(sel, d, t):
     top = max(sel['_own'].values())
     for x in sel['squad']: x['self'] = top >= 2 and sel['_own'].get(x['slot'], 0) == top and list(sel['_own'].values()).count(top) == 1
     sel['ranked'] = sel['_rk'] * 2 >= sel['frames']
+    if sel['_rk']: sel['rankedFrames'] = sel['_rk']
     return sel
 
 

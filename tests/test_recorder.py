@@ -475,7 +475,8 @@ def test_youtube_blocks():
     assert youtube.blocks(idx, 45) == [["a", "b"], ["c"]]
     assert youtube.blocks(idx, 10) == [["a"], ["b"], ["c"]]
 
-    s = settings.Settings(player="Blakey", folder=str(folder), yt_enabled=True, yt_wait_eec=False)
+    # the rules from before the EEC check (test_youtube_needs_scan_and_eec covers the check)
+    s = settings.Settings(player="Blakey", folder=str(folder), yt_enabled=True, yt_wait_eec=False, yt_eec_verified=False)
     title, desc, n = youtube.describe(s, idx, ["a", "b"], [0.0, 40.0], links=["https://eternalesports.club/lobbies/4/e9483b"])
     assert "EEC lobby: https://eternalesports.club/lobbies/4/e9483b" in desc and "Sound: game only." in desc
     assert youtube.normalize_eec("eternalesports.club/lobbies/4/e9483b") == "https://eternalesports.club/lobbies/4/e9483b"
@@ -957,6 +958,154 @@ def test_eec_drops_missing_fallback():
     assert youtube.check_of(idx, ["s"], None) is None
     assert labels.explain_block([idx["s"].path], [youtube.scan_of(idx["s"])], None)["label"] == "scrims"
     assert labels.explain(idx["s"].path, youtube.scan_of(idx["s"]))["source"] == "scan"
+
+
+def test_youtube_needs_scan_and_eec():
+    """Coach, 15 Dec 2026: a block goes to YouTube by itself only when the scan saw a scrim game (drop screen, no ranked
+    sign) AND its EEC lobby is attached and matches the recording (eec.check_block == match). No lobby or a lobby that
+    doesn't match after the wait = not uploaded, with the reason in the queue; ranked never; Upload now always."""
+    from pcs_recorder import eec, labels, youtube
+    youtube.STATE_FILE.unlink(missing_ok=True)
+    labels.FILE.unlink(missing_ok=True)
+    t0 = time.time() - 20 * 3600
+    lobby = eec.from_export(_eec_export(t0, ("STAGING (3)", "CITY HALL (1)")), "lobbies_4_abc123_scores.json")
+    folder = TMP / f"ytproof-{_uniq()}"
+    folder.mkdir()
+    scrim = [_scrim_game(1440, "WE", "we-staging"), _scrim_game(5040, "ED", "ed-city-hall")]
+
+    class Rec:
+        current = None
+    rec = Rec()
+    clock = [time.time()]
+    s = settings.Settings(player="Xno", yt_team="PCS", folder=str(folder), yt_enabled=True)
+    assert s.yt_eec_verified and s.yt_wait_eec and s.yt_wait_eec_h == 12              # on by default
+
+    def uploader(idx):
+        rec.idx = idx
+        youtube.STATE_FILE.unlink(missing_ok=True)
+        return youtube.Uploader(s, rec, FakeUI(), lambda: None, lambda: False, clock=lambda: clock[0])
+
+    # match: the scan saw scrims and the lobby agrees -> uploaded by itself
+    up = uploader({"s": _eec_rec(folder, "s", t0, t0 + 8000, scrim)})
+    assert up.add_results(lobby)["check"]["verdict"] == "match"
+    assert up.ready_blocks() == [["s"]]
+
+    # no EEC lobby: waits (asks once) up to yt_wait_eec_h, then not uploaded, with the reason
+    up = uploader({"n": _eec_rec(folder, "n", t0, t0 + 8000, scrim)})
+    clock[0] = t0 + 8000 + 3600
+    assert up.ready_blocks() == [] and up.state["n"].get("status") is None
+    assert [x[3] for x in up.ui.notes] == ["eeclink"]
+    assert up.queue()[0]["why"] == "waiting for the EEC lobby to confirm it's a scrim (up to 12 h)", up.queue()[0]
+    up.set_links("n", ["https://eternalesports.club/lobbies/4/abc123"])          # a link alone proves nothing
+    assert up.ready_blocks() == []
+    clock[0] = t0 + 8000 + 13 * 3600
+    assert up.ready_blocks() == [] and up.state["n"]["status"] == "skipped"
+    q = up.queue()[0]
+    assert q["status"] == "skipped" and q["why"] == "Not uploaded: no EEC lobby to confirm it's a scrim", q
+    assert len(up.ui.notes) == 1
+    # the lobby's file dropped later: matched, judged again, uploaded
+    up.add_results(lobby)
+    assert up.state["n"]["status"] is None and up.ready_blocks() == [["n"]]
+
+    # mismatch: the lobby's drops say another game (refused), after the wait: not uploaded, with the reason
+    tour = [_scrim_game(1440, "WE", "we-thermal"), _scrim_game(5040, "ED", "ed-old-town")]
+    up = uploader({"m": _eec_rec(folder, "m", t0, t0 + 8000, tour)})
+    clock[0] = t0 + 8000 + 3600
+    try:
+        up.add_results(lobby)
+        raise AssertionError("a lobby that doesn't match was attached")
+    except RuntimeError as e:
+        assert "doesn't match your games" in str(e)
+    assert up.ready_blocks() == []
+    assert up.queue()[0]["why"].startswith("EEC lobby doesn't match this recording: waiting"), up.queue()[0]
+    clock[0] = t0 + 8000 + 13 * 3600
+    assert up.ready_blocks() == []
+    q = up.queue()[0]
+    assert q["status"] == "skipped" and q["why"] == "Not uploaded: EEC lobby doesn't match this recording", q
+    # results attached by an older version that no longer match: same
+    up = uploader({"m": rec.idx["m"]})
+    up.state["m"] = {"keys": ["m"], "eec_res": eec.results(lobby, "PCS")}
+    assert up.ready_blocks() == [] and up.state["m"]["why"] == "Not uploaded: EEC lobby doesn't match this recording"
+    # a lobby with no drops (game times fit, nothing to compare): not proof either
+    export = _eec_export(t0, ("STAGING (3)", "CITY HALL (1)"))
+    export.pop("draft")
+    up = uploader({"u": _eec_rec(folder, "u", t0, t0 + 8000, scrim)})
+    up.add_results(eec.from_export(export, "lobbies_4_abc123_scores.json"))
+    assert up.ready_blocks() == [] and up.state["u"]["why"] == "Not uploaded: EEC lobby couldn't be checked against this recording"
+    # without waiting (wait switch off): decided at once
+    s.yt_wait_eec = False
+    up = uploader({"w": _eec_rec(folder, "w", t0, t0 + 8000, scrim)})
+    clock[0] = t0 + 8000 + 3600
+    assert up.ready_blocks() == [] and up.state["w"]["why"] == "Not uploaded: no EEC lobby to confirm it's a scrim"
+    s.yt_wait_eec = True
+
+    # ranked (and pubs / Wildcard): never by itself, and no EEC question
+    up = uploader({"r": _eec_rec(folder, "r", t0, t0 + 8000, [{"map": "WE", "mode": "ranked", "tStart": 1440}])})
+    assert up.ready_blocks() == [] and up.state["r"]["why"] == "Not uploaded: the scan found no scrim game"
+    assert up.ui.notes == [] and up.queue()[0]["why"] == "Not uploaded: the scan found no scrim game"
+    # a drop screen with a ranked sign after it (Ranked's 20-team drop screen): not a scrim, even with a matching lobby
+    rk = [dict(g, banner={"mode": None, "rankedFrames": 1}) for g in scrim]
+    up = uploader({"k": _eec_rec(folder, "k", t0, t0 + 8000, rk)})
+    up.add_results(lobby)
+    assert up.ready_blocks() == [] and up.state["k"]["why"] == "Not uploaded: the scan found no scrim game"
+    # labelled scrims by hand, but the scan saw no drop screen: the label alone is not proof
+    bare = [dict(g, mode="unknown", drop=None) for g in scrim]
+    up = uploader({"h": _eec_rec(folder, "h", t0, t0 + 8000, bare)})
+    labels.set_label(rec.idx["h"].path, "scrims")
+    up.add_results(lobby)
+    assert up.ready_blocks() == [] and up.state["h"]["why"] == "Not uploaded: the scan found no scrim game"
+    labels.FILE.unlink(missing_ok=True)
+
+    # by hand (Upload now): uploads whatever the proofs, ranked and no EEC included
+    up = uploader({"r": _eec_rec(folder, "r2", t0, t0 + 8000, [{"map": "WE", "mode": "ranked", "tStart": 1440}])})
+    assert up.ready_blocks() == []
+    up.act("r", "upload")
+    assert up.ready_blocks() == [["r"]] and up.queue()[0]["why"] == "uploads in a moment"
+    # the switch off: the rules from before (scrim label or EEC results, wait for the link)
+    s.yt_eec_verified = False
+    clock[0] = t0 + 8000 + 13 * 3600
+    up = uploader({"n": _eec_rec(folder, "n2", t0, t0 + 8000, scrim)})
+    assert up.ready_blocks() == [["n"]]
+
+
+def test_scrim_needs_no_ranked_sign():
+    """Coach, 15 Dec 2026: Ranked can show a 20-team drop screen too. A scrim = the drop screen and no ranked sign in
+    that game: no RANKED on the loading banner (even one read), no RP panel at the top right (a few reads are enough
+    next to a drop screen), no rank badges at legend select (2 frames), no Ranked drop-point screen. The scan's mode and
+    the YouTube gate (youtube.scrim_proof, also for older scans) agree."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_scan as SCAN
+    from pcs_recorder import youtube
+    spots = [{"poi": "we-staging", "kind": "ours"}] + [{"poi": "x", "kind": "enemy"}] * 19
+
+    def seen(R=(), **kw):
+        g = {"tStart": 100.0, "drop": {"map": "WE", "spots": spots}, **kw}
+        m = SCAN.mode_seen(g, list(R), [], [100.0], 0)
+        g.update(mode=m["mode"] or "unknown", modeSeen=m, rankedShare=round(sum(R) / len(R), 2) if R else None)
+        return g, m
+    g, m = seen(R=[0] * 100)                                          # a plain scrim: no ranked sign
+    assert m["mode"] == "scrim" and m["rpReads"] == 0 and youtube.scrim_proof(g), m
+    g, m = seen(R=[0] * 98 + [1] * 2)                                 # 2 stray RP reads: still a scrim
+    assert m["mode"] == "scrim" and youtube.scrim_proof(g), m
+    for kw in ({"R": [0] * 90 + [1] * 10},                            # the RP panel read 10 times (10 %, under 20 %)
+               {"banner": {"mode": None, "rankedFrames": 1}},        # one RANKED banner read (map word won the vote)
+               {"banner": {"mode": "ranked"}},
+               {"select": {"ranked": False, "rankedFrames": 2}},     # rank badges on 2 legend select frames
+               {"select": {"ranked": True}},
+               {"rankedDrop": {"map": "WE", "spots": spots}}):       # the Ranked drop-point screen before the game
+        g, m = seen(**kw)
+        assert m["mode"] == "ranked" and g["drop"]["ranked"] is True and not youtube.scrim_proof(g), (kw, m)
+    g, m = seen(select={"ranked": False, "rankedFrames": 1})          # one select frame: noise, still a scrim
+    assert m["mode"] == "scrim", m
+    g, m = seen(R=[0] * 90 + [1] * 10, banner={"mode": "pubs"})       # ranked and pubs signs: unlabelled, never scrim
+    assert m["mode"] is None and m["conflict"] and not youtube.scrim_proof(g), m
+    g, m = seen(banner={"mode": "wildcard"})                          # Wildcard / pubs signs: as before
+    assert m["mode"] == "scrim", m
+    # scans made before this rule (mode scrim kept, no rpReads): the gate reads their RP share
+    old = {"map": "WE", "mode": "scrim", "tStart": 100.0, "drop": {"spots": spots}, "rankedShare": 0.08}
+    assert not youtube.scrim_proof(old)
+    assert youtube.scrim_proof(dict(old, rankedShare=0.02))
+    assert not youtube.scrim_proof(dict(old, mode="unknown"))
 
 
 def test_night_uploads_and_shutdown():
@@ -1709,7 +1858,7 @@ def test_labels_and_youtube_queue():
         current = None
     rec = Rec()
     rec.idx = idx
-    s = settings.Settings(player="Xno", folder=str(folder), yt_enabled=True, yt_wait_eec=False)
+    s = settings.Settings(player="Xno", folder=str(folder), yt_enabled=True, yt_wait_eec=False, yt_eec_verified=False)
     up = youtube.Uploader(s, rec, FakeUI(), lambda: None, lambda: False)
     assert up.ready_blocks() == [["s"]]
     assert up.state["p"]["why"] == "labelled pubs" and up.state["r"]["why"] == "no scrim game"
