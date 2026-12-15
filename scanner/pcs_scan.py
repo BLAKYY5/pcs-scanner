@@ -18,10 +18,10 @@ from PIL import Image
 from scipy import ndimage
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pcs_hud as HUD
-import pcs_ring, pcs_respawn, pcs_bars, pcs_mapicons, pcs_fights, pcs_usage, pcs_minimap, pcs_ranked, pcs_ammo, pcs_highlights
+import pcs_ring, pcs_respawn, pcs_bars, pcs_mapicons, pcs_fights, pcs_usage, pcs_minimap, pcs_ranked, pcs_ammo, pcs_highlights, pcs_inventory
 import pcs_bans
 
-VERSION = '1.13.1'
+VERSION = '1.15.0'
 HERE = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))  # bundled data when frozen (PCS Scanner app)
 
 def build_stamp(here=HERE):
@@ -140,9 +140,38 @@ def landing_poi(mp, x, y):
     return pid if (p['x'] - x) ** 2 + (p['y'] - y) ** 2 <= POI_NEAR ** 2 else None
 
 # ---------- frame readers ----------
+MARK_AREA = (120, 560)      # px at 1440p: one drop marker (shield) on the drop screen's map, red or green, after closing
+                            # (~400; a grid line across it or the green ring over it leaves 140-250)
+MARK_MAX = 4                # touching markers read as one blob: up to this many, split by area
+DROP_MARKS = None           # the markers of the last drop screen read_dropscreen accepted (else None)
+
+def drop_marks(M, mp, red, grn, scale=1.0):
+    """Drop markers on the drop screen's map: blobs the size of a marker (the map's small red dots are 16 px, the
+    'nearby' rings are not filled), touching markers split by area. -> [{x, y, kind, area}] in map %."""
+    out = []
+    lo, hi = MARK_AREA[0] * scale * scale, MARK_AREA[1] * scale * scale
+    for kind, L in (('enemy', red), ('ours', grn)):
+        merged = []     # the map's grid lines cut a marker in two: pieces within 25 px are one marker
+        for x, y, ar in sorted(L, key=lambda v: -v[2]):
+            for m in merged:
+                if abs(m[0] - x) < 25 and abs(m[1] - y) < 25:
+                    m[0] = (m[0] * m[2] + x * ar) / (m[2] + ar); m[1] = (m[1] * m[2] + y * ar) / (m[2] + ar); m[2] += ar; break
+            else: merged.append([x, y, ar])
+        for x, y, ar in merged:
+            n = 1 if ar <= hi else int(round(ar / ((lo + hi) / 2)))
+            if ar < lo or n > MARK_MAX: continue
+            X, Y = (np.array([x, y, 1]) @ M)
+            if not (0 <= X <= 100 and 0 <= Y <= 100): continue
+            out.append({'x': round(float(X), 2), 'y': round(float(Y), 2), 'kind': kind, 'area': int(ar), 'n': n,
+                        'px': round(float(x)), 'py': round(float(y))})      # panel pixels (checking by eye)
+    return out
+
 def read_dropscreen(a, loose=False):
     """Scrim/custom pre-game screen: drop map panel on the right with red/green markers.
-    a: the frame (uint8 or int16); the gates only compare values, the panel is made int16 here for its arithmetic."""
+    a: the frame (uint8 or int16); the gates only compare values, the panel is made int16 here for its arithmetic.
+    Also keeps the screen's whole markers in DROP_MARKS (Ranked's dropzone screen: rankedDrops)."""
+    global DROP_MARKS
+    DROP_MARKS = None
     q = a[88:1088:4, 1520:2520:4]            # cheap gate on a 1/16 sample: dark panel with red markers
     if ((q[..., 0] > 140) & (q[..., 1] < 50) & (q[..., 2] < 50)).sum() < 25: return None   # no brightness test: Storm Point is bright
     lg = a[1125:1180, 1740:1800]; lr = a[1125:1180, 2020:2075]
@@ -173,6 +202,7 @@ def read_dropscreen(a, loose=False):
             X, Y = (np.array([x, y, 1]) @ M)
             pid, inside = poi_at(mp, X, Y)
             spots.append({'poi': pid, 'inside': inside, 'x': round(float(X), 2), 'y': round(float(Y), 2), 'kind': kind})
+    DROP_MARKS = drop_marks(M, mp, red, grn)
     return {'map': mp, 'err': round(err, 3), 'spots': spots}
 
 class MapReader:
@@ -222,6 +252,36 @@ class MapReader:
         me = [[round(float(v), 2) for v in (np.array([x, y, 1]) @ M)] + [a_] for x, y, a_ in me]
         return {'map': mp, 'err': round(err, 3), 'scale': round(float(M[0, 0]), 4), 'harv': hv, 'me': me, 'dropMarks': dm}
 
+DROP_NEAR = 1.5            # map %: one marker read on two keyframes lands within this (markers are ~3 % wide)
+DROP_READS = 2             # keyframes a marker must be read on to count
+
+def ranked_drops(mp, frames):
+    """Ranked's dropzone screen (17 Nov 2026 update): every squad's drop point. The screen first shows the squads
+    near ours, then for its last ~3 s every squad's marker (red; ours green). frames = [(t, marks)] of the screen's
+    keyframes; a marker counts when read on DROP_READS keyframes at the same place (one read alone could be anything
+    red of that size). -> [{x, y, poi, poiName, ours, reads, squads?}] in map %, ours first, then top to bottom;
+    None when the screen was not read (zoomed in, other screen)."""
+    if not frames: return None
+    cl = []
+    for t, marks in frames:
+        for m in marks:
+            for c in cl:
+                if c['kind'] == m['kind'] and abs(c['x'] - m['x']) < DROP_NEAR and abs(c['y'] - m['y']) < DROP_NEAR:
+                    c['xs'].append(m['x']); c['ys'].append(m['y']); c['ns'].append(m['n']); c['ts'].add(t); break
+            else: cl.append({'kind': m['kind'], 'x': m['x'], 'y': m['y'], 'xs': [m['x']], 'ys': [m['y']], 'ns': [m['n']], 'ts': {t}})
+    names = {p['id']: p['name'] for p in MAPS[mp]['pois']}
+    out = []
+    for c in cl:
+        if len(c['ts']) < DROP_READS: continue
+        x, y = round(sum(c['xs']) / len(c['xs']), 2), round(sum(c['ys']) / len(c['ys']), 2)
+        pid = landing_poi(mp, x, y)
+        d = {'x': x, 'y': y, 'poi': pid, 'poiName': names.get(pid), 'ours': c['kind'] == 'ours', 'reads': len(c['ts'])}
+        n = max(set(c['ns']), key=c['ns'].count)
+        if n > 1: d['squads'] = n         # touching markers read as one
+        out.append(d)
+    out.sort(key=lambda d: (not d['ours'], d['y'], d['x']))
+    return out
+
 # ---------- games ----------
 def new_game(t, mp):
     return {'tStart': t, 'tEnd': t, 'map': mp, 'drop': None, 'harvRaw': [], 'mapFrames': 0, 'calib': []}
@@ -233,7 +293,8 @@ def assemble(events):
         R = [x for x in rdrop if 0 <= t - x[0] < 180]; rdrop.clear()
         if not R: return
         best = max(R, key=lambda x: len(x[1]['spots']))[1]
-        g['rankedDrop'] = dict(best, tFirst=R[0][0], tLast=R[-1][0], frames=len(R))
+        g['rankedDrop'] = dict({k: v for k, v in best.items() if k != 'marks'}, tFirst=R[0][0], tLast=R[-1][0], frames=len(R))
+        g['rankedDrops'] = ranked_drops(best['map'], [(t, d['marks']) for t, d in R if d.get('marks') is not None and d['map'] == best['map']])
     def titled(g, t):
         """Give the game the mode and map words of the loading banner seen just before its legend select
         (the word read most often; a word the scanner doesn't know yet is kept as its shape)."""
@@ -303,6 +364,7 @@ def assemble(events):
         if g.get('select'): out[-1]['select'] = {k: v for k, v in g['select'].items() if not k.startswith('_')}
         if g.get('banner'): out[-1]['banner'] = g['banner']
         if g.get('rankedDrop'): out[-1]['rankedDrop'] = g['rankedDrop']
+        if g.get('rankedDrops') is not None: out[-1]['rankedDrops'] = g['rankedDrops']
     # a game opened by its legend select where nobody opened the full map: same map as the nearest game of the
     # session (less than 45 min away), marked as a guess
     known = [g for g in out if g['map'] != '?']
@@ -392,38 +454,51 @@ def _read_full(f, buf):
         got += r
     return True
 
-def keyframes(path, start=0.0, end=None):
-    """Keyframes (about 1 per second) between start and end, as (time, RGB image). The images are read-only."""
+def keyframes(path, start=0.0, end=None, every=0.0):
+    """Keyframes (about 1 per second) between start and end, as (time, RGB image). The images are read-only.
+    every > 0: only one keyframe per `every` seconds is converted and handed over (the mode probe); the others are
+    dropped by ffmpeg right after decoding (no RGB conversion, no pipe)."""
     name, dec = pick_decoder(path)
     w, h = probe(path)
-    vf = HUD.sw_format(path, dec) + ('showinfo' if (w, h) == (W, H) else f'scale={W}:{H},showinfo')
+    pick = f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{every - 0.05:.2f})'," if every > 0 else ''
+    vf = pick + HUD.sw_format(path, dec) + ('showinfo' if (w, h) == (W, H) else f'scale={W}:{H},showinfo')
     cmd = ['ffmpeg', '-hide_banner', '-nostats', '-v', 'info'] + dec + ['-skip_frame', 'nokey', '-copyts'] + \
           (['-ss', f'{start:.2f}'] if start > 0 else []) + \
           ['-i', path, '-fps_mode', 'passthrough', '-vf', vf, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
     pr = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
                           creationflags=0x08000000 if os.name == 'nt' else 0)       # no console window
-    import threading, queue
-    ts = queue.Queue()
+    import threading, queue, collections
+    ts = queue.Queue(); tail = collections.deque(maxlen=3)
     def rd():
         for line in pr.stderr:
             m = re.search(rb'pts_time:([0-9.]+)', line)
             if m: ts.put(float(m.group(1)))
+            elif line.strip(): tail.append(line.strip()[-200:])
     threading.Thread(target=rd, daemon=True).start()
-    n = W * H * 3; i = 0
+    n = W * H * 3; i = 0; ended = False; last = None
     try:
         while True:
             buf = bytearray(n)                          # a new buffer per frame: a reader may keep the previous one
-            if not _read_full(pr.stdout, buf): break
+            if not _read_full(pr.stdout, buf): ended = True; break
             try: t = ts.get(timeout=10)
             except Exception: t = start + float(i)
             i += 1
             if t < start - 0.01: continue
             if end is not None and t >= end: break
             img = np.frombuffer(buf, np.uint8).reshape(H, W, 3); img.flags.writeable = False    # read-only, as before
+            last = t
             yield t, img
     finally:
         if pr.poll() is None: pr.kill()
-        pr.wait()
+        rc = pr.wait()
+    # ffmpeg stopped before the piece's end (killed by a stop of the scan tree, a decoder crash): the frames so far are
+    # not the whole piece. Never end quietly then: a chunk cut short this way was once kept as finished (.partial) and
+    # its game lost its last 7 minutes, the next game and every feed line in between (18 Nov 22.28, 20 Nov 2026).
+    if ended and rc:
+        try: why = b' | '.join(list(tail)).decode('utf-8', 'replace')
+        except RuntimeError: why = ''                   # the stderr thread still adding a line
+        raise RuntimeError(f'ffmpeg stopped (exit {rc}) after {"t=%.1f" % last if last is not None else "no frame"} '
+                           f'of {start:.1f}..{end if end is not None else "end"}: {why}')
 
 def duration(path):
     try:
@@ -484,6 +559,7 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
             d = read_dropscreen(view_drop(img) if st else img, st)
             if d and bn and bn.get('mode') == 'ranked':     # Ranked's drop-point screen ("RANKED - DROPZONE", 17 Nov
                 d['ranked'] = True                          # 2026 update): same layout as the scrim one, kept as data only
+                if DROP_MARKS is not None: d['marks'] = DROP_MARKS   # every squad's marker: rankedDrops
                 events.append({'t': round(t, 2), 'kind': 'rankedDrop', 'data': d}); break
             if d: events.append({'t': round(t, 2), 'kind': 'drop', 'data': d}); votes[st] += 1; break
             d = mr.read(view_map(img) if st else img, st)
@@ -495,7 +571,7 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
                     hint = R[-1][2] if R[-1][1] == d['map'] and t - R[-1][0] < 90 else None    # same ring a moment ago
                     try: rr = pcs_ring.read(view_map(img) if st else img, mr.cache[1], hint)
                     except Exception: rr = None
-                    if rr and (rr['cur'] or rr['next']): perf.setdefault('_rings', []).append((round(t, 2), d['map'], rr))
+                    if rr and (rr['cur'] or rr['next'] or rr.get('reveal')): perf.setdefault('_rings', []).append((round(t, 2), d['map'], rr))
                 if t - icons_at >= ICONS_EVERY:    # care packages and strongholds (pcs_mapicons)
                     icons_at = t
                     try: ic = pcs_mapicons.read(view_map(img) if st else img, mr.cache[1], pcs_mapicons.SCALE_43 if st else 1.0)
@@ -535,6 +611,9 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
             except Exception: own = {}
             if own and not (hud and hud[2] and hud[2]['spec']):       # while spectating the strip is someone else's
                 perf.setdefault('_own', []).append((round(t, 2), own))
+            try: rng = HUD.RangePanel.read(view_top_once() if st else img)     # the Firing Range's settings box
+            except Exception: rng = False
+            if rng: perf.setdefault('_range', []).append(round(t, 2))
             if not st:
                 if t - mm_at >= pcs_minimap.EVERY and not (hud and hud[2] and hud[2]['spec']):   # HUD minimap: position
                     try: mm = pcs_minimap.grab(img)
@@ -564,6 +643,9 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
                 try: am = pcs_ammo.read(img, t)                         # ammo in hand, heals carried
                 except Exception: am = None
                 if am: perf.setdefault('_ammo', []).append(am)
+                try: iv = pcs_inventory.read(img, t)                    # inventory screen open (Tab): what the player carries
+                except Exception: iv = None
+                if iv: perf.setdefault('_inventory', []).append(iv)
         if mode is None and max(votes.values()) >= 3 and min(votes.values()) == 0:
             mode = votes[True] > votes[False]
             if not quiet: print(f'  layout: {"4:3 stretched" if mode else "16:9"}', flush=True)
@@ -576,6 +658,129 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
     perf['feedLines'] = len(feed.lines); perf['_feed'] = feed.lines; perf['_rpSeen'] = rpfeed.seen; perf['_rpLines'] = rpfeed.finish()
     perf['_votes43'] = votes[True]; perf['_votes169'] = votes[False]
     return events, samples, labels
+
+# ---------------------------------------------------------------------------------------------------- mode probe
+# Coach, 5 Dec 2026 (question 100): "scan on the pc first for the gamemode, isolate the scrim and ranked games,
+# disregard everything else for the server". Before a recording goes to the team server, this PC looks at one keyframe
+# every PROBE_EVERY seconds with the scanner's own mode signs only (no game is put together, nothing is saved):
+# legend select (rank badges), loading banner word, drop screen (the scrim one, or Ranked's dropzone screen: both mean
+# scrim or ranked), ring clock (a game is being played), ranked RP panel, playlist emblem, Firing Range box. The reads
+# are cut into stretches at each group of pre-game screens (a gap of PROBE_GAP s or more between them starts a new
+# one) and each stretch gets a verdict:
+#   'ok'      scrim or ranked: a drop screen, or a ranked sign (rank badges at legend select, banner RANKED, RP panel on
+#             >= 20 % of HUD reads with >= 3 of them); an emblem of a playlist we can't name is ignored next to these
+#             (as mode_seen: rank badges are round too, and the scrim lobby's corner is unknown);
+#   'other'   pubs or Wildcard named (emblem >= 3 reads, or the banner word), or another playlist's emblem (>= 3 reads)
+#             with no scrim / ranked sign; also a named pubs / Wildcard sign next to a ranked one (conflict);
+#   'unknown' a game was played (>= PROBE_GAME ring clock reads) and nothing names its mode;
+#   'none'    no game there (lobby, menus).
+# Sent to the server only when at least one stretch is 'ok' with a game in it (ring clock reads: a loading screen
+# alone is no game) and none is 'other' or 'unknown'. Everything else is scanned on this PC, as before: a doubt costs a local scan, never a game sent.
+# Firing Range time is allowed (coach, 6 Dec 2026, decision 120: his ranked sessions start with a Firing Range warm-up
+# in the same recording; the server scanner leaves it out anyway): every read inside a Firing Range stretch +-RANGE_PAD
+# is dropped before the stretches are judged, as the scan's drop_range does, so it never counts for or against a send.
+PROBE_EVERY = 3.0       # s between two probed keyframes (the scan's emblem reads are 3 s apart too)
+PROBE_GAP = 240.0       # s without a pre-game screen before the next one starts a new stretch
+PROBE_GAME = 10         # ring clock reads in a stretch: a game was played there
+PROBE_EMBLEM = 3        # emblem reads of one playlist in a stretch to count it (the scan's emblem vote needs 3 too)
+
+def probe_reads(frames, quiet=True):
+    """Reads of the mode signs on the given frames (16:9). -> {kind: [...]} with times."""
+    R = {'start': [], 'select': [], 'banner': [], 'drop': [], 'ring': [], 'rank': [], 'emblem': [], 'range': [], 'frames': 0}
+    legends = HUD.Legends()
+    for t, img in frames:
+        R['frames'] += 1; t = round(float(t), 2)
+        try: sel = legends.read(img)
+        except Exception: sel = None
+        bn = d = None
+        if sel:
+            R['start'].append(t)
+            if sel.get('ranked'): R['select'].append(t)
+        else:
+            try: bn = HUD.Banner.read(img)
+            except Exception: bn = None
+            if bn:
+                R['start'].append(t)
+                if bn.get('mode'): R['banner'].append((t, bn['mode']))
+            HUD.LOOSE = False
+            try: d = read_dropscreen(img, False)
+            except Exception: d = None
+            if d: R['start'].append(t); R['drop'].append(t)
+        if not (sel or d or bn):
+            try: rg = HUD.read_ring(img)
+            except Exception: rg = None
+            if rg:
+                R['ring'].append(t)
+                try: R['rank'].append((t, bool(HUD.ranked(img))))
+                except Exception: pass
+            try:
+                if HUD.RangePanel.read(img): R['range'].append(t)
+            except Exception: pass
+        if not (sel or d) or bn:
+            try: em = HUD.ModeEmblem.read(img)
+            except Exception: em = None
+            if em: R['emblem'].append((t, em[0], em[1]))
+    return R
+
+def probe_verdict(R):
+    """The mode probe's reads -> {'send': bool, 'why': text, 'stretches': [{t0, verdict, signs}], 'firingRange'}."""
+    fr = HUD.range_stretches(R.get('range') or [])
+    if fr:                  # Firing Range time is left out, never judged (decision 120, 6 Dec 2026)
+        W = range_windows(fr)
+        def out_of_range(x): return not any(a <= (x[0] if isinstance(x, (tuple, list)) else x) <= b for a, b in W)
+        R = dict(R, **{k: [x for x in (R.get(k) or []) if out_of_range(x)]
+                       for k in ('start', 'select', 'banner', 'drop', 'ring', 'rank', 'emblem')})
+    starts = sorted(set(R.get('start') or []))
+    begins = [float('-inf')]
+    last = None
+    for t in starts:
+        if last is None or t - last >= PROBE_GAP: begins.append(t)
+        last = t
+    def at(t, lead=0.0):
+        k = 0
+        for i, b in enumerate(begins):
+            if b <= t + lead: k = i
+        return k
+    S = [{'t0': None if b == float('-inf') else b, 'ring': 0, 'rank': [0, 0], 'select': 0, 'banner': {}, 'drop': 0, 'emblem': {}}
+         for b in begins]
+    for t in R.get('ring') or []: S[at(t)]['ring'] += 1
+    for t, r in R.get('rank') or []: S[at(t)]['rank'][0] += 1; S[at(t)]['rank'][1] += int(bool(r))
+    for t in R.get('select') or []: S[at(t)]['select'] += 1
+    for t in R.get('drop') or []: S[at(t)]['drop'] += 1
+    for t, m in R.get('banner') or []: b = S[at(t)]['banner']; b[m] = b.get(m, 0) + 1
+    names = {k: m for k, m, *_ in HUD.ModeEmblem.T} if HUD.ModeEmblem.T else {}
+    for t, key, mode in R.get('emblem') or []:
+        e = S[at(t, EMBLEM_BEFORE)]['emblem']; e[key] = e.get(key, 0) + 1
+    out = []
+    for s in S:
+        n, r = s['rank']
+        ranked = s['select'] > 0 or s['banner'].get('ranked', 0) > 0 or (n >= 3 and r / n >= 0.2)
+        named = {names.get(k) for k, c in s['emblem'].items() if c >= PROBE_EMBLEM and names.get(k) in ('pubs', 'wildcard')}
+        named |= {m for m in ('pubs', 'wildcard') if s['banner'].get(m)}
+        unnamed = any(c >= PROBE_EMBLEM and not names.get(k) for k, c in s['emblem'].items())
+        if named: v = 'other'
+        elif ranked or s['drop']: v = 'ok'
+        elif unnamed: v = 'other'
+        elif s['ring'] >= PROBE_GAME: v = 'unknown'
+        else: v = 'none'
+        sign = [x for x, on in (('drop', s['drop']), ('ranked', ranked), *((m, 1) for m in sorted(named)),
+                                ('other playlist', unnamed and not named), ('game', s['ring'] >= PROBE_GAME)) if on]
+        out.append({'t0': s['t0'], 'verdict': v, 'signs': sign})
+    kinds = {s['verdict'] for s in out}
+    if 'other' in kinds: why = 'a game that is not scrim or ranked (pubs, Wildcard or another playlist)'
+    elif 'unknown' in kinds: why = 'a game whose mode could not be read'
+    elif not any(x['verdict'] == 'ok' and 'game' in x['signs'] for x in out): why = 'no scrim or ranked game found'
+    else: why = ''
+    return {'send': not why, 'why': why or 'only scrim and ranked games', 'stretches': out, 'firingRange': bool(fr),
+            'frames': R.get('frames', 0)}
+
+def mode_probe(path, every=PROBE_EVERY):
+    """Which modes a recording holds, from one keyframe every `every` s (16:9 only: a 4:3 stretched recording reads
+    nothing and is never sent). -> probe_verdict's answer, plus the seconds it took."""
+    t0 = time.time()
+    v = probe_verdict(probe_reads(keyframes(path, every=every)))
+    v['seconds'] = round(time.time() - t0, 1)
+    return v
 
 def _segment(args):
     """Worker: scan one chunk of the recording (runs in its own process)."""
@@ -675,13 +880,14 @@ def scan_video(path, snap=None, workers=0, chunks=0, resume=None, total=None):
             for k, r in pool.imap_unordered(_segment_k, todo): got(k, r)
     out.sort(key=lambda r: r[0])
     labels = HUD.Labels(); events = []; samples = []; perf = {}; feed = []; rpc = []; rpl = []; rps = []; rank = []; squads = []; own = []
-    rings = []; cards = []; icons = []; bars = []; storm = []; usage = []; minimap = []; emblem = []; ammo = []
-    bans = []
+    rings = []; cards = []; icons = []; bars = []; storm = []; usage = []; minimap = []; emblem = []; ammo = []; inventory = []
+    bans = []; rng = []
     for start, ev, sm, reps, pf in out:
+        rng += pf.pop('_range', [])
         feed += pf.pop('_feed', []); rpc += pf.pop('_rp', []); rpl += pf.pop('_rpLines', []); rps += pf.pop('_rpSeen', []); rank += pf.pop('_rank', []); squads += pf.pop('_squads', []); own += pf.pop('_own', [])
         rings += pf.pop('_rings', []); cards += pf.pop('_cards', []); icons += pf.pop('_icons', []); bars += pf.pop('_bars', []); storm += pf.pop('_storm', [])
         usage += pf.pop('_usage', []); minimap += pf.pop('_minimap', []); emblem += pf.pop('_emblem', []); pf.pop('_usageMaskAt', None)
-        ammo += pf.pop('_ammo', [])
+        ammo += pf.pop('_ammo', []); inventory += pf.pop('_inventory', [])
         bans += pf.pop('_bans', [])
         remap = {}
         for i, (rep, n) in enumerate(reps):
@@ -700,9 +906,11 @@ def scan_video(path, snap=None, workers=0, chunks=0, resume=None, total=None):
     perf['_storm'] = sorted(storm, key=lambda r: r[0])
     perf['_usage'] = sorted(usage, key=lambda r: r[0])
     perf['_ammo'] = sorted(ammo, key=lambda r: r[0])
+    perf['_inventory'] = sorted(inventory, key=lambda r: r['t'])
     perf['_bans'] = sorted(bans, key=lambda r: r[0])
     perf['_minimap'] = sorted(minimap, key=lambda r: r[0])
     perf['_emblem'] = sorted(emblem, key=lambda r: r[0])
+    perf['_range'] = sorted(rng)
     return events, samples, labels, perf
 
 def split_restarts(games, samples):
@@ -808,6 +1016,37 @@ def minimal(g):
     out.update(drop=None, harvesters=[], ring=[], landing=None, skipped=g['mode'])
     return out
 
+# Firing Range (coach, 26 Nov 2026): "leave out the firing range from the recordings too, as it is a training ground,
+# unless a player marks a clip ... otherwise just don't use it in full game scans or analysis in general unless it's for
+# a specific test." Its settings box (pcs_hud.RangePanel) is read on every HUD keyframe; the stretches it gives
+# (pcs_hud.range_stretches) are kept at the top level of the scan (`firingRange`), and every read inside one (screens
+# that start games, HUD samples, feed lines, every reader's reads, sound cues) is dropped before games are put
+# together: Firing Range time never starts, extends or feeds a game, and its feed lines are not in feed.json.
+# --firing-range (developers, for a test in the Firing Range) keeps everything and makes each stretch a game of its own
+# (`firingRange: true`, map '?', no ring or landing), so the per-game readers (heals, heal slot, bars...) report it.
+RANGE_PAD = 5           # s around a stretch's first and last read (loading in, going back to the lobby)
+
+def range_windows(stretches):
+    return [(s['t0'] - RANGE_PAD, s['t1'] + RANGE_PAD) for s in stretches or []]
+
+def drop_range(events, samples, perf, W):
+    """Everything read inside the Firing Range windows W is dropped (in place for perf). -> (events, samples, lines dropped)."""
+    if not W: return events, samples, 0
+    events = drop_skipped(events, W); samples = drop_skipped(samples, W)
+    n = len(perf.get('_feed') or [])
+    for k in [k for k, v in perf.items() if k.startswith('_') and isinstance(v, list)]:
+        perf[k] = drop_skipped(perf[k], W)
+    return events, samples, n - len(perf.get('_feed') or [])
+
+def range_games(games, stretches):
+    """--firing-range: each stretch no game starts in becomes a game of its own (in time order)."""
+    for s in stretches:
+        if any(s['t0'] - RANGE_PAD <= g['tStart'] <= s['t1'] + RANGE_PAD for g in games): continue
+        g = new_game(s['t0'], '?'); g.update(tEnd=s['t1'], harvesters=[], firingRange=True)
+        games.append(g)
+    games.sort(key=lambda g: g['tStart'])
+    return games
+
 def change_reads(own, key, t0, t1):
     """The own stats reads of one number inside [t0, t1) as change points: [[t, value], ...] with a read each time the
     value differs from the read before, plus the last read (so the list ends where the reading ended). Small enough to
@@ -837,10 +1076,11 @@ def timeline(games, samples, path=None, rank=None, mode=None, squads=None, own=N
             g['ring'] = []; g['landing'] = None; g['samples'] = S
             g['hud'] = {'samples': len(S), 'self': sum(1 for s in S if s[4] is not None and not s[3])}
             continue
-        g['ring'] = HUD.number_rounds(HUD.ring_segments(S), g['map'])
-        if path: HUD.refine_phases(path, g['ring'], S)
+        rng = bool(g.get('firingRange'))     # --firing-range test game: no ring, no landing, no 60 fps reads
+        g['ring'] = [] if rng else HUD.number_rounds(HUD.ring_segments(S), g['map'])
+        if path and not rng: HUD.refine_phases(path, g['ring'], S)
         t0 = g['drop']['tLast'] if g['drop'] else lo
-        ld = HUD.landing(HUD.clean_pos(S), t0)
+        ld = None if rng else HUD.landing(HUD.clean_pos(S), t0)
         if ld:
             if path: HUD.refine_landing(path, ld)
             mp = HUD.to_map(g['map'], ld['x'], ld['y'])
@@ -869,6 +1109,16 @@ def timeline(games, samples, path=None, rank=None, mode=None, squads=None, own=N
                         if f[3]:    # the read before it: the rise happened in between (the sound check looks there)
                             prev = [t_ for t_, o in own if 'damage' in o and g['tStart'] <= t_ < f[1]]
                             if prev: st['damagePrevReadAt'] = round(prev[-1], 2)
+            if 'knocks' in st:
+                # The strip's third number (dark digits on the white plate, Ranked) is NOT the player's knocks: it is
+                # "team assists", the squad's kills the player did not take part in (no kill, no assist) but his team
+                # eliminated (coach, 15 Dec 2026; seen by eye on the 17 / 18 Nov Ranked recordings). The player's real
+                # knocks show only on the end-of-game stat recap. 'knocks' = legacy name: this is team assists, kept as
+                # it was (contract), as is 'participation' (the name used 21 Nov - 15 Dec 2026). Same value under its
+                # right name, teamAssists:
+                for a, b in (('knocks', 'participation'), ('knocksAt', 'participationAt'), ('knocksLastRead', 'participationLastRead'),
+                             ('knocks', 'teamAssists'), ('knocksAt', 'teamAssistsAt'), ('knocksLastRead', 'teamAssistsLastRead')):
+                    st[b] = st[a]
             dr = change_reads(own, 'damage', g['tStart'], hi)
             if dr and st: st['damageReads'] = dr                           # the hub splits damage per life (decision 35);
             #   never alone: no number confirmed = no games[].own, as before
@@ -915,17 +1165,23 @@ def main():
     ap.add_argument('--fresh', action='store_true', help='ignore chunks kept from an earlier, unfinished scan of the same file')
     ap.add_argument('--mode', choices=['ranked', 'scrim', 'pubs', 'wildcard'],
                     help='force the game mode instead of detecting it (the app passes a label set by hand; wildcard = every game skipped)')
+    ap.add_argument('--firing-range', action='store_true',
+                    help='keep the Firing Range (for a test there): each stretch becomes a game of its own instead of being left out')
     ap.add_argument('--highlights', default='', help='highlight rules: chain seconds, enemies for a multi-kill, seconds for a double (default 8,3,5)')
     ap.add_argument('--layout', choices=['auto', '16:9', '4:3'], default='auto', help='screen layout of the recordings (default: detect; 4:3 = 4:3 stretched to 16:9)')
     # scan on the team server: the file is a keyframes-only copy of the recording (pcs_recorder.serverscan)
     ap.add_argument('--duration', type=float, default=0, help=argparse.SUPPRESS)      # the recording's own length
     ap.add_argument('--clips', default='', help=argparse.SUPPRESS)    # folder of 60 fps clips; missing ones -> .needs.json
     ap.add_argument('--keep-chunks', action='store_true', help=argparse.SUPPRESS)    # keep .partial for a second pass
+    ap.add_argument('--mode-probe', action='store_true', help='only say which modes the recordings hold (scrim / ranked or not), as the app does before sending one to the team server')
     A = ap.parse_args(); os.makedirs(A.out, exist_ok=True)
     global USE_HW, LAYOUT; USE_HW = not A.cpu; LAYOUT = {'auto': None, '16:9': False, '4:3': True}[A.layout]
     if A.clips: HUD.CLIPS = A.clips
     jobs = [(f, 'video') for f in A.files] + [(f, 'image') for f in A.image]
     if not jobs: ap.print_help(); return
+    if A.mode_probe:                # nothing scanned or saved: one line of JSON per recording
+        for f in A.files: print(json.dumps({'file': os.path.basename(f), **mode_probe(f)}), flush=True)
+        return
     for path, kind in jobs:
         name = os.path.splitext(os.path.basename(path))[0]
         print(f'Scanning {name} ...', flush=True)
@@ -939,19 +1195,27 @@ def main():
             if A.fresh: Resume(resume, path, [], ('', []), snap).clear()
             events, samples, labels, perf = scan_video(path, snap, A.workers, A.chunks, resume, A.duration or None)
         t_tl = time.time()
+        # Firing Range: its stretches, then (unless --firing-range) every read inside them is dropped
+        firing = HUD.range_stretches(perf.pop('_range', []), [s[0] for s in samples if s[2] is not None] +
+                                     [r[0] for r in perf.get('_squads', [])])
+        range_lines = 0
+        if firing and not A.firing_range:
+            events, samples, range_lines = drop_range(events, samples, perf, range_windows(firing))
         games = assemble(events)
         if not games and samples: games = [new_game(samples[0][0], '?')]; games[0].update(harvesters=[])
         if kind == 'video': games = split_restarts(games, samples)
+        if firing and A.firing_range: games = range_games(games, firing)
         own_reads = perf.pop('_own', [])     # the own stats strip: also the counter rises behind highlights
         timeline(games, samples, path if kind == 'video' else None, perf.pop('_rank', []), A.mode, perf.pop('_squads', []), own_reads,
                  perf.pop('_emblem', []))
         skip = skip_windows(games)          # Wildcard games: their reads go before any reader works on them
         if skip:
-            for k in ('_rings', '_icons', '_cards', '_bars', '_minimap', '_usage', '_storm', '_ammo', '_bans', '_rp',
+            for k in ('_rings', '_icons', '_cards', '_bars', '_minimap', '_usage', '_storm', '_ammo', '_inventory', '_bans', '_rp',
                       '_rpLines', '_rpSeen', '_feed'):
                 if k in perf: perf[k] = drop_skipped(perf[k], skip)
             own_reads = drop_skipped(own_reads, skip)
-        try: pcs_ring.attach(games, perf.pop('_rings', []))               # ring circles per stage, ring ends, speed
+        ring_reads = perf.pop('_rings', [])
+        try: pcs_ring.attach(games, ring_reads)               # ring circles per stage, ring ends, speed
         except Exception as e: perf['ringError'] = f'{type(e).__name__}: {e}'[:200]
         try: pcs_mapicons.attach(games, perf.pop('_icons', []))         # care packages (after the ring ends), strongholds
         except Exception as e: perf['mapIconsError'] = f'{type(e).__name__}: {e}'[:200]
@@ -975,6 +1239,8 @@ def main():
                 import pcs_audio
                 audio = pcs_audio.scan(path)
                 loud = audio.get('_loud')
+                if firing and not A.firing_range and isinstance(audio.get('cues'), dict):      # no cue from the Firing Range
+                    audio['cues'] = {k: drop_skipped(v, range_windows(firing)) if isinstance(v, list) else v for k, v in audio['cues'].items()}
                 pcs_audio.attach(games, audio)
             except Exception as e:      # never lose a scan to the sound check
                 audio = {'error': f'{type(e).__name__}: {e}'[:200]}
@@ -1009,11 +1275,17 @@ def main():
         except Exception as e: perf['fightsError'] = f'{type(e).__name__}: {e}'[:200]
         try: pcs_ammo.attach(games, perf.pop('_ammo', []), bar_reads)     # ammo, heals carried, low-ammo fights, out of heals
         except Exception as e: perf['ammoError'] = f'{type(e).__name__}: {e}'[:200]
+        try: pcs_inventory.attach(games, perf.pop('_inventory', []))       # what the player carried at each inventory open
+        except Exception as e: perf['inventoryError'] = f'{type(e).__name__}: {e}'[:200]
         try: pcs_highlights.attach(games, feed_lines, own_reads, bar_reads, pcs_highlights.parse_rules(A.highlights))   # key plays
         except Exception as e: perf['highlightsError'] = f'{type(e).__name__}: {e}'[:200]
         for i, gm in enumerate(games):       # ring console reveals in the feed: the squad knew the next ring early
             try: gm['ringIntel'] = HUD.ring_intel(feed_lines, gm['tStart'] - 60, games[i + 1]['tStart'] if i + 1 < len(games) else float('inf'))
             except Exception as e: perf['ringIntelError'] = f'{type(e).__name__}: {e}'[:200]
+        try: pcs_ring.attach_reveals(games, ring_reads)     # the revealed ring as a green disc on the full map
+        except Exception as e: perf['ringRevealError'] = f'{type(e).__name__}: {e}'[:200]
+        try: pcs_ring.check_map_opens(games, [e['t'] for e in events if e['kind'] == 'map'])   # reveal -> map opened?
+        except Exception as e: perf['ringMapError'] = f'{type(e).__name__}: {e}'[:200]
         try: pcs_bans.attach(games, perf.pop('_bans', []), HUD.STRETCH)    # legends banned before each game (Ranked Diamond+)
         except Exception as e: perf['bansError'] = f'{type(e).__name__}: {e}'[:200]
         if skip:            # the skipped games: a minimal entry each, no sound cue of theirs
@@ -1021,6 +1293,10 @@ def main():
             if isinstance((audio or {}).get('cues'), dict):
                 audio['cues'] = {k: drop_skipped(v, skip) if isinstance(v, list) else v for k, v in audio['cues'].items()}
             print(f'  {sum(1 for g in games if g.get("skipped"))} Wildcard game(s) left out (times and mode kept)', flush=True)
+        if firing:
+            mins = sum(s['t1'] - s['t0'] for s in firing) / 60
+            print(f'  Firing Range: {len(firing)} stretch(es), {mins:.0f} min '
+                  + ('kept for a test (--firing-range)' if A.firing_range else f'left out ({range_lines} feed line(s) dropped)'), flush=True)
         if feed_lines or rp_lines:
             json.dump({'scanner': VERSION, 'scannerBuild': build_stamp(), 'file':os.path.basename(path), 'recStart': st, 'lines': feed_lines,
                        **({'rpLines': rp_lines} if rp_lines else {})},
@@ -1030,6 +1306,10 @@ def main():
                'events': len(events), 'perf': {k: (round(v, 1) if isinstance(v, float) else v) for k, v in perf.items()},
                'ringLabels': labels.export(), 'games': games}
         if skip: res['skippedGames'] = sum(1 for g in games if g.get('skipped'))
+        if firing:              # Firing Range stretches [{t0, t1, reads}]: left out of every game (kept with --firing-range)
+            res['firingRange'] = firing
+            res['perf']['feedLinesFiringRange'] = range_lines
+            if A.firing_range: res['firingRangeKept'] = True
         if audio is not None: res['audio'] = audio
         op = os.path.join(A.out, name + '.scan.json')
         json.dump(res, open(op, 'w'), indent=1)

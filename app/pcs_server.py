@@ -37,8 +37,8 @@ REC_FIELDS = ("folder", "keep_days", "max_gb", "bitrate_mbps", "game_audio", "au
               "capture", "hub_url", "start_with_windows", "comms_consent", "discord_audio", "voice_app", "voice_exe",
               "crash_reports", "server_scan",
               "mic_audio", "mic_device", "send_mic", "share_tracks", "share_clips", "transcript_consent", "share_asked",
-              "transcript_asked",
-              "hk_mute_game", "hk_mute_discord", "hk_mute_mic", "hk_mark", "hk_sounds",
+              "transcript_asked", "record_call", "record_call_asked",
+              "hk_mute_game", "hk_mute_discord", "hk_mute_mic", "hk_mark", "hk_sounds", "hk_sound_volume",
               "yt_enabled", "yt_privacy", "yt_audio", "yt_scrims_only", "yt_gap_min",
               "yt_when", "night_from", "night_to", "night_idle_min", "night_shutdown",
               "yt_team", "yt_wait_eec", "yt_wait_eec_h", "nogame_keep_h",
@@ -167,7 +167,8 @@ GAME_FIELDS = ("map", "mode", "tStart", "tEnd", "tEndGame", "ring", "landing", "
                "fights", "ringDamage",   # pcs_fights: fights [{t0, t1, result, thirdParty...}] as bands, time outside the ring   # pcs_mapicons: [{t, n, mapX, mapY, ...}], [{t, mapX, mapY, state, ...}] on the map panel
                "heals", "abilities",     # pcs_usage: [{t, item, done}], [{t, kind: ult | tactical, legend}]: small marks in the review
                "ammoEvents", "ammoSummary",
-               "highlights")             # pcs_highlights: key plays [{t0, t1, kind, count, score...}], best first   # pcs_ammo: low-ammo fights and out-of-heals marks, a summary in the game bar
+               "highlights",
+               "ringIntel", "ringReveals")   # ring console: feed reveal lines [{t, by, mapOpenAt, mapCheck}], green discs             # pcs_highlights: key plays [{t0, t1, kind, count, score...}], best first   # pcs_ammo: low-ammo fights and out-of-heals marks, a summary in the game bar
 
 
 # the game's minimap transform per map (world -> picture), as in scanner/pcs_minimap.MAPS and the hub's minimaps
@@ -237,6 +238,40 @@ def scan_files(video: str) -> tuple[Path | None, Path | None]:
     return None, None
 
 
+class _Broke(Exception):
+    """A download of "my data" that broke off or isn't a zip."""
+
+
+def downloads_folder() -> Path:
+    """The Windows user's Downloads folder (where it really is, also when moved to another drive), else ~/Downloads."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            import uuid
+            rid = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID("374DE290-123F-4565-9164-39C4925E467B").bytes_le)
+            p = ctypes.c_wchar_p()
+            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(rid), 0, None, ctypes.byref(p)) == 0:
+                try:
+                    if p.value:
+                        return Path(p.value)
+                finally:
+                    ctypes.windll.ole32.CoTaskMemFree(p)
+        except Exception:
+            pass
+    return Path.home() / "Downloads"
+
+
+def free_name(folder: Path, name: str) -> Path:
+    """`folder/name`, or `name (2)`, `(3)`... when a file of that name is already there (never overwritten)."""
+    p = Path(folder) / name
+    stem, ext = os.path.splitext(name)
+    n = 2
+    while p.exists() or p.with_name(p.name + ".partial").exists():
+        p = Path(folder) / f"{stem} ({n}){ext}"
+        n += 1
+    return p
+
+
 class Backend:
     """What the server needs from the app. The app replaces these with the real window/tray functions."""
 
@@ -244,7 +279,7 @@ class Backend:
         self.auto = auto                                   # pcs_recorder.runtime.AutoRecorder or None
         self.messages = collections.deque(maxlen=200)      # shown on the Home page
         self.youtube = "checking"                          # ok | expired | none | checking: the YouTube sign-in
-        self.update = None                                 # (tag, exe_url, page) when a new version exists
+        self.update = None                                 # (tag, exe_url, page, size, digest[, hub]) when one exists
         self._update_lock = threading.Lock()               # one update download at a time
         self.update_state = None                           # the window's "Updating" screen (see install_update)
         self.on_update_change = lambda: None               # the tray menu redraws its Update item
@@ -271,11 +306,13 @@ class Backend:
         self.messages.append({"t": time.time(), "text": str(text)})
 
     def check_update(self, min_age_s: float = 0) -> None:
-        """Ask GitHub for a newer release (60 requests/hour allowed without sign-in: far below what this uses)."""
+        """Ask the team hub for a newer build (when a hub address and key are set and the hub has builds), else GitHub
+        for a newer release (60 requests/hour allowed without sign-in: far below what this uses)."""
         if time.time() - getattr(self, "update_checked", 0) < min_age_s:
             return
         self.update_checked = time.time()
-        u = core.check_update()
+        url = getattr(getattr(self.auto, "s", None), "hub_url", "") if self.auto else ""
+        u = core.check_update(url) if url else core.check_update()
         if u and (not self.update or self.update[0] != u[0]):
             self.update = u
             self.say(f'Version {u[0]} is available: press "Update" at the top right.')
@@ -350,7 +387,8 @@ class Backend:
         try:
             u = self.update
             if core.install_update(u[1], self.say, u[3] if len(u) > 3 else None, show=show,
-                                   digest=u[4] if len(u) > 4 else None, step=self._set_update_step):
+                                   digest=u[4] if len(u) > 4 else None, step=self._set_update_step,
+                                   **({"hub": u[5]} if len(u) > 5 and u[5] else {})):   # from the team hub
                 done = True
                 st = self.update_state or {}
                 self._set_update_step("restart", st.get("done", 0), st.get("total", 0))
@@ -497,6 +535,7 @@ class Backend:
         if action == "label":                          # the label of every recording in the block
             kind = title or None
             for k in up._block(bid):
+                self._tell_hub_label(a.rec.idx[k].path, labels.manual(a.rec.idx[k].path), kind)
                 labels.set_label(a.rec.idx[k].path, kind)
             up.relabelled(bid)
             self.say(f"Block labelled {labels.TITLE[kind]}." if kind else "Block label back to automatic.")
@@ -512,6 +551,7 @@ class Backend:
         it = self.find(item_id)
         if not it:
             raise RuntimeError("Recording not found")
+        self._tell_hub_label(it["path"], labels.manual(it["path"]), label)
         labels.set_label(it["path"], label)
         a = self.auto
         key = None
@@ -525,6 +565,19 @@ class Backend:
             if a.rec.rescan(key):
                 self.say(f"Labelled {labels.TITLE[label]}: scanned again with every game.")
         return label
+
+    def _tell_hub_label(self, path: str, old: str | None, new: str | None) -> None:
+        """Labelled Wildcard by hand after its scan (or back): the team hub leaves its games out (hublabels.py, coach's
+        answer 101, 5 Dec 2026). Only a scanned recording, only with a hub; sent by the recorder's upload round."""
+        try:
+            from pcs_recorder import hublabels
+            tell, send = hublabels.told(old, new)
+            a = self.auto
+            if tell and a and getattr(a.s, "hub_url", "") and self._scan_of(path) is not None:
+                hublabels.queue(path, send)
+        except Exception:
+            import logging
+            logging.getLogger("pcs.hublabels").exception("hub label not queued")
 
     @staticmethod
     def _scan_of(path: str) -> dict | None:
@@ -581,7 +634,8 @@ class Backend:
                     d = full = json.loads(scan.read_text(encoding="utf-8"))
                     summary = {"games": [{"map": g.get("map"), "mode": g.get("mode"), "skipped": g.get("skipped")}
                                          for g in d.get("games", [])],
-                               "recStart": d.get("recStart"), "feedLines": d.get("perf", {}).get("feedLines")}
+                               "recStart": d.get("recStart"), "feedLines": d.get("perf", {}).get("feedLines"),
+                               "firingRange": [[r.get("t0"), r.get("t1")] for r in d.get("firingRange") or [] if isinstance(r, dict)]}
                 except Exception:
                     summary = None
             status = "scanned" if scan else "not scanned"
@@ -663,6 +717,8 @@ class Backend:
                                 "seen": seen, "seenFrom": seen_from})
             regroup_highlights(d.get("games", []), games, self.auto.s if self.auto else None)
             it["games"] = games
+            # Firing Range stretches the scan left out (coach, 26 Nov 2026): shown as such, never as a game
+            it["firingRange"] = [[r.get("t0"), r.get("t1")] for r in d.get("firingRange") or [] if isinstance(r, dict)]
         if feed:
             f = json.loads(feed.read_text(encoding="utf-8"))
             it["feed"], it["feedSides"] = feed_lines(f.get("lines", []))
@@ -1139,6 +1195,42 @@ class Backend:
             jump = None
         return squadpaths.get(url, recording=Path(it["path"]).stem, jump=jump)
 
+    def ring_calls(self, q: dict) -> dict:
+        """Ring console scans of a recording (scan games[].ringIntel) with the callout check (pcs_recorder.ringcalls):
+        the player's own transcript, and teammates' lines the hub lets this key see. The hub is not asked while a game
+        runs. {"games": [{g, calls: [{t, by, mapCheck, mapOpenAt, called, at?, who?, text?}]}]}."""
+        from pcs_recorder import ringcalls, squadpaths, comms
+        it = self.find((q.get("id") or [""])[0])
+        if not it:
+            raise RuntimeError("Recording not found")
+        scan, _ = scan_files(it["path"])
+        games = json.loads(scan.read_text(encoding="utf-8")).get("games", []) if scan else []
+        tr = comms.transcript_of(it["path"])
+        own = tr["segments"] if tr else None              # the recording player's own words (made on this PC)
+        me = {ringcalls.slug((tr or {}).get("speaker") or ""), ringcalls.slug(self.auto.s.player if self.auto else "")}
+        url = self.auto.s.hub_url if self.auto else ""
+        try:
+            calm = not self._game_running()
+        except Exception:
+            calm = False
+        mates, owns = {}, {}
+        for i, g in enumerate(games):
+            j = ringcalls.jump_of(g)
+            if not g.get("ringIntel") or j is None or not url or not calm:
+                continue
+            got = squadpaths.game_comms(url, Path(it["path"]).stem, j)
+            if got is None:
+                mates[i] = None
+                continue
+            # the recording's player = whoever sent its scan to the hub (the coach reviewing a player's file: that
+            # player, whose own lines then come from the hub); everyone else of the squad is a teammate
+            rec_by = {ringcalls.slug(got["owner"])} if got.get("owner") else set()
+            who = rec_by or me
+            mates[i] = [x for x in got["lines"] if ringcalls.slug(x["player"]) not in who | me]
+            if own is None and rec_by and not rec_by & me:
+                owns[i] = [x for x in got["lines"] if ringcalls.slug(x["player"]) in rec_by] or None
+        return {"games": ringcalls.check_recording(games, own, mates, owns)}
+
     # ------------------------------------------------------------- hub backup copy (coach's hub key only)
     @property
     def hubbackup(self):
@@ -1171,6 +1263,106 @@ class Backend:
     def hub_backup_tick(self) -> None:
         if self.auto and self.auto.s.hub_url:
             self.hubbackup.tick()
+
+    # ------------------------------------------------------------- my data (Settings, bottom; coach 15 Dec 2026)
+    def my_data_state(self) -> dict:
+        """The "Download my data" line: state idle | running | done | failed, bytes got / total, the file saved
+        (`shown` = "Downloads\\pcs-my-data-<date>.zip"), why it failed (a code the page words), minutes to wait."""
+        st = getattr(self, "_my_data", None) or {"state": "idle"}
+        return {k: v for k, v in st.items() if k != "path"}
+
+    def my_data_start(self) -> dict:
+        """Settings → "Download my data": the hub's zip of everything it keeps about this player (GET /api/me/export,
+        with the hub key: the page never sees it), saved into the Downloads folder. One at a time."""
+        url = self.auto.s.hub_url if self.auto else ""
+        if not url:
+            raise RuntimeError("No team hub address set (Settings → Team hub)")
+        with self._my_data_lock:
+            if (getattr(self, "_my_data", None) or {}).get("state") == "running":
+                return self.my_data_state()
+            self._my_data = {"state": "running", "got": 0, "total": None}
+        threading.Thread(target=self._my_data_run, args=(url,), daemon=True, name="my-data").start()
+        return self.my_data_state()
+
+    _my_data_lock = threading.Lock()
+
+    def my_data_show(self) -> dict:
+        """Show in folder: only the file this button saved."""
+        p = (getattr(self, "_my_data", None) or {}).get("path")
+        if not p or not Path(p).is_file():
+            raise RuntimeError("File not found.")
+        self.reveal_file(Path(p))
+        return {"ok": True}
+
+    def _my_data_set(self, **kw) -> None:
+        with self._my_data_lock:
+            self._my_data = {**(getattr(self, "_my_data", None) or {}), **kw}
+
+    def _my_data_run(self, url: str) -> None:
+        from pcs_recorder import hub
+        import requests
+        import zipfile
+        folder = downloads_folder()
+        partial = None
+        try:
+            try:
+                r = hub.request(url, "GET", "/api/me/export", timeout=(15, 600), stream=True)
+            except hub.HubError as e:
+                return self._my_data_set(state="failed", why="refused" if e.kind == "refused" else
+                                         "wait" if e.kind == "wait" else "network")
+            try:
+                if r.status_code == 429:
+                    try:
+                        wait = max(1, int(r.headers.get("Retry-After") or 600))
+                    except ValueError:
+                        wait = 600
+                    return self._my_data_set(state="failed", why="too_soon", wait_min=(wait + 59) // 60)
+                if r.status_code == 404 or r.status_code == 405:
+                    return self._my_data_set(state="failed", why="old_hub")
+                if r.status_code in (401, 403):
+                    return self._my_data_set(state="failed", why="refused")
+                if r.status_code != 200:
+                    return self._my_data_set(state="failed", why="hub_error", status=r.status_code)
+                try:
+                    total = int(r.headers.get("Content-Length") or 0) or None
+                except ValueError:
+                    total = None
+                self._my_data_set(total=total)
+                folder.mkdir(parents=True, exist_ok=True)
+                final = free_name(folder, f"pcs-my-data-{time.strftime('%Y-%m-%d')}.zip")
+                partial = final.with_name(final.name + ".partial")
+                got, shown = 0, 0.0
+                with open(partial, "wb") as f:
+                    try:
+                        for part in r.iter_content(1 << 20):
+                            f.write(part)
+                            got += len(part)
+                            if time.monotonic() - shown > 0.25:
+                                shown = time.monotonic()
+                                self._my_data_set(got=got)
+                    except requests.RequestException:
+                        raise _Broke() from None
+            finally:
+                r.close()
+            if (total and got != total) or not zipfile.is_zipfile(partial):
+                raise _Broke()
+            os.replace(partial, final)
+            import logging
+            logging.getLogger("pcs.mydata").info("my data: saved %s (%d MB)", final.name, got >> 20)
+            self._my_data_set(state="done", got=got, file=final.name, path=str(final),
+                              shown=f"{folder.name}\\{final.name}", at=time.time())
+        except _Broke:
+            self._my_data_set(state="failed", why="broke")
+        except OSError:
+            self._my_data_set(state="failed", why="disk", folder=str(folder))
+        except Exception as e:                                   # never leave the button spinning
+            self._my_data_set(state="failed", why="error", error=type(e).__name__)
+        finally:
+            if partial is not None:
+                try:
+                    partial.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------- watch together (team hub sessions)
     @property
@@ -1396,6 +1588,7 @@ class Backend:
             yt_before = getattr(a.s, "yt_enabled", False)
             hub_before = a.s.hub_url
             share_before = (a.s.share_tracks, a.s.transcript_consent)
+            voice_before = (a.s.comms_consent, a.s.send_mic, getattr(a.s, "record_call", False))
             from pcs_recorder import settings as st
             for k in REC_FIELDS:
                 if k in body:
@@ -1409,6 +1602,12 @@ class Backend:
                         setattr(a.s, k, body[k])
             if "share_tracks" in body and a.s.share_tracks != share_before[0]:
                 a.s.share_asked = True                       # answered in Settings: the setup step stops asking
+            if (a.s.comms_consent, a.s.send_mic) != voice_before[:2]:
+                a.s.voice_asked = True                       # a no now goes to the hub (it deletes his mic tracks)
+            if "record_call" in body and a.s.record_call != voice_before[2]:
+                a.s.record_call_asked = True                 # answered in Settings: the setup step stops asking
+                if a.s.record_call:
+                    a.s.discord_audio = True
             if "transcript_consent" in body and a.s.transcript_consent != share_before[1]:
                 a.s.transcript_asked = True
                 if share_before[1] and not a.s.transcript_consent:
@@ -1442,6 +1641,9 @@ class Backend:
         """Home → Get set up → Your choices. Each one is applied at once and can be changed later in Settings.
         share: yes = the team agreed that comms are recorded, the mic is recorded and sent ("Send my mic track" on),
         shared with the team, and the teammates' tracks come by themselves; no = nothing changes but the answer.
+        call: the voice call (Discord, TeamSpeak... track 2) recorded or not, a separate question (coach's decision 2,
+        15 Dec 2026: "split"); yes = the voice app's track is recorded (needs the comms consent: switched on, but a
+        mic not recorded before stays off). Both answers go to the hub with the sharing answer.
         transcripts: yes = the own mic track is turned into text after sessions (pcs_recorder.comms; also needs the
         comms consent and the mic on). autorecord: on / off."""
         a = self.auto
@@ -1451,9 +1653,15 @@ class Backend:
         if choice == "autorecord":
             return self.set_autorecord(on)
         if choice == "share":
-            a.s.share_asked, a.s.share_tracks = True, on
+            a.s.share_asked, a.s.share_tracks, a.s.voice_asked = True, on, True
             if on:
                 a.s.comms_consent = a.s.mic_audio = a.s.send_mic = True
+        elif choice == "call":
+            a.s.record_call_asked, a.s.record_call = True, on
+            if on:
+                if not a.s.comms_consent and not a.s.share_tracks:
+                    a.s.mic_audio = False                    # a yes to the call doesn't start recording his mic
+                a.s.comms_consent = a.s.discord_audio = True
         elif choice == "transcripts":
             if a.s.transcript_consent and not on:
                 a.s.transcripts_withdraw = True
@@ -1820,6 +2028,8 @@ class Server:
                         return self._json(b.poi_names())
                     if path == "/api/squadpaths":                # teammates' paths on the map (minimap.js)
                         return self._json(b.squad_paths(q))
+                    if path == "/api/ringcalls":                 # ring console scans: called out? (pcs_recorder.ringcalls)
+                        return self._json(b.ring_calls(q))
                     if path.startswith("/talk/"):               # review talk from the hub (downloaded once)
                         return self._video(None, str(b.watch.audio(path.split("/")[2])))
                     if path.startswith("/audio/"):
@@ -1854,6 +2064,8 @@ class Server:
                         return self._json(snap)
                     if path == "/api/clips/state":
                         return self._json(b.clipper.state())
+                    if path == "/api/mydata":                    # Settings → Download my data: progress
+                        return self._json(b.my_data_state())
                     if path == "/api/games":                     # Settings → Games
                         return self._json(b.games_info())
                     if path == "/api/watch/talk":
@@ -1897,6 +2109,10 @@ class Server:
                         if not b.auto or not b.auto.s.hub_url:
                             raise RuntimeError("No team hub address set (Settings → Team hub)")
                         return self._json(b.hubbackup.copy_now() | {"hubBackup": b.hubbackup.public()})
+                    if path == "/api/mydata/download":           # Settings → Download my data (hub key stays here)
+                        return self._json(b.my_data_start())
+                    if path == "/api/mydata/show":
+                        return self._json(b.my_data_show())
                     if path == "/api/autorecord":
                         b.set_autorecord(bool(body.get("enabled")))
                         return self._json(b.state())

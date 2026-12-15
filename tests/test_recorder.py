@@ -1,6 +1,7 @@
 ﻿"""Tests for the recorder's logic with a fake OBS, fake Apex process and fake scanner.
 Run:  python tests/test_recorder.py
 """
+import itertools
 import json
 import os
 import sys
@@ -9,6 +10,14 @@ import time
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp())
+_UNIQ = itertools.count(1)
+
+
+def _uniq():
+    """A name part no other test file or folder uses: time_ns alone can repeat within one Windows clock tick."""
+    return f"{time.time_ns()}-{next(_UNIQ)}"
+
+
 os.environ["PCS_DATA_DIR"] = str(TMP / "appdata")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 
@@ -19,6 +28,19 @@ from pcs_recorder import games as _games  # noqa: E402
 # Tests never read this PC's programs or Windows' game list: no game runs unless a test says so (a game the
 # developer plays while the tests run must not change their results).
 _games.DETECTOR.procs, _games.DETECTOR.registry, _games.DETECTOR.foreground = (lambda: {}), (lambda: {}), (lambda: None)
+
+# Nothing the tests remove may land in the real Recycle Bin of the PC (or CI runner) running them: retention and the
+# Recorder (`Recorder.recycle`) use retention.to_recycle_bin, swapped here for a plain delete that keeps a list.
+REAL_RECYCLE = retention.to_recycle_bin
+RECYCLED: list[str] = []
+
+
+def _test_recycle(path: str) -> None:
+    RECYCLED.append(path)
+    os.remove(path)
+
+
+retention.to_recycle_bin = _test_recycle
 
 GB = 1024 ** 3
 UNIT = 1024 ** 2      # tests use MB-sized files (Windows has no sparse files) and scale the limit to match
@@ -49,6 +71,174 @@ def test_retention_rules():
     assert "rec1.mp4" in names and "rec3.mp4" in names and "rec2.mp4" not in names, removed
     assert "k5" in idx and other.exists()
     assert retention.folder_usage(idx) <= 100 * UNIT
+
+
+def _recording_with_everything(folder: Path, name: str, age_days: float, status: str = "uploaded"):
+    v = make_file(folder, f"{name}.mp4", UNIT)
+    side = [make_file(folder, f"{name}.track1.m4a", 10), make_file(folder, f"{name}.events.json", 10)]
+    scan = v.with_suffix(".scan")
+    scan.mkdir()
+    (scan / f"{name}.scan.json").write_text("{}")
+    return v, side, scan, retention.Entry(path=str(v), started=time.time() - age_days * 86400, status=status)
+
+
+def test_retention_moves_to_recycle_bin():
+    """Retention (coach, 29 Nov: "Yes, Recycle Bin") moves a recording to the Recycle Bin, not deleted for good:
+    the video first, then its side files. The .scan results folder stays on disk (coach, 29 Nov: "Keep scans on
+    disk"), and so do the Clips folder and files the player put there by hand."""
+    folder = TMP / f"bin-{_uniq()}"
+    folder.mkdir()
+    v, side, scan, e = _recording_with_everything(folder, "Apex Legends_old", 30)
+    clips = folder / "Clips"
+    clips.mkdir()
+    clip = make_file(clips, "Apex Legends_old clip.mp4", 10, age_days=30)
+    own = make_file(folder, "my own clip.mp4", 10, age_days=30)
+    moved = []
+
+    def fake(path):
+        moved.append(Path(path))
+        _test_recycle(path)
+    idx = {"k": e}
+    removed = retention.enforce(idx, keep_days=7, max_gb=100, delete=fake)
+    assert removed == [("Apex Legends_old.mp4", "older than 7 days")] and idx == {}, removed
+    assert moved[0] == v and set(moved[1:]) == set(side), moved
+    assert not v.exists() and not any(f.exists() for f in side)
+    assert clip.exists() and clips.is_dir() and own.exists()
+    # the size cap counts only the recordings in the folder (what's in the Recycle Bin isn't in it)
+    idx = {f"k{i}": _recording_with_everything(folder, f"rec{i}", 1 - i * 0.1)[3] for i in range(3)}
+    moved.clear()
+    removed = retention.enforce(idx, keep_days=7, max_gb=2.5 * UNIT / GB, delete=fake)
+    assert [n for n, _ in removed] == ["rec0.mp4"] and set(idx) == {"k1", "k2"}, removed
+    assert clip.exists() and own.exists()
+
+
+def test_retention_recycle_bin_file_in_use():
+    """A file that can't be moved (open in a player): nothing more of that recording is touched, it stays listed and
+    goes next time; the other recordings still go."""
+    folder = TMP / f"bin-busy-{_uniq()}"
+    folder.mkdir()
+    v, side, scan, e = _recording_with_everything(folder, "busy", 30)
+    v2, side2, scan2, e2 = _recording_with_everything(folder, "free", 29)
+    locked = {str(v)}
+    moved = []
+
+    def fake(path):
+        if path in locked:
+            raise OSError("in use")
+        moved.append(Path(path).name)
+        _test_recycle(path)
+    idx = {"busy": e, "free": e2}
+    removed = retention.enforce(idx, keep_days=7, max_gb=100, delete=fake)
+    assert [n for n, _ in removed] == ["free.mp4"] and set(idx) == {"busy"}, removed
+    assert v.exists() and all(f.exists() for f in side)                              # untouched
+    assert "busy.track1.m4a" not in moved and not v2.exists() and scan2.is_dir()
+    locked = {str(side[0])}                                                         # a side file in use
+    assert retention.enforce(idx, keep_days=7, max_gb=100, delete=fake) == [] and "busy" in idx
+    locked = set()                                                                  # free again: goes next time
+    assert [n for n, _ in retention.enforce(idx, keep_days=7, max_gb=100, delete=fake)] == ["busy.mp4"]
+    assert idx == {} and not side[0].exists() and scan.is_dir()
+
+
+def test_retention_keeps_scan_folder():
+    """Coach, 29 Nov: "Keep scans on disk". Every rule (keep days, no game, size cap) moves the video and its side
+    files only; the <recording>.scan results folder and what's in it stay, and nothing inside it is handed to the
+    Recycle Bin."""
+    folder = TMP / f"bin-keepscan-{_uniq()}"
+    folder.mkdir()
+    old = _recording_with_everything(folder, "old", 30)
+    nogame = _recording_with_everything(folder, "nogame", 2)
+    nogame[3].nogame = True
+    big = _recording_with_everything(folder, "big", 1)
+    moved = []
+
+    def fake(path):
+        moved.append(Path(path))
+        _test_recycle(path)
+    idx = {"old": old[3], "nogame": nogame[3], "big": big[3]}
+    removed = retention.enforce(idx, keep_days=7, max_gb=0.0, nogame_keep_h=1, delete=fake)
+    assert sorted(n for n, _ in removed) == ["big.mp4", "nogame.mp4", "old.mp4"] and idx == {}, removed
+    for v, side, scan, _ in (old, nogame, big):
+        assert not v.exists() and not any(f.exists() for f in side)
+        assert scan.is_dir() and (scan / f"{v.stem}.scan.json").exists(), scan
+    assert not any(p.suffix == ".scan" or ".scan" in p.parent.name for p in moved), moved
+    assert {p.suffix for p in moved} == {".mp4", ".m4a", ".json"} and len(moved) == 9, moved
+
+
+def test_retention_default_is_recycle_bin():
+    """Without a `delete`, retention uses retention.to_recycle_bin (the Windows Recycle Bin), and so does the
+    Recorder's cleanup. In these tests that name holds a plain delete (see the top of the file); the real one is
+    still the Recycle Bin function."""
+    import inspect
+    src = inspect.getsource(REAL_RECYCLE)
+    assert REAL_RECYCLE.__module__ == "pcs_recorder.retention" and REAL_RECYCLE.__name__ == "to_recycle_bin"
+    assert "SHFileOperationW" in src and "FOF_ALLOWUNDO" in src
+    assert inspect.signature(retention.enforce).parameters["delete"].default is None
+    folder = TMP / f"bin-default-{_uniq()}"
+    folder.mkdir()
+    v, side, scan, e = _recording_with_everything(folder, "dflt", 30)
+    RECYCLED.clear()
+    idx = {"k": e}
+    assert [n for n, _ in retention.enforce(idx, keep_days=7, max_gb=100)] == ["dflt.mp4"]
+    assert RECYCLED[0] == str(v) and len(RECYCLED) == 3 and scan.is_dir(), RECYCLED
+    # the Recorder: its recycle starts as retention.to_recycle_bin and its cleanup hands it to retention
+    retention.INDEX_FILE.unlink(missing_ok=True)
+    s = settings.load()
+    s.folder, s.keep_days = str(TMP / f"bin-rec-{_uniq()}"), 7
+    r = Recorder(s, FakeOBS(s.folder_path), FakeHub(), FakeUI(), fake_scan, is_apex_running=lambda: False)
+    assert r.recycle is retention.to_recycle_bin
+    v, side, scan, e = _recording_with_everything(s.folder_path, "Apex Legends_rec", 30)
+    r.idx = {"k": e}
+    seen = []
+    r.recycle = lambda p: (seen.append(Path(p).name), _test_recycle(p))
+    assert [n for n, _ in r.cleanup()] == ["Apex Legends_rec.mp4"] and r.idx == {}
+    assert seen[0] == "Apex Legends_rec.mp4" and len(seen) == 3 and scan.is_dir(), seen
+
+
+def test_retention_moves_only_the_apps_own_side_files():
+    """CLAUDE.md rule 6 (5 Dec 2026): a recording's side files are the exact names the app writes for it, not "every
+    file whose name starts with the recording's name". A player's own edit or clip with a name like the recording's,
+    and OBS's next recording of the same minute, stay where they are; the .scan folder and Clips stay too."""
+    folder = TMP / f"bin-own-{_uniq()}"
+    folder.mkdir()
+    name = "Apex Legends_2026.12.04-11.02"
+    v = make_file(folder, f"{name}.mp4", UNIT)
+    ours = [make_file(folder, f"{name}{s}", 10) for s in
+            (".mkv", ".events.json", ".track1.m4a", ".track2.m4a", ".track3.m4a", ".track12.m4a",
+             ".track2.part.m4a", ".levels.json", ".rangeclips.json")]
+    theirs = [make_file(folder, f"{name}{s}", 10) for s in
+              (" edit.mp4", "_clip.mp4", ".mp4.txt", " (2).mp4", "-1.mp4", ".final.mp4", ".track1.m4a.bak",
+               ".trackA.m4a", ".events.json.old", ".txt", ".srt", ".levels.json~", "2.mp4")]
+    other = make_file(folder, "Apex Legends_2026.12.04-11.03.mp4", 10)       # the next recording: not listed
+    scan = v.with_suffix(".scan")
+    scan.mkdir()
+    (scan / f"{name}.scan.json").write_text("{}")
+    clips = folder / "Clips"
+    clips.mkdir()
+    clip = make_file(clips, f"{name} clip 1m00s-1m30s.mp4", 10)
+    e = retention.Entry(path=str(v), started=time.time() - 30 * 86400, status="uploaded")
+    assert set(retention.files_of(e)) == {v, *ours}, sorted(f.name for f in retention.files_of(e))
+    moved = []
+
+    def fake(path):
+        moved.append(Path(path))
+        _test_recycle(path)
+    idx = {"k": e}
+    assert retention.enforce(idx, keep_days=7, max_gb=100, delete=fake) == [(v.name, "older than 7 days")]
+    assert moved[0] == v and set(moved[1:]) == set(ours) and len(moved) == len(ours) + 1, moved
+    assert all(f.exists() for f in theirs), [f.name for f in theirs if not f.exists()]
+    assert other.exists() and clip.exists() and scan.is_dir() and (scan / f"{name}.scan.json").exists()
+    # the size cap and the Delete button use the same list: a player's lookalikes never count as the recording's size
+    v2 = make_file(folder, "rec [b].mp4", UNIT)                       # glob characters in a name are plain text
+    side2 = make_file(folder, "rec [b].track1.m4a", 10)
+    mine2 = make_file(folder, "rec [b] edit.mp4", 5 * UNIT)
+    e2 = retention.Entry(path=str(v2), started=time.time(), status="uploaded")
+    assert set(retention.files_of(e2)) == {v2, side2} and retention.size_of(e2) == UNIT + 10
+    # an .mkv recording: its remux .mp4 is the app's (OBS made it for us), a hand-made copy isn't
+    mkv = make_file(folder, "old obs.mkv", 10)
+    remux = make_file(folder, "old obs.mp4", 10)
+    copy = make_file(folder, "old obs copy.mp4", 10)
+    e3 = retention.Entry(path=str(mkv), started=time.time(), status="uploaded")
+    assert set(retention.files_of(e3)) == {mkv, remux} and copy.exists()
 
 
 class FakeOBS:
@@ -106,7 +296,7 @@ def fake_scan(video, out):
 def run_session(scan_answer=True, hub_down=False):
     retention.INDEX_FILE.unlink(missing_ok=True)      # each test starts with an empty recordings list
     s = settings.load()
-    s.folder = str(TMP / f"vids-{time.time_ns()}")
+    s.folder = str(TMP / f"vids-{_uniq()}")
     s.enabled = True
     apex = {"on": False}
     hub, ui = FakeHub(), FakeUI(scan_answer)
@@ -166,8 +356,8 @@ def test_hotkeys_marks_and_mutes():
     import json
     retention.INDEX_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder = str(TMP / f"vids-{time.time_ns()}")
-    s.enabled, s.comms_consent = True, True
+    s.folder = str(TMP / f"vids-{_uniq()}")
+    s.enabled, s.comms_consent, s.record_call = True, True, True
     assert s.tracks() == ["game", "discord", "mic"]
     apex = {"on": False}
     obs = FakeOBS(s.folder_path)
@@ -202,6 +392,54 @@ def test_hotkeys_marks_and_mutes():
     assert settings.Settings(hk_mark="shift+x").clamp().hk_mark == ""
 
 
+def test_hotkey_sounds_are_soft():
+    """Hotkey sounds (coach, 6 Dec 2026: "less aggressive on the ears"): short, quiet, no click at either end, nothing
+    sharp, each sound different; Quiet by default; the sound plays after the hotkey's action, never before it."""
+    import io
+    import math
+    import wave
+    from pcs_recorder import chimes, runtime
+    assert settings.Settings().hk_sound_volume == "quiet" and settings.Settings().hk_sounds
+    assert settings.Settings(hk_sound_volume="LOUD").clamp().hk_sound_volume == "quiet"
+    assert settings.Settings(hk_sound_volume="normal").clamp().hk_sound_volume == "normal"
+    assert set(chimes.NOTES) == {"mark", "muted", "unmuted"}
+    assert len({tuple(f for f, _, _ in n) for n in chimes.NOTES.values()}) == 3      # three different sounds
+    peaks = {}
+    for what in chimes.NOTES:
+        for vol in chimes.VOLUMES:
+            pcm = chimes.samples(what, vol)
+            peak = max(abs(v) for v in pcm)
+            peaks[what, vol] = 20 * math.log10(peak / 32767)
+            assert peak < 32767 and peaks[what, vol] <= -17.5, (what, vol, peaks[what, vol])   # no clipping, quiet
+            sound = [i for i, v in enumerate(pcm) if abs(v) > 3]
+            length = (sound[-1] - sound[0]) / chimes.RATE
+            assert 0.08 <= length <= 0.2, (what, vol, length)
+            assert len(pcm) / chimes.RATE <= 0.25
+            assert abs(pcm[0]) <= 3 and abs(pcm[-1]) <= 3                         # soft start and end: no click
+            assert max(abs(pcm[i + 1] - pcm[i]) for i in range(len(pcm) - 1)) < 0.25 * peak   # no step anywhere
+            assert all(f * 2 < 3000 for f, _, _ in chimes.NOTES[what])           # mid-high, not piercing
+            with wave.open(io.BytesIO(chimes.wav(what, vol))) as w:              # what PlaySound gets
+                assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, chimes.RATE)
+                assert w.getnframes() == len(pcm)
+        assert abs(peaks[what, "quiet"] - -26) < 0.1 and abs(peaks[what, "normal"] - -18) < 0.1
+    # the hotkey thread: action first, then the sound at the chosen volume; Off = no sound
+    order = []
+    s = settings.Settings(hk_sound_volume="normal")
+    rec = type("R", (), {"hotkey": lambda self, a: order.append(("action", a)) or "mark"})()
+    saved = chimes.play
+    try:
+        chimes.play = lambda what, vol="quiet": order.append(("sound", what, vol))
+        hk = runtime.Hotkeys(s, rec)
+        hk._fire("mark")
+        assert order == [("action", "mark"), ("sound", "mark", "normal")], order
+        order.clear(); s.hk_sounds = False
+        hk._fire("mark")
+        assert order == [("action", "mark")], order
+    finally:
+        chimes.play = saved
+    chimes.play("nothing")                                                        # unknown sound: nothing, no error
+
+
 def test_youtube_blocks():
     """Recordings close together form one block -> one video with chapters; uploads wait for Apex to close."""
     import json
@@ -209,7 +447,7 @@ def test_youtube_blocks():
     import subprocess
     from pcs_recorder import youtube
     youtube.STATE_FILE.unlink(missing_ok=True)
-    folder = TMP / f"yt-{time.time_ns()}"
+    folder = TMP / f"yt-{_uniq()}"
     folder.mkdir()
     base = time.time() - 4 * 3600
     have_ffmpeg = shutil.which("ffmpeg") is not None
@@ -388,7 +626,7 @@ def test_eec_results():
     assert [eec.ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 22)] == ["1st", "2nd", "3rd", "4th", "11th", "12th",
                                                                           "13th", "21st", "22nd"]
     # attach to the block recorded at that time
-    folder = TMP / f"eec-{time.time_ns()}"
+    folder = TMP / f"eec-{_uniq()}"
     folder.mkdir()
     v = folder / "Apex Legends_x.mp4"
     v.write_bytes(b"x")
@@ -479,7 +717,7 @@ def test_eec_drops_confirm_scrims():
     assert eec.compare_drop("WE", "Nowhere Plaza", "we-staging")[0] is None         # not in our map table: no verdict
     assert eec.compare_drop("WE", "", "we-staging")[0] is None
 
-    folder = TMP / f"eecdrops-{time.time_ns()}"
+    folder = TMP / f"eecdrops-{_uniq()}"
     folder.mkdir()
     # 4 games 30 min apart; the third one landed somewhere else than EEC says (EEC wins, ours kept)
     # game 2 has no drop screen read (mode unknown): EEC still counts it
@@ -614,8 +852,13 @@ def test_maps_game_names():
                           ("ED", "Canal", "ed-canal-plaza"), ("ED", "Uptown", "ed-vibe-isle"),
                           ("SP", "Mills", "sp-the-mill"), ("SP", "Cascades", "sp-cascade-falls"),
                           ("SP", "Pylon", "sp-wattsons-pylon"), ("SP", "Zeus Station", "sp-zeus-station"),
-                          ("KC", "Cage", "kc-cage")]:
+                          ("KC", "Cage", "kc-cage"),
+                          # the Ranked dropzone screen's "DROPPING AT FORBIDDEN ZONE" is our Jurassic (coach, 5 Dec 2026,
+                          # question 109: another name for the same place, still shown as Jurassic)
+                          ("SP", "FORBIDDEN ZONE", "sp-jurassic"), ("SP", "Forbidden Zone", "sp-jurassic")]:
         assert eec.resolve(mp, name) == pid, (mp, name)
+    assert eec.pois()["SP"]["sp-jurassic"] == "Jurassic"                                    # the name shown stays Jurassic
+    assert all(eec.resolve(mp, "Forbidden Zone") is None for mp in maps if mp != "SP")
 
 
 def test_eec_drops_refuse_tournament():
@@ -627,7 +870,7 @@ def test_eec_drops_refuse_tournament():
     t0 = time.time() - 10 * 3600
     lobby = eec.from_export(_eec_export(t0, ("STAGING (3)", "CITY HALL (1)")), "lobbies_4_abc123_scores.json")
     res = eec.results(lobby, "PCS")
-    folder = TMP / f"eectour-{time.time_ns()}"
+    folder = TMP / f"eectour-{_uniq()}"
     folder.mkdir()
     # tournament block: 2 WE games, jumps 10 min before the EEC games 1 and 2, landed at Thermal Station
     tour = _eec_rec(folder, "t", t0, t0 + 1500, [_scrim_game(800, "WE", "we-thermal"), _scrim_game(1340, "WE", "we-thermal")])
@@ -684,7 +927,7 @@ def test_eec_drops_missing_fallback():
     assert lobby["drops"] == "" and all(not g["drops"] for g in lobby["games"])
     res = eec.results(lobby, "PCS")
     assert all(g["drop"] == "" for g in res["games"])
-    folder = TMP / f"eecnone-{time.time_ns()}"
+    folder = TMP / f"eecnone-{_uniq()}"
     folder.mkdir()
     # landed somewhere else than the (unknown) drop: no verdict without EEC drops
     games = [_scrim_game(1440, "WE", "we-thermal"), _scrim_game(5040, "ED", "ed-old-town")]
@@ -795,7 +1038,7 @@ def test_no_game_recordings():
     nogame_keep_h and first when space is needed; a recording with a single feed line is kept."""
     import json
     from pcs_recorder.core import no_game
-    folder = TMP / f"nogame-{time.time_ns()}"
+    folder = TMP / f"nogame-{_uniq()}"
     folder.mkdir()
     now = time.time()
 
@@ -840,7 +1083,7 @@ def test_hybrid_mp4_recording():
             assert f"RecFormat2={fmt}\n" in ini and "AutoRemux=true" in ini, ini
     finally:
         obsmod.exe_version = real
-    folder = TMP / f"hybrid-{time.time_ns()}"
+    folder = TMP / f"hybrid-{_uniq()}"
     folder.mkdir()
     mp4 = folder / "Apex Legends_x.mp4"
     mp4.write_bytes(b"\0" * UNIT)
@@ -863,7 +1106,7 @@ def test_half_written_mp4_is_never_scanned():
     """OBS copies the .mkv into an .mp4 after the session; a half-written .mp4 that stops growing for a moment
     must not be taken (a 2-hour session was once scanned as 'no game' that way). The .mkv is used instead."""
     import json
-    folder = TMP / f"final-{time.time_ns()}"
+    folder = TMP / f"final-{_uniq()}"
     folder.mkdir()
     mkv, mp4 = folder / "Apex Legends_x.mkv", folder / "Apex Legends_x.mp4"
     mkv.write_bytes(b"\0" * 10 * UNIT)
@@ -938,6 +1181,67 @@ def test_encoder_test_restarts_obs_per_candidate():
     assert calls.count("close") == 3 and calls.count("launch") == 3
     s = obsmod.encoder_settings("obs_nvenc_hevc_tex", 12)
     assert s["preset2"] == "p5" and "preset" not in s and s["bitrate"] == 12000 and s["keyint_sec"] == 1
+
+
+def test_encoder_test_deletes_only_its_own_file():
+    """The encoder test removes its 3-second recording (and the mp4 OBS remuxed an mkv to), never a neighbouring
+    file whose name only starts the same (a player's edit, another recording of that minute)."""
+    from pcs_recorder import obs as obsmod
+    folder = TMP / "enctest-clean"
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = "Apex Legends_2026.12.05-20.15"
+    test_file = folder / f"{stem}.mkv"
+    remuxed = folder / f"{stem}.mp4"
+    keep = [folder / f"{stem} edit.mp4", folder / f"{stem} (2).mp4", folder / f"{stem}_clip.mkv",
+            folder / f"{stem}.mp4.txt", folder / f"{stem}.events.json", folder / "other.mp4"]
+    for f in [test_file, remuxed, *keep]:
+        f.write_bytes(b"x")
+
+    class Fake:
+        def __init__(self, s):
+            pass
+
+        def connect(self):
+            pass
+
+        def prepare(self, w, h, enc):
+            pass
+
+        @property
+        def c(self):
+            class C:
+                def start_record(self):
+                    pass
+            return C()
+
+        def recording(self):
+            return True
+
+        def stop(self):
+            return str(test_file)
+    saved = (obsmod.OBS, obsmod.close, obsmod.write_config, obsmod.launch, obsmod.gpu_names, obsmod.time.sleep)
+    obsmod.OBS = Fake
+    obsmod.close = lambda: None
+    obsmod.write_config = lambda s, enc, w, h: None
+    obsmod.launch = lambda: None
+    obsmod.gpu_names = lambda: "nvidia geforce rtx 3060"
+    obsmod.time.sleep = lambda x: None
+    try:
+        obsmod.pick_encoder(settings.Settings(), 1920, 1080, progress=lambda m: None)
+    finally:
+        obsmod.OBS, obsmod.close, obsmod.write_config, obsmod.launch, obsmod.gpu_names, obsmod.time.sleep = saved
+    assert not test_file.exists() and not remuxed.exists()
+    assert all(f.exists() for f in keep), [f.name for f in keep if not f.exists()]
+    # an mp4 test file (hybrid MP4): only that file goes, not an mkv of the same name
+    other_mkv = folder / "Apex Legends_2026.12.05-20.16.mkv"
+    mp4 = folder / "Apex Legends_2026.12.05-20.16.mp4"
+    other_mkv.write_bytes(b"x")
+    mp4.write_bytes(b"x")
+    obsmod.remove_test_recording(str(mp4))
+    assert not mp4.exists() and other_mkv.exists()
+    obsmod.remove_test_recording(None)
+    obsmod.remove_test_recording("")
+    assert all(f.exists() for f in keep)
     assert obsmod.encoder_settings("av1_texture_amf", 12)["preset"] == "quality"
 
 
@@ -1074,7 +1378,7 @@ def test_upload_part_never_delays_a_recording():
     try:
         retention.INDEX_FILE.unlink(missing_ok=True)
         s = settings.load()
-        s.folder, s.enabled = str(TMP / f"vids-{time.time_ns()}"), True
+        s.folder, s.enabled = str(TMP / f"vids-{_uniq()}"), True
         s.hub_url = f"http://127.0.0.1:{srv.server_address[1]}"
         v = make_file(s.folder_path, "Apex Legends_slow.mp4", UNIT)
         out = v.with_suffix(".scan")
@@ -1374,7 +1678,7 @@ def test_labels_and_youtube_queue():
     from pcs_recorder import labels, youtube
     youtube.STATE_FILE.unlink(missing_ok=True)
     labels.FILE.unlink(missing_ok=True)
-    folder = TMP / f"ytq-{time.time_ns()}"
+    folder = TMP / f"ytq-{_uniq()}"
     folder.mkdir()
     base = time.time() - 6 * 3600
     idx = {}
@@ -1497,7 +1801,7 @@ def test_voice_app_choice():
                 "#x.exe", "r5apex_dx12.exe", "OBS64.EXE", "x" * 70 + ".exe", None, 5):
         assert v(bad) is None, bad
     # defaults: Discord, same OBS source text as before, same signature as before this setting existed
-    s = settings.Settings(comms_consent=True)
+    s = settings.Settings(comms_consent=True, record_call=True)
     assert s.voice_app == "discord" and s.voice_exes() == ["Discord.exe"] and s.voice_name() == "Discord"
     assert obsmod.voice_sources(s) == [("PCS Discord", {"window": obsmod.DISCORD_WINDOW, "priority": 2})]
     sig = obsmod.config_signature(s)
@@ -1568,6 +1872,52 @@ def test_voice_app_choice():
     assert isinstance(apps, list) and all(settings.valid_exe(a["exe"]) for a in apps), apps
     print("  programs with a window:", [a["exe"] for a in apps][:12])
     settings.save(settings.Settings())
+
+
+def test_voice_call_needs_its_own_yes():
+    """Coach's decision 2 (15 Dec 2026, "split"): the voice app's track (track 2) is recorded only with the player's
+    own yes to the call being recorded (`record_call`), apart from his mic. A player who recorded the voice app before
+    this question keeps doing so until he answers it; a new install or a player without comms consent doesn't."""
+    import json
+    real = settings.SETTINGS_FILE
+    try:
+        settings.SETTINGS_FILE = TMP / f"callmig-{_uniq()}" / "recorder.json"
+        settings.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        # the switches alone: mic consent without the call = game + mic
+        s = settings.Settings(comms_consent=True)
+        assert not s.record_call and s.tracks() == ["game", "mic"]
+        s.record_call = True
+        assert s.tracks() == ["game", "discord", "mic"]
+        s.discord_audio = False
+        assert s.tracks() == ["game", "mic"]
+        assert settings.Settings(comms_consent=False, record_call=True).tracks() == ["game"]   # team consent first
+        # new install: never answered = not recorded, nothing said to the hub about his voice
+        s = settings.load()
+        assert not s.record_call and not s.record_call_asked and not s.voice_asked
+        # saved by an older version, voice app recorded: kept until he answers; the question is still asked
+        old = {"comms_consent": True, "discord_audio": True, "mic_audio": True, "player": "x"}
+        settings.SETTINGS_FILE.write_text(json.dumps(old), encoding="utf-8")
+        s = settings.load()
+        assert s.record_call and not s.record_call_asked and s.tracks() == ["game", "discord", "mic"]
+        from pcs_recorder import teamtracks
+        assert not s.voice_asked and teamtracks.voice_answer(s) is True        # consent on: never a no by updating
+        # migrated once: his answer (no) stays after the next start
+        s.record_call, s.record_call_asked = False, True
+        settings.save(s)
+        assert not settings.load().record_call
+        # older version, voice app off or no consent: not recorded
+        for o in ({**old, "discord_audio": False}, {**old, "comms_consent": False}):
+            settings.SETTINGS_FILE.write_text(json.dumps(o), encoding="utf-8")
+            s = settings.load()
+            assert not s.record_call and "discord" not in s.tracks(), o
+        # consent already off before this version: the hub is told no once (decision 4, retroactive); after the
+        # first start the flag is saved, a later yes / no works as usual
+        assert s.voice_asked and teamtracks.voice_answer(s) is False
+        assert settings.load().voice_asked
+        settings.SETTINGS_FILE.write_text(json.dumps({**old, "discord_audio": False}), encoding="utf-8")
+        assert not settings.load().voice_asked                                  # consent on, voice app off: no
+    finally:
+        settings.SETTINGS_FILE = real
 
 
 def _mm_picture(size=2048, seed=3):
@@ -2127,6 +2477,26 @@ def test_scrim_drop_screen_read_under_a_banner():
     assert (rd["tFirst"], rd["tLast"], rd["frames"], len(rd["spots"]), rd["ranked"]) == (600.0, 602.0, 3, 20, True), rd
     assert games[0]["mode"] == "ranked" and games[0]["banner"]["mode"] == "ranked", games[0]["modeSeen"]
 
+    # with the screen's markers read (the real read_dropscreen keeps them in DROP_MARKS): every squad's drop point
+    marks = [{"x": 20.35, "y": 69.68, "kind": "ours", "area": 400, "n": 1, "px": 0, "py": 0},
+             {"x": 58.0, "y": 69.0, "kind": "enemy", "area": 400, "n": 1, "px": 0, "py": 0}]
+    def stub(a, loose=False):
+        SCAN.DROP_MARKS = None
+        if not (a[600, 2000] == (90, 40, 40)).all(): return None
+        SCAN.DROP_MARKS = marks
+        return {"map": "SP", "err": 0.02, "spots": spots}
+    HUD.BANNER_T = {"mode": {"ranked": [HUD.Banner.read(banner_only)["modeSig"]]}, "map": {}}
+    SCAN.read_dropscreen = stub
+    try:
+        events, samples, _ = SCAN.scan_frames([(600.0 + k, img) for k in range(3)], quiet=True)
+    finally:
+        SCAN.read_dropscreen = real; HUD.BANNER_T = keep; SCAN.DROP_MARKS = None
+    events += [{"t": 638.0 + 2 * k, "kind": "select", "data": {"squad": sq, "ranked": True}} for k in range(14)]
+    games = SCAN.assemble(events); SCAN.timeline(games, [])
+    assert "marks" not in games[0]["rankedDrop"], games[0]["rankedDrop"].keys()       # rankedDrop as before
+    assert [(d["poi"], d["poiName"], d["ours"], d["reads"]) for d in games[0]["rankedDrops"]] == \
+        [("sp-cenote-cave", "Cenote Cave", True, 3), ("sp-wattsons-pylon", "The Pylon", False, 3)], games[0]["rankedDrops"]
+
     # any ranked sign beats a drop screen read without the RANKED title; Wildcard / pubs signs don't (as before)
     def seen(**kw):
         g = {"tStart": 100.0, "drop": {"map": "WE", "spots": spots}, **kw}
@@ -2140,6 +2510,35 @@ def test_scrim_drop_screen_read_under_a_banner():
     assert m["mode"] == "ranked" and g["drop"]["ranked"] is True, m
     g, m = seen(banner={"mode": "wildcard"})
     assert m["mode"] == "scrim" and "ranked" not in g["drop"], m
+
+
+def test_ranked_drops_from_dropzone_markers():
+    # Ranked's dropzone screen: one marker per squad (~400 px). A grid line cuts a marker in pieces (joined), the map's
+    # small red dots are not markers, two touching markers read as one blob of twice the size.
+    import numpy as np
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_scan as SCAN
+    M = np.array([[0.1, 0], [0, 0.1], [0, 0]])          # panel px -> map %: 1000 px = 100 %
+    red = [(200.0, 300.0, 400), (500.0, 500.0, 240), (500.0, 515.0, 90), (700.0, 700.0, 16), (800.0, 200.0, 820),
+           (900.0, 900.0, 5000)]
+    grn = [(150.0, 650.0, 410)]
+    m = SCAN.drop_marks(M, "SP", red, grn)
+    got = sorted((d["kind"], round(d["x"]), round(d["y"]), d["n"]) for d in m)
+    assert got == [("enemy", 20, 30, 1), ("enemy", 50, 50, 1), ("enemy", 80, 20, 2), ("ours", 15, 65, 1)], got
+
+    # across keyframes: a marker counts when read twice at the same place; a single read is dropped
+    one = lambda x, y, kind="enemy", n=1: {"x": x, "y": y, "kind": kind, "area": 400, "n": n}
+    frames = [(10.0, [one(20.35, 69.68, "ours"), one(58.0, 69.0), one(80.0, 23.0, n=2), one(40.0, 10.0)]),
+              (11.0, [one(20.4, 69.7, "ours"), one(58.3, 69.2), one(80.1, 23.1, n=2)])]
+    d = SCAN.ranked_drops("SP", frames)
+    assert [(x["poi"], x["poiName"], x["ours"], x["reads"], x.get("squads")) for x in d] == [
+        ("sp-cenote-cave", "Cenote Cave", True, 2, None), ("sp-lightning-rod", "Lightning Rod", False, 2, 2),
+        ("sp-wattsons-pylon", "The Pylon", False, 2, None)], d
+    assert abs(d[0]["x"] - 20.375) < 0.01 and abs(d[0]["y"] - 69.69) < 0.01, d[0]
+    assert SCAN.ranked_drops("SP", []) is None
+    # Broken Moon has POI centres only: a drop far from every centre gets no name (as landings)
+    far = SCAN.ranked_drops("BM", [(1.0, [one(99.0, 99.0)]), (2.0, [one(99.0, 99.0)])])
+    assert far[0]["poi"] is None and far[0]["poiName"] is None, far
 
 
 def test_mode_from_playlist_emblem():
@@ -2220,7 +2619,7 @@ def test_mode_from_playlist_emblem():
 
     # labels: pubs / wildcard reach the block label, with the sign that told it; by hand wins
     labels.FILE.unlink(missing_ok=True)
-    folder = TMP / f"emb-{time.time_ns()}"
+    folder = TMP / f"emb-{_uniq()}"
     folder.mkdir()
     pa, pb = str(folder / "a.mp4"), str(folder / "b.mp4")
     sa = {"games": [{"mode": "pubs", "modeSeen": {"mode": "pubs", "from": ["emblem"]}}]}
@@ -2408,6 +2807,21 @@ def test_squads_left_counter():
                               (6, {"damage": 50}), (9, {"damage": 80})], "damage", 0, 100) == [[1, 0], [4, 50], [9, 80]]
     assert SCAN.change_reads([(1, {"damage": 7}), (2, {"damage": 7})], "damage", 0, 100) == [[1, 7], [2, 7]]
     assert SCAN.change_reads([(1, {"damage": 7})], "damage", 5, 100) == [] and SCAN.change_reads(None, "damage", 0, 9) == []
+    # the strip's third number (read as 'knocks') is Ranked "participation": the scan keeps 'knocks' (contract) and adds
+    # the same value under its right name
+    own = [(t, {"kills": 1, "knocks": 2, "damage": 300}) for t in (50, 51)]
+    games = [{"tStart": 0.0, "drop": None, "map": "?", "select": {"tFirst": 0.0}}]
+    SCAN.timeline(games, [], own=own)
+    o = games[0]["own"]
+    assert (o["knocks"], o["knocksAt"], o["knocksLastRead"]) == (2, 50, 51), o
+    assert (o["participation"], o["participationAt"], o["participationLastRead"]) == (2, 50, 51), o
+    # coach, 15 Dec 2026: the number is "team assists" (squad kills without the player); 'knocks' and 'participation'
+    # stay as legacy names with the same value
+    assert (o["teamAssists"], o["teamAssistsAt"], o["teamAssistsLastRead"]) == (2, 50, 51), o
+    games = [{"tStart": 0.0, "drop": None, "map": "?", "select": {"tFirst": 0.0}}]
+    SCAN.timeline(games, [], own=[(t, {"kills": 1, "damage": 300}) for t in (50, 51)])
+    assert "participation" not in games[0]["own"] and "knocks" not in games[0]["own"]        # pubs: no third plate
+    assert "teamAssists" not in games[0]["own"]
 
 
 def test_game_end_time():
@@ -2490,7 +2904,7 @@ def test_ring_circles_on_full_map():
     assert abs(r["next"]["cx"] - exp[0]) < 0.5 and abs(r["next"]["r"] - exp[2]) < 0.5, (r, exp)
     # nothing drawn: nothing read (the purple disc is not a ring)
     r = pcs_ring.read(_ring_frame(None, None, decoy=(1300, 700, 200), seed=7))
-    assert r == {"cur": None, "next": None}, r
+    assert r == {"cur": None, "next": None, "reveal": None}, r
     # a zoomed map is skipped
     assert pcs_ring.read(_ring_frame(cur, nxt), np.array([[0.05, 0], [0, 0.05], [-20, 0]])) is None
     # 4:3 stretched: the unzoomed map has the stretched layout's scale (scanner ST_MAP_M0); it is read, not skipped
@@ -2498,6 +2912,64 @@ def test_ring_circles_on_full_map():
     r = pcs_ring.read(_ring_frame(cur, nxt, decoy=(1000, 400, 130)), M43)
     assert r and r["cur"] and r["next"], r
     assert abs(r["cur"]["r"] - cur[2] * M43[0, 0]) < 0.5 and abs(r["next"]["r"] - nxt[2] * M43[0, 0]) < 0.5, r
+
+
+def _green_disc(a, c, colour=(110, 255, 80), edge=0.22, fade=50):
+    """A ring console reveal drawn on a frame: a see-through disc in `colour`, strongest at its edge and fading inwards
+    over `fade` px (as the game draws the revealed ring; teal = another map feature). Numbers only."""
+    import numpy as np
+    Y, X = np.mgrid[0:1440, 0:2560]
+    d = np.hypot(X - c[0], Y - c[1])
+    al = np.where(d < c[2], 0.04 + (edge - 0.04) * np.clip(1 - (c[2] - d) / fade, 0, 1), 0)[..., None]
+    return np.clip(a * (1 - al) + np.array(colour, np.float32) * al, 0, 255).astype(np.uint8)
+
+
+def test_ring_console_disc_on_full_map():
+    """The ring console's revealed ring: a green disc with a fade inwards, inside the next ring, read in map % with the
+    current and next rings unchanged; a teal disc (another map feature) is not a reveal; a green disc as big as the next
+    ring is not one either."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import numpy as np
+    import pcs_ring
+    M = pcs_ring.M_DEFAULT
+    pct = lambda x, y, r: (x * M[0, 0] + M[2, 0], y * M[1, 1] + M[2, 1], r * M[0, 0])
+    cur, nxt, rv = (1300, 700, 560), (1250, 760, 360), (1150, 820, 170)
+    a = _green_disc(_ring_frame(cur, nxt, seed=3), rv)
+    r = pcs_ring.read(a)
+    assert r["cur"] and r["next"] and r["reveal"], r
+    exp = pct(*rv)
+    assert abs(r["reveal"]["cx"] - exp[0]) < 0.6 and abs(r["reveal"]["cy"] - exp[1]) < 0.6 and abs(r["reveal"]["r"] - exp[2]) < 0.6, (r["reveal"], exp)
+    assert abs(r["next"]["r"] - pct(*nxt)[2]) < 0.5, r["next"]
+    # a teal disc of the same look (team colour): no reveal
+    r = pcs_ring.read(_green_disc(_ring_frame(cur, nxt, seed=3), rv, colour=(60, 230, 230)))
+    assert r["next"] and r["reveal"] is None, r
+    # no disc at all: no reveal
+    assert pcs_ring.read(_ring_frame(cur, nxt, seed=4))["reveal"] is None
+
+
+def test_ring_console_reveals_per_game():
+    """games[].ringReveals: reads of one green disc grouped (first and last read, median circle, world units, the ring
+    it shows = the round after the one running), a disc read once needs the feed's reveal line, other games' reads and
+    games without reveals left alone."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_ring
+    ring = [{'round': 1, 'kind': 'wait', 'endsAt': 175.0}, {'round': 1, 'kind': 'closing', 'endsAt': 440.0},
+            {'round': 2, 'kind': 'wait', 'endsAt': 565.0}]
+    c = lambda cx, cy, r: {'cx': cx, 'cy': cy, 'r': r}
+    reads = [(300.0, 'ED', {'cur': None, 'next': c(50, 50, 30), 'reveal': c(40.0, 55.0, 15.0)}),
+             (303.0, 'ED', {'cur': None, 'next': c(50, 50, 30), 'reveal': c(40.2, 55.1, 15.1)}),
+             (330.0, 'ED', {'cur': None, 'next': c(50, 50, 30), 'reveal': None}),
+             (500.0, 'ED', {'cur': c(50, 50, 30), 'next': c(40, 55, 15), 'reveal': c(45.0, 52.0, 8.0)}),   # once, with a feed line
+             (520.0, 'ED', {'cur': c(50, 50, 30), 'next': c(40, 55, 15), 'reveal': c(20.0, 20.0, 6.0)}),   # once, no line: dropped
+             (2500.0, 'ED', {'cur': None, 'next': None, 'reveal': c(1, 1, 1)})]
+    games = [{'map': 'ED', 'tStart': 100.0, 'ring': ring, 'ringIntel': [{'t': 280.0}, {'t': 490.0}]},
+             {'map': 'ED', 'tStart': 2000.0, 'ring': []}]
+    pcs_ring.attach_reveals(games, reads)
+    rv = games[0]['ringReveals']
+    assert [(e['t'], e['tLast'], e['reads'], e['stage'], e['ring'], e.get('feedAt')) for e in rv] ==         [(300.0, 303.0, 2, 1, 2, 280.0), (500.0, 500.0, 1, 2, 3, 490.0)], rv      # ring by size: 15 % = 2, 8 % = 3
+    assert (rv[0]['cx'], rv[0]['cy'], rv[0]['r']) == (40.1, 55.05, 15.05) and rv[0]['mapR'] == rv[0]['r'], rv[0]
+    assert rv[0]['rUnits'] == round(15.05 * pcs_ring.units_per_pct('ED')), rv[0]
+    assert 'ringReveals' not in games[1]          # one read, no feed line in that game: not a reveal
 
 
 def test_ring_ends_and_speed():
@@ -2813,6 +3285,53 @@ def test_ring_console_reveal_line():
     assert HUD.ring_intel(lines, 0, 800) == [{'t': 130.0}, {'t': 400.0}]
 
 
+def test_ring_console_who_and_map_open():
+    """Who used the console: "You revealed..." (the shape of "You", 74-77 px before the fixed words) = the recording
+    player, a wider name = a teammate, a first word running into the picture's edge = unsure; ring_intel keeps the
+    answer of the captures. Then: did the player open the full map within 15 s (coach, 5 Dec 2026, question 96; was
+    20 s) (or while using the console)? A line
+    seen while dead is the spectated player's feed (their "You")."""
+    import numpy as np
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_hud as HUD, pcs_ring
+    T, Y = HUD._ring_reveal_template(), HUD._you_template()
+    assert Y is not None and Y.shape == (14, 28)
+
+    def line(first, gap_to_words, x0=10):        # a saved line picture: first word, "revealed" block, the fixed words
+        a = np.full((22, x0 + gap_to_words + 200, 3), 30, np.uint8)
+        put = lambda x, w: a.__setitem__((slice(4, 18), slice(x, x + w.shape[1])), (120 + 100 * w)[..., None].astype(np.uint8))
+        put(x0, first)
+        blk = np.zeros((14, 40), np.float32); blk[3:11, ::3] = 1        # stands in for "revealed"
+        put(x0 + gap_to_words - 45, blk)
+        put(x0 + gap_to_words, T)
+        return a
+    assert HUD.ring_reveal(line(Y, 75)) >= 0.9
+    assert HUD.ring_reveal_by(line(Y, 75)) == 'self'
+    name = np.zeros((14, 70), np.float32); name[3:11, ::2] = 1
+    assert HUD.ring_reveal_by(line(name, 118)) == 'mate'
+    assert HUD.ring_reveal_by(line(name[:, :28], 75)) == 'mate'              # a short name: not the shape of "You"
+    assert HUD.ring_reveal_by(line(name, 118, x0=0)) is None                 # runs into the picture's left edge
+    lines = [{'t': 100.0, 'ringReveal': 0.9, 'ringRevealBy': 'self'}, {'t': 102.0, 'ringReveal': 0.8},
+             {'t': 300.0, 'ringReveal': 0.9, 'ringRevealBy': 'mate'}, {'t': 301.0, 'ringReveal': 0.9, 'ringRevealBy': 'self'},
+             {'t': 500.0, 'ringReveal': 0.9, 'ringRevealBy': 'mate'}]
+    assert HUD.ring_intel(lines, 0, 1000) == [{'t': 100.0, 'by': 'self'}, {'t': 300.0}, {'t': 500.0, 'by': 'mate'}]
+    # map opened? (map keyframe times from the scan's events)
+    g = {'tStart': 0.0, 'tEndGame': 900.0, 'ownDeaths': [600.0, 800.0], 'respawns': [{'who': 'self', 't': 700.0}],
+         'ringIntel': [{'t': 100.0, 'by': 'self'}, {'t': 200.0}, {'t': 300.0}, {'t': 590.0}, {'t': 650.0, 'by': 'self'},
+                       {'t': 720.0}, {'t': 850.0}]}
+    maps = [95.0, 96.0, 230.0, 780.0]
+    pcs_ring.check_map_opens([g, {'tStart': 1000.0}], maps)
+    got = [(x['t'], x['mapCheck'], x['mapOpenAt']) for x in g['ringIntel']]
+    assert got == [(100.0, 'opened', 95.0), (200.0, 'notOpened', 230.0), (300.0, 'notOpened', 780.0), (590.0, 'died', 780.0),
+                   (650.0, 'dead', 780.0), (720.0, 'notOpened', 780.0), (850.0, 'dead', None)], got
+    assert g['ringIntel'][4].get('spectatedYou') and 'spectatedYou' not in g['ringIntel'][5]
+    # the window: 15 s (question 96): a map opened 14 s after the line counts, 17 s after does not
+    assert pcs_ring.MAP_OPEN_S == 15.0
+    g2 = {'tStart': 0.0, 'tEndGame': 900.0, 'ringIntel': [{'t': 100.0}, {'t': 400.0}]}
+    pcs_ring.check_map_opens([g2], [114.0, 417.0])
+    assert [(x['mapCheck'], x['mapOpenAt']) for x in g2['ringIntel']] == [('opened', 114.0), ('notOpened', 417.0)]
+
+
 def test_highlights_key_plays():
     """pcs_highlights: the player's own takedowns need two sources (kill line in his colour + kills number, a fight or
     damage); a line captured twice counts once; a kill line the kills number did not follow is not his; a knock and its
@@ -2877,6 +3396,30 @@ def test_highlights_key_plays():
     bad = [{'tStart': 0.0, 'select': 'broken'}]
     H.attach(bad, lines, k, [])
     assert bad[0]['highlights'] == [] and 'highlightsError' in bad[0]
+
+
+def test_highlights_new_line_same_second():
+    """17 Nov 2045 / 2048 (21 Nov 2026): two knocks by the player with one weapon on two enemies, 3 s apart. When the
+    second came in at the top of the feed, the first was captured in the same second further down: the second is a
+    new line (lines never move up), not the first captured again. Both count: a quick double."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_highlights as H
+    SQ = {'select': {'squad': [{'slot': 1, 'hue': 40, 'self': False}, {'slot': 2, 'hue': 177, 'self': True},
+                               {'slot': 3, 'hue': 75, 'self': False}]}}
+    v1, v2 = 'c0807f9eaeddbfffddffff5dbfff5fbfff5f', '800880ff67fffffefffde6fffc267f002001'      # the two names
+    def knock(t, y, sig, hue=180):
+        return {'t': float(t), 'y': y, 'event': 'knock', 'weapon': 'car', 'arrow': True,
+                'killer': {'side': 'squad', 'hue': hue}, 'victim': {'side': 'other'}, 'victimSig': sig}
+    lines = [knock(2045, 288, v1), knock(2046, 288, None, 179), knock(2047, 373, 'c0807fceac7fbfffddfbff5dbfff5ebfff5f', 183),
+             knock(2048, 288, v2, 169), knock(2048, 458, 'c0807fce8c7fbfffddffff5dbfff5ebc1f0f', 164)]
+    g = {'tStart': 0.0, **SQ, 'fights': [{'t0': 2043.0, 't1': 2055.0, 'result': 'won'}]}
+    td = H.takedowns(g, lines, [], 0, 1e9)
+    assert [(e['t'], e['kind']) for e in td] == [(2045.0, 'knock'), (2048.0, 'knock')], td
+    hl = H.find(td, g['fights'], [])
+    assert len(hl) == 1 and hl[0]['kind'] == 'double' and hl[0]['count'] == 2, hl
+    # the first line captured again lower with a name read unlike (no capture of it below the new one): still one line
+    again = [knock(2045, 288, v1), knock(2048, 330, v2)]
+    assert [e['t'] for e in H.takedowns(g, again, [], 0, 1e9)] == [2045.0]
 
 
 def test_fights_and_ring_damage():
@@ -2944,6 +3487,38 @@ def test_fights_and_ring_damage():
     F.attach(g, [line(300, 'kill', sq(40), other, vs=sigs[0])], [], [], loud, 0.05)
     f = g[0]['fights'][0]
     assert f['result'] == 'won' and f['thirdParty'] and f['thirdPartyWhy'] == 'gunfire after opponents died', f
+
+
+def test_fights_third_party_enemy_up_after_our_kill():
+    """7 Nov 6300 (21 Nov 2026): we knock and kill one enemy; a second enemy knocks the player just after our kill (his
+    line above ours in the same capture, or up to 5 s later) and keeps shooting. His name shape is close to the first enemy's (names are
+    read over moving scenery), so the fight counts one opponent, yet he was still up: no 'gunfire after opponents
+    died' third party. The same enemy line older than our kill (below it) leaves the rule as it was."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import numpy as np
+    import pcs_fights as F
+    sq = lambda hue: {'side': 'squad', 'hue': hue}
+    other = {'side': 'other'}
+    line = lambda t, ev, k, v, ks=None, vs=None, y=290, w='p2020': {'t': float(t), 'event': ev, 'weapon': w, 'killer': k,
+                                                                     'victim': v, 'killerSig': ks, 'victimSig': vs, 'y': y}
+    game = lambda: {'tStart': 0.0, 'tEndGame': 900.0, 'select': {'squad': [{'slot': 1, 'hue': 179}, {'slot': 2, 'hue': 76, 'self': True},
+                                                                            {'slot': 3, 'hue': 39}]}}
+    yani, bee = '0' * 36, 'ff' * 6 + '0' * 24                    # 48 points apart: read as one name
+    assert F._bits(yani, bee) <= F.OPP_SAME_BITS
+    loud = np.full(int(400 / 0.05), -50.0, np.float32); loud[int(304 / 0.05):int(330 / 0.05)] = -10.0
+    def fight(bee_y, bee_t=304):
+        g = [game()]
+        feed = [line(296, 'knock', sq(73), other, vs=yani, y=287), line(bee_t, 'knock', other, sq(73), ks=bee, y=bee_y, w='car'),
+                line(304, 'kill', sq(73), other, vs=yani, y=330)]
+        F.attach(g, feed, [], [], loud, 0.05)
+        assert len(g[0]['fights']) == 1, g[0]['fights']
+        return g[0]['fights'][0]
+    f = fight(288)                                                 # his knock is newer than our kill
+    assert f['opponents'] == 1 and not f['thirdParty'], f
+    f = fight(372)                                                 # older than our kill: every opponent met died
+    assert f['thirdParty'] and f['thirdPartyWhy'] == 'gunfire after opponents died', f
+    f = fight(288, 310)                                            # 6 s later: maybe a new squad, the rule stands
+    assert f['thirdParty'] and f['thirdPartyWhy'] == 'gunfire after opponents died', f
 
 
 def test_fights_even_rule_decision_32():
@@ -3093,7 +3668,9 @@ def _ammo_frame(mag=None, res=None, heal=None, item=None, hint=False, slot=2):
         for ch in reversed(str(heal)):
             w = 7 if ch == '1' else 12
             put('H', ch, (x - w - 1, x + 1, A.HEAL_ROWS[0], A.HEAL_ROWS[1]), 245, 30); x -= w + 4
-    if item == 'shield': a[1322:1360, 656:684] = (40, 70, 200)
+    if item in ('shield', 'cell'): a[1322:1360, 656:684] = (40, 70, 200)           # a cell: the blue box to the bottom
+    if item == 'battery':                                                               # shorter box, white grille under it
+        a[1318:1346, 656:684] = (40, 70, 200); a[1349:1359, 656:684] = 235
     if hint: a[1380:1406, 673:701] = 235
     if slot == 2: a[1390:1402, 2300:2420:2] = 240
     if slot == 1: a[1390:1402, 2080:2240:2] = 240
@@ -3199,10 +3776,13 @@ def test_ammo_reader_and_events():
     assert set(A.T) == {'M', 'R', 'H'}, list(A.T)
     assert A.read(np.zeros((1440, 2560, 3), np.uint8), 1.0) is None
     r = A.read(_ammo_frame(24, 72, 12, 'shield'), 5.0)
-    assert r == (5.0, 24, 72, 'shield', 12, 2), r
+    assert r == (5.0, 24, 72, 'shield', 12, 2, 'cell'), r
     r = A.read(_ammo_frame(8, 140, 3, 'shield', slot=1), 6.0)
-    assert r == (6.0, 8, 140, 'shield', 3, 1), r
+    assert r == (6.0, 8, 140, 'shield', 3, 1, 'cell'), r
+    r = A.read(_ammo_frame(8, 140, 2, 'battery', slot=1), 6.0)                         # same blue, the battery's shape
+    assert r == (6.0, 8, 140, 'shield', 2, 1, 'battery'), r
     assert A.read(_ammo_frame(30, 210, hint=True), 7.0)[3:5] == ('none', 0)             # heal slot empty
+    assert A.read(_ammo_frame(30, 210, hint=True), 7.0)[6] == 'none'
     assert A.read(_ammo_frame(hint=True), 7.0) is None                                  # no ammo read: not trusted
     assert A.read(_ammo_frame(30, 210), 7.0)[3:5] == (None, None)                        # no key hint: unknown
     # per game
@@ -3225,9 +3805,173 @@ def test_ammo_reader_and_events():
                                 'outOfHealsSeconds': 20.0}, g['ammoSummary']
     assert [r[0] for r in g['ammoTimeline']['rows']] == [10.0, 20.0, 40.0, 50.0, 70.0], g['ammoTimeline']   # same reads kept once
     assert g['healTimeline']['rows'][0] == [10.0, 'shield', 4]
+    assert g['healSlot']['rows'] == [], g['healSlot']                                    # old 6-value reads: no exact item
+    rows7 = [(10.0, 28, 200, 'shield', 4, 1, 'cell'), (11.0, 28, 200, 'shield', 4, 1, 'cell'),
+             (12.0, 28, 200, 'shield', 2, 1, 'battery'),                                 # one read: not yet
+             (13.0, 28, 200, 'shield', 3, 1, 'cell'),                                    # a new count: at once
+             (14.0, 28, 200, 'shield', 2, 1, 'battery'), (15.0, 28, 200, 'shield', 2, 1, 'battery'),
+             (16.0, 28, 200, 'shield', 2, 1, None),                                      # unsure: left out
+             (17.0, 28, 200, 'none', 0, 1, 'none'), (18.0, 28, 200, 'none', 0, 1, 'none')]
+    g2 = [{'tStart': 0.0, 'tEndGame': 100.0, 'fights': []}]
+    A.attach(g2, rows7, [])
+    assert g2[0]['healSlot'] == {'cols': ['t', 'item', 'count'], 'rows': [[10.0, 'cell', 4], [13.0, 'cell', 3],
+                                 [14.0, 'battery', 2], [17.0, 'none', 0]]}, g2[0]['healSlot']
+    assert [r[1] for r in g2[0]['healTimeline']['rows']] == ['shield'] * 4 + ['none']   # unchanged
     h = games[1]
     assert h['ammoEvents'] == [{'t': 132.0, 'kind': 'lowAmmoFight', 'mag': 6, 'reserve': 0, 'magFull': 6, 'fightEnd': 140.0}], h['ammoEvents']
     assert h['ammoSummary']['outOfHeals'] == 0                                           # empty from the start: not "ran out"
+
+
+def _inventory_frame(weapon=None, items=(), armor=None, backpack=None):
+    """A drawn inventory screen (pcs_inventory's layout): bottom bar, card number boxes, the card's weapon as its sign's
+    shape, backpack slots with frames, the item's sign colours in its cells and a stack bar (lit, segments)."""
+    import numpy as np
+    import pcs_inventory as V
+    a = np.full((1440, 2560, 3), 60, np.uint8)
+    a[1360:1440] = 15                                                   # dark bottom bar
+    for x0, x1, y0, y1 in V.BOXES:                                      # '1' / '2' boxes: light, a dark stroke inside
+        a[y0:y1, x0:x1] = 210
+        a[y0 + 8:y1 - 8, (x0 + x1) // 2 - 3:(x0 + x1) // 2 + 3] = 30
+    if weapon:                                                          # card 1: the weapon's sign drawn white, 330 px wide
+        ar, s = V.WEAPONS[weapon]
+        cw = 8; ch = max(2, int(round(V.WSW * cw / ar / V.WSH)))
+        grid = np.indices((ch, cw)).sum(0)                              # each cell filled in a diagonal order
+        order = np.argsort(np.argsort(grid.ravel(), kind='stable')).reshape(ch, cw) / (ch * cw)
+        big = np.kron(s, np.ones((ch, cw))) > np.tile(order, (V.WSH, V.WSW))
+        h, w = big.shape; x0 = V.CARDS[0] + 230; y0 = 340 - h // 2
+        a[y0:y0 + h, x0:x0 + w][big] = 255
+    for (r, k), (name, lit, segs) in items:
+        x0, y0 = V._slot_xy(r, k); n = V.SLOT_N
+        a[y0:y0 + n, x0:x0 + n] = 30
+        if name:
+            rgb, _ = V.ITEMS[name]
+            a[y0:y0 + 98, x0:x0 + 112] = np.kron(rgb, np.ones((7, 7, 1))).astype(np.uint8)
+        a[y0:y0 + 3, x0:x0 + n] = 180; a[y0 + n - 3:y0 + n, x0:x0 + n] = 180   # the slot's frame
+        a[y0:y0 + n, x0:x0 + 3] = 180; a[y0:y0 + n, x0 + n - 3:x0 + n] = 180
+        seg = 110 // segs
+        for j in range(segs):                                           # segments with dark gaps, lit ones first
+            a[y0 + 103:y0 + 106, x0 + 4 + j * seg + 2:x0 + 4 + (j + 1) * seg - 2] = 210 if j < lit else 110
+    if armor:
+        a[1150:1180, 1030:1080] = {1: (220, 220, 220), 2: (40, 200, 250), 3: (200, 80, 250)}[armor]
+    if backpack:
+        a[1234:1238, 1737:1817] = {1: (210, 218, 218), 2: (106, 206, 254), 3: (207, 86, 254)}[backpack]
+    return a
+
+
+def test_inventory_reader():
+    """Inventory screen (pcs_inventory): found by the bottom bar and the card number boxes only; weapon by its shape;
+    backpack items by their signs and how many by the stack bar; nothing on other frames. Per game one entry per open
+    of the screen, values that changed between its last two keyframes left out."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import numpy as np
+    import pcs_inventory as V
+    assert len(V.WEAPONS) >= 30 and {'medkit', 'syringe', 'battery', 'cell', 'phoenix', 'heavy', 'frag'} <= set(V.ITEMS)
+    assert V.read(np.zeros((1440, 2560, 3), np.uint8), 1.0) is None
+    assert V.read(np.full((1440, 2560, 3), 200, np.uint8), 1.0) is None               # bright frame: no bottom bar
+    items = [((0, 0), ('heavy', 3, 3)), ((0, 1), ('cell', 4, 6)), ((0, 2), ('syringe', 6, 6)), ((1, 0), ('medkit', 1, 2)),
+             ((1, 1), ('frag', 1, 1)), ((1, 2), (None, 1, 1))]
+    a = _inventory_frame('hemlock', items, armor=2, backpack=3)
+    r = V.read(a, 12.0)
+    assert r and r['t'] == 12.0 and r['weapons'][0] == 'hemlock', r and r['weapons']
+    assert sorted(tuple(s) for s in r['slots']) == [(0, 0, 'heavy', 3, 3), (0, 1, 'cell', 4, 6), (0, 2, 'syringe', 6, 6),
+                                                    (1, 0, 'medkit', 1, 2), (1, 1, 'frag', 1, 1)], r['slots']
+    assert r['armor'] == 2 and r['backpack'] == 3, (r['armor'], r['backpack'])
+    s = V.summary(r)
+    assert s == {'heals': {'cell': 4, 'syringe': 6, 'medkit': 1}, 'grenades': {'frag': 1}, 'ammoStacks': {'heavy': 1},
+                 'ultAccel': 0, 'ammo': {}}, s                                  # no digits drawn: rounds unknown
+    b = a.copy(); b[1368:1432] = 200                                                   # no dark bottom bar: not the screen
+    assert V.read(b, 1.0) is None
+    c = a.copy(); x0, y0 = V._slot_xy(0, 1); c[y0 - 20:y0 + 40, x0 + 6:x0 + 112] = 90    # a tooltip over the cell slot
+    assert [s_[2] for s_ in V.read(c, 1.0)['slots']] == ['heavy', 'syringe', 'medkit', 'frag']
+    # per game
+    r2 = V.read(_inventory_frame('hemlock', items[:2] + [((0, 2), ('syringe', 5, 6))] + items[3:], armor=2), 13.0)
+    r3 = V.read(_inventory_frame('hemlock', items, armor=2), 14.0)
+    r4 = V.read(a, 60.0)
+    games = [{'tStart': 0.0, 'tEndGame': 100.0}, {'tStart': 200.0}]
+    V.attach(games, [r, r2, r3, r4])
+    inv = games[0]['inventory']
+    assert [(e['t'], e['tEnd'], e['reads']) for e in inv] == [(12.0, 14.0, 3), (60.0, 60.0, 1)], inv
+    assert inv[0]['weapons'] == ['hemlock', None] and inv[0]['heals'] == {'cell': 4, 'medkit': 1}, inv[0]   # syringe 5 -> 6
+    assert inv[0]['backpack'] is None and inv[0]['armor'] == 2                       # backpack only on the last read
+    assert inv[1]['heals'] == {'cell': 4, 'syringe': 6, 'medkit': 1} and inv[1]['ammoStacks'] == {'heavy': 1}
+    assert games[1]['inventory'] == []
+
+
+def _draw_count(a, r, k, text):
+    """Draws an ammo count at a slot's bottom right with the reader's own digit signs (whiteness -> light grey)."""
+    import numpy as np
+    import pcs_inventory as V
+    x0, y0 = V._slot_xy(r, k)
+    signs = {}
+    for n, d in V.DIGITS:
+        signs.setdefault(n, d)
+    cells = [("units", text[-1])] + ([("tens", text[-2])] if len(text) > 1 else [])
+    for cell, ch in cells:
+        w = signs[ch]
+        x, y = x0 + V.COUNT_X[cell], y0 + V.COUNT_Y
+        a[y:y + V.COUNT_H, x:x + V.COUNT_W] = (40 + w * 170).astype(np.uint8)[..., None]
+    return a
+
+
+def test_inventory_ammo_counts():
+    """Coach, 5 Dec 2026 (question 113): the inventory reader's next step, how many rounds each ammo slot holds. The
+    digits at the slot's bottom right are read by shape (signs from our own recordings in pcs_inventory.json); a digit
+    not sure = no number. Per open of the screen `ammo` {kind: rounds}, a kind only when every slot of it was read and
+    the last two keyframes agree."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import numpy as np
+    import pcs_inventory as V
+    names = {n for n, _ in V.DIGITS}
+    assert set("0123456789") <= names and " " in names, names
+    assert all(d.shape == (V.COUNT_H, V.COUNT_W) for _, d in V.DIGITS)
+    items = [((0, 0), ('heavy', 3, 3)), ((0, 1), ('heavy', 2, 3)), ((0, 2), ('light', 3, 3)), ((0, 3), ('cell', 4, 6))]
+
+    def frame(counts):
+        a = _inventory_frame('hemlock', items)
+        for (r, k), txt in counts.items():
+            x0, y0 = V._slot_xy(r, k)
+            a[y0 + 60:y0 + 98, x0 + 70:x0 + 114] = 30                   # the slot's dark plate under the number
+            if txt:
+                _draw_count(a, r, k, txt)
+        return a
+    a = frame({(0, 0): "60", (0, 1): "45", (0, 2): "8"})
+    assert all(V.count(a, r, k) == v for (r, k), v in {(0, 0): 60, (0, 1): 45, (0, 2): 8}.items())
+    rd = V.read(a, 10.0)
+    assert sorted(map(tuple, rd['ammo'])) == [(0, 0, 'heavy', 60), (0, 1, 'heavy', 45), (0, 2, 'light', 8)], rd['ammo']
+    assert V.summary(rd)['ammo'] == {'heavy': 105, 'light': 8} and V.summary(rd)['ammoStacks'] == {'heavy': 2, 'light': 1}
+    # no number shown (dark plate): none; one slot of a kind unsure: that kind left out
+    b = frame({(0, 0): "60", (0, 1): "", (0, 2): "8"})
+    assert V.count(b, 0, 1) is None and V.summary(V.read(b, 11.0))['ammo'] == {'light': 8}
+    c = frame({(0, 0): "60", (0, 1): "45", (0, 2): "8"})
+    x0, y0 = V._slot_xy(0, 2)
+    c[y0 + 70:y0 + 90, x0 + 97:x0 + 112] = (240, 120, 40)                  # something orange over the digit
+    assert V.count(c, 0, 2) is None
+    # every digit, both cells
+    for txt in ["10", "23", "37", "49", "56", "72", "80", "99", "5"]:
+        assert V.count(frame({(0, 0): txt}), 0, 0) == int(txt), txt
+    # per game: the last two keyframes must agree
+    games = [{'tStart': 0.0, 'tEndGame': 500.0}]
+    V.attach(games, [V.read(a, 10.0), V.read(frame({(0, 0): "60", (0, 1): "45", (0, 2): "7"}), 11.0)])
+    e = games[0]['inventory'][0]
+    assert e['ammo'] == {'heavy': 105} and e['ammoStacks'] == {'heavy': 2, 'light': 1}, e    # light 8 -> 7: left out
+    old = V.read(a, 10.0); old.pop('ammo')                                   # a read without the field: no rounds
+    assert V.summary(old)['ammo'] == {}
+
+def test_inventory_hop_up_slot_on_one_keyframe_only():
+    """Found by the hub agent (5 Dec 2026): a card lists a 5th (hop-up) slot only when its frame shows; when it showed
+    on the last keyframe of an opening but not on the one before (covered), comparing the two raised IndexError and the
+    scan lost the whole recording's inventory. That slot is now left out (None), like a value that differs."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_inventory as V
+    base = {'weapons': ['r301', 'peacekeeper'], 'slots': [], 'ammo': [], 'unread': 0, 'locked': 0, 'open': 1,
+            'armor': 2, 'core': 2, 'backpack': 2}
+    four = dict(base, t=10.0, attachments=[[1, 2, 3, 4], [None, None, None, None]])
+    five = dict(base, t=11.0, attachments=[[1, 2, 3, 4, 0], [None, None, None, None]])
+    assert V._entry([four, five])['attachments'] == [[1, 2, 3, 4, None], [None, None, None, None]]
+    assert V._entry([five, four])['attachments'] == [[1, 2, 3, 4], [None, None, None, None]]
+    games = [{'tStart': 0.0, 'tEndGame': 100.0}]
+    V.attach(games, [four, five])
+    assert len(games[0]['inventory']) == 1 and games[0]['inventory'][0]['weapons'] == ['r301', 'peacekeeper']
 
 
 def test_gpu_frames_converted_like_cpu_frames():
@@ -3438,7 +4182,7 @@ def test_repo_check_refuses_private_files():
     if str(root / "tools") not in sys.path:
         sys.path.insert(0, str(root / "tools"))
     import repo_check as R
-    t = TMP / f"repo-{time.time_ns()}"
+    t = TMP / f"repo-{_uniq()}"
     files = {
         "app/ok.py": b"x = 1\nKEY = 'pcs_' + 'K' * 43   # built at run time: fine\n",
         "app/assets/pcs.png": b"\x89PNG\r\n\x1a\n\0\0",
@@ -3479,7 +4223,7 @@ def test_checksets_event_scorers():
     if str(root / "tools") not in sys.path:
         sys.path.insert(0, str(root / "tools"))
     import checksets as C
-    folder, scans = TMP / f"cs-{time.time_ns()}", TMP / f"cs-scans-{time.time_ns()}"
+    folder, scans = TMP / f"cs-{_uniq()}", TMP / f"cs-scans-{_uniq()}"
     folder.mkdir()
     scans.mkdir()
 
@@ -3602,6 +4346,10 @@ def test_check_set_scoring():
     assert "squadsLeft" in CS.table(res) and "miss damage" in CS.table(res)
     ex = Path(__file__).resolve().parent.parent / "tools" / "checkset_example.json"
     assert len(CS.load(str(ex))) >= 2
+    # the strip's third number: legacy field 'knocks' (old truth files) and 'teamAssists' score the same read
+    ta = CS.score([{"recording": "r.mp4", "t": 500, "knocks": 2, "teamAssists": 2}],
+                  lambda rec, t0, t1, readers: [(500.0, {"own": {"knocks": 2}})])
+    assert ta["knocks"]["nearOk"] == ta["teamAssists"]["nearOk"] == 1, ta
 
 
 def test_landing_place_broken_moon():
@@ -3654,7 +4402,7 @@ def test_hub_answer_shown_on_recording():
             return out
     retention.INDEX_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder = str(TMP / f"vids-{time.time_ns()}")
+    s.folder = str(TMP / f"vids-{_uniq()}")
     v = make_file(s.folder_path, "Apex Legends_hub.mp4", UNIT)
     out = v.with_suffix(".scan")
     out.mkdir()
@@ -3703,7 +4451,7 @@ def _hub_recorder(n=1, status="scanned", age_days=0.0, note=""):
     retention.INDEX_FILE.unlink(missing_ok=True)
     retention.SENT_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder, s.hub_url = str(TMP / f"vids-{time.time_ns()}"), "http://hub.test:8420"
+    s.folder, s.hub_url = str(TMP / f"vids-{_uniq()}"), "http://hub.test:8420"
     idx = {}
     for i in range(n):
         v = make_file(s.folder_path, f"Apex Legends_h{i}.mp4", UNIT)
@@ -3909,9 +4657,10 @@ def _silence_recorder(levels, tracks=("game", "discord", "mic"), consent=True, m
     import numpy as np
     retention.INDEX_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder = str(TMP / f"vids-{time.time_ns()}")
+    s.folder = str(TMP / f"vids-{_uniq()}")
     s.comms_consent = consent
     s.game_audio, s.discord_audio, s.mic_audio = "game" in tracks, "discord" in tracks, "mic" in tracks
+    s.record_call = "discord" in tracks
     s.voice_app, s.mic_device = "teamspeak", "default"
     clock = {"t": 1_000_000.0}
     ui = FakeUI()
@@ -3975,6 +4724,102 @@ def test_silent_voice_or_mic_track_warned_once():
     assert [t for t, *_ in ui.notes] == ["Mic track was silent"] and read == [1]      # mic = 2nd track here
 
 
+def test_youtube_cuts_firing_range():
+    """Coach, 27 Nov 2026: Firing Range minutes are cut out of a block's YouTube video when the recording also has
+    games, from the scan's `firingRange` stretches, on the safe side (margins around games and hand marks, pieces of
+    60 s or more, the next piece starting on the keyframe at or before the cut's end). Chapters, marks and what the
+    hub is told (offsets, durations, each recording's kept parts) follow the cut video; a scan without `firingRange`
+    is not cut."""
+    import json
+    import shutil
+    import subprocess
+    from pcs_recorder import youtube as Y
+    games = [{"tStart": 1000.0, "tEndGame": 2000.0}, {"tStart": 6000.0, "tEndGame": 7000.0}]
+    fr = [{"t0": 2010.0, "t1": 5900.0, "reads": 3000}, {"t0": 100.0, "t1": 150.0, "reads": 40}]
+    assert Y.range_cuts({"games": games}) == [] and Y.range_cuts({"games": [], "firingRange": fr}) == []
+    assert Y.range_cuts({"games": games, "firingRange": fr}) == [(2030.0, 5850.0)]       # 30 s after, 150 s before
+    marks = {"events": [{"t": 4000.0, "kind": "mark"}, {"t": 3000.0, "kind": "mute", "track": "mic", "muted": True}]}
+    assert Y.range_cuts({"games": games, "firingRange": fr}, marks) == [(2030.0, 3940.0), (4060.0, 5850.0)]
+    segs = [[0.0, 2030.0, 0.0], [5849.0, 8000.0, 2030.0]]
+    assert Y.video_at(segs, 0, 1000.0) == 1000.0 and Y.video_at(segs, 0, 6000.0) == 2030.0 + 151.0
+    assert Y.video_at(segs, 0, 3000.0) == 2030.0 and Y.video_at(None, 50.0, 10.0) == 60.0     # in a cut: where it goes on
+
+    if shutil.which("ffmpeg") is None:
+        print("  (no ffmpeg: cutting not tested)")
+        return
+    folder = TMP / f"ytcut-{_uniq()}"
+    folder.mkdir()
+    real_margin = Y.GAME_MARGIN_S
+    Y.GAME_MARGIN_S = (10, 5)                                    # short test videos
+    try:
+        idx = {}
+        for key, scan in (("a", {"games": [{"map": "WE", "mode": "scrim", "tStart": 5.0, "tEndGame": 15.0,
+                                           "drop": {"spots": [{"poi": "x"}] * 20}, "landing": {"exitAtExact": 8.0}},
+                                          {"map": "SP", "mode": "scrim", "tStart": 110.0, "tEndGame": 115.0,
+                                           "drop": {"spots": [{"poi": "x"}] * 20}, "landing": {"exitAtExact": 112.0}}],
+                                "firingRange": [{"t0": 30.0, "t1": 95.4, "reads": 60}]}),
+                          ("b", {"games": [{"map": "WE", "mode": "scrim", "tStart": 10.0, "tEndGame": 20.0,
+                                           "drop": {"spots": [{"poi": "x"}] * 20}, "landing": {"exitAtExact": 12.0}}]})):
+            v = folder / f"Apex Legends_{key}.mp4"
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:d=120:r=30",
+                            "-f", "lavfi", "-i", "sine=440:d=120", "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-g", "30",
+                            "-c:a", "aac", "-shortest", str(v)], check=True)
+            (v.with_suffix(".scan")).mkdir()
+            (v.with_suffix(".scan") / (v.stem + ".scan.json")).write_text(json.dumps(scan))
+            v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game"], "events": []}))
+            idx[key] = retention.Entry(path=str(v), started=time.time() - 3600 + (200 if key == "b" else 0), status="scanned")
+        cuts = Y.range_cuts(Y.scan_of(idx["a"]))
+        assert cuts == [(30.0, 95.4)], cuts
+        pieces = Y.plan_cuts(idx["a"].path, cuts, Y.duration(idx["a"].path))
+        assert pieces == [(0.0, 30.0), (95.0, None)], pieces                  # keyframe at or before 95.4
+        assert Y.plan_cuts(idx["b"].path, [], 120.0) is None
+
+        class Rec:
+            current = None
+        rec = Rec()
+        rec.idx = idx
+        Y.STATE_FILE.unlink(missing_ok=True)
+        s = settings.Settings(player="Moe", folder=str(folder), yt_enabled=True, yt_wait_eec=False)
+        up = Y.Uploader(s, rec, FakeUI(), lambda: None, lambda: False)
+        sent, kept = [], {}
+
+        def send(path, title, desc, privacy=None, kind=None):
+            sent.append(desc)
+            shutil.copy(path, folder / "uploaded.mp4")
+            return "AbCdEfGhIjK"
+        up._send = send
+        up.state["a"] = {"keys": ["a", "b"]}
+        up._upload_block(["a", "b"])
+        st = up.state["a"]
+        assert st["status"] == "done", st
+        sg = st["segments"]
+        assert [x[:2] for x in sg[0]] == [[0.0, 30.0], [95.0, 120.0]] and [x[:2] for x in sg[1]] == [[0.0, 120.0]], sg
+        assert sg[0][0][2] == 0.0 and abs(sg[0][1][2] - 30.0) < 0.1 and abs(sg[1][0][2] - 55.0) < 0.2, sg
+        assert st["offsets"] == [0.0, sg[1][0][2]] and abs(st["durations"][0] - 55.0) < 0.2, st
+        out = folder / "uploaded.mp4"
+        assert abs(Y.duration(str(out)) - 175.0) < 0.5                       # 65 s of Firing Range cut out
+        # the same picture at the mapped times (testsrc draws a moving pattern + counter)
+        import numpy as np
+
+        def frame(f, t):
+            r = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", f"{t:.3f}", "-i", f, "-frames:v", "1", "-f",
+                                "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True).stdout
+            return np.frombuffer(r, np.uint8).astype(int)
+        for k, t in (("a", 10.0), ("a", 112.0), ("b", 12.0)):
+            i = ["a", "b"].index(k)
+            vt = Y.video_at(sg[i], st["offsets"][i], t)
+            assert np.abs(frame(idx[k].path, t) - frame(str(out), vt)).mean() < 1.0, (k, t, vt)
+        # chapters follow the cut video: game 2 of "a" at 30 + (110 - 95) = 0:45, "b"'s game at 55 + 10 = 1:05
+        assert "0:45 Game 2" in sent[0] and "1:05 Game 3" in sent[0], sent[0]
+        m = up.video_mapping("a")
+        assert m["recordings"][0]["segments"] == sg[0] and "segments" in m["recordings"][1]
+        assert [round(g["videoAt"]) for g in m["games"]] == [8, 47, 67], m["games"]     # 112 -> 30 + 17
+        assert m["recordings"][0]["offset"] == 0.0
+    finally:
+        Y.GAME_MARGIN_S = real_margin
+        Y.STATE_FILE.unlink(missing_ok=True)
+
+
 def test_youtube_video_map_to_hub():
     """After a block is on YouTube, the app tells the hub which recordings the video holds, at what offsets (Watch
     together). No hub: nothing. Same retry rules as the scan results; an older hub (404) is asked again later."""
@@ -3983,7 +4828,7 @@ def test_youtube_video_map_to_hub():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from pcs_recorder import hub, youtube
     youtube.STATE_FILE.unlink(missing_ok=True)
-    folder = TMP / f"ytmap-{time.time_ns()}"
+    folder = TMP / f"ytmap-{_uniq()}"
     folder.mkdir()
     idx = {}
     for key, jump in (("a", 300.5), ("b", 120.0)):
@@ -4122,7 +4967,7 @@ def _crash_setup(hub_url="http://hub.test:8420", on=True, key=True):
     from pcs_recorder import crash, hub
     s = settings.Settings(hub_url=hub_url, crash_reports=on, encoder="jim_nvenc")
     s.obs_password = "Obs-Pw-" + "q7" * 6
-    log_f = TMP / f"app-{time.time_ns()}.log"
+    log_f = TMP / f"app-{_uniq()}.log"
     log_f.write_text("".join(f"2026-11-17 20:00:00 INFO recorder: line {i} " + "x" * 600 + "\n" for i in range(500)),
                      encoding="utf-8")
     crash.R.__init__()
@@ -4171,6 +5016,188 @@ def test_crash_redaction():
         t0 = time.time()
         crash.clean_lines(["y" * 100000] * 200, sec)                  # long lines are cut first: stays fast
         assert time.time() - t0 < 2
+    finally:
+        _crash_teardown()
+
+
+_INVITE_T = "pcsi_" + "Inv1te" * 7 + "x"                 # 43 characters after pcsi_, like the hub's codes
+_KEY_T = "pcs_" + "K3yz" * 10 + "abc"
+
+
+def test_redaction_is_shared():
+    """app.log (pcs_core.redact) and crash reports (crash.redact) use one cleaner: pcs_recorder/redaction.py."""
+    import re as _re
+    from pcs_recorder import crash, redaction
+    assert crash._PATTERNS is redaction.PATTERNS
+    for line in (f"key {_KEY_T} invite {_INVITE_T}", "GET http://192.168.1.20:8420/api/x", "plain line 1.15.0"):
+        assert crash.redact(line) == redaction.redact(line), line
+    src = (Path(__file__).resolve().parent.parent / "app" / "pcs_core.py").read_text(encoding="utf-8")
+    assert "_redaction.redact(text)" in src and not _re.search(r"^_SECRET\s*=", src, _re.M)     # no second list
+
+
+def test_redaction_keys_invites_and_secrets():
+    """Hub keys and invite codes (pcsi_, missed by crash reports before), tokens and password values."""
+    from pcs_recorder import crash, redaction as R
+    for text in (f"invite {_INVITE_T} used", f"http://h:8420/join#code={_INVITE_T}", f"Bearer {_KEY_T}",
+                 f"key={_KEY_T}", f'{{"code": "{_INVITE_T}"}}'):
+        for out in (R.redact(text), crash.redact(text), "\n".join(crash.clean_lines([text]))):
+            assert _INVITE_T not in out and _KEY_T not in out, (text, out)
+    assert R.redact(f"x {_INVITE_T} y") == "x pcsi_<code> y" and R.redact(f"x {_KEY_T}") == "x pcs_<key>"
+    # long lower-case names are not keys
+    assert R.redact("module pcs_recorder_teamtracks_download_thing") == "module pcs_recorder_teamtracks_download_thing"
+    assert R.redact("password: 'hunter22' and api_key=abc123") == "password: *** and api_key=***"
+
+
+def test_redaction_ip_addresses():
+    """IP addresses are masked by kind (home network, Tailscale, other) with a short stable tag; 127.0.0.1,
+    localhost and ::1 stay readable."""
+    import re as _re
+    from pcs_recorder import redaction as R
+    out = R.redact("lan 192.168.1.20:4466, 10.0.0.5 and 172.16.3.4; tailscale 100.101.102.103:8420; public 8.8.8.8.")
+    for ip in ("192.168.1.20", "10.0.0.5", "172.16.3.4", "100.101.102.103", "8.8.8.8"):
+        assert ip not in out, (ip, out)
+    assert _re.search(r"lan-ip#[0-9a-f]{4}:4466,", out) and _re.search(r"ts-ip#[0-9a-f]{4}:8420", out), out
+    assert _re.search(r"public ip#[0-9a-f]{4}\.$", out), out
+    assert R.redact("a 192.168.1.20 b")[2:-2] == R.redact("c 192.168.1.20 d")[2:-2]     # same address, same tag
+    assert R.redact("192.168.1.20") != R.redact("192.168.1.21")                   # still told apart
+    for v6 in ("fe80::1c2b:3a4d%12", "2001:4860:4860::8888", "fd7a:115c:a1e0:ab12::5"):
+        assert v6.split("%")[0] not in R.redact(f"addr {v6} x"), v6
+    assert "ts-ip#" in R.redact("[fd7a:115c:a1e0::5]:8420")
+    keep = "http://127.0.0.1:4466 localhost:8420 ws://localhost:4466 [::1]:80 bind 0.0.0.0:8420 127.0.0.1"
+    assert R.redact(keep) == keep
+
+
+def test_redaction_hosts_in_links():
+    """The host of a link is masked (the team hub's own host as <hub>), scheme, port and path kept; public services
+    the app uses stay readable; host='…' in Python errors and *.ts.net names are masked too."""
+    import re as _re
+    from pcs_recorder import redaction as R
+    R.remember_host("https://hub.ourteam-example.gg")
+    out = R.redact("GET https://hub.ourteam-example.gg:443/api/scans?x=1 -> 200")
+    assert out == "GET https://<hub>:443/api/scans?x=1 -> 200", out
+    out = R.redact("HTTPSConnectionPool(host='hub.ourteam-example.gg', port=443): Max retries exceeded with url: /api/crash")
+    assert "ourteam" not in out and "host='<hub>'" in out and "url: /api/crash" in out, out
+    out = R.redact("wss://other-site.net/watch/abc and Failed to resolve 'other-site.net'")
+    assert "other-site" not in out and _re.search(r"wss://host#[0-9a-f]{4}/watch/abc", out), out
+    out = R.redact("http://pcs-hub.tail1234.ts.net:8420/x and pcs-hub.tail1234.ts.net")
+    assert "tail1234" not in out and ":8420/x" in out, out
+    out = R.redact("http://someone:pw@pcs-box:8420/api")
+    assert "someone" not in out and "pw@" not in out and out.endswith(":8420/api"), out
+    keep = ("https://github.com/BLAKYY5/pcs-scanner/releases/latest https://api.github.com/repos/x "
+            "https://www.googleapis.com/upload/youtube/v3 https://youtu.be/abc https://huggingface.co/x")
+    assert R.redact(keep) == keep
+
+
+def test_redaction_discord_and_devices():
+    """Discord names (window titles OBS logs, name= values) are masked; audio device names become a short stable
+    tag (dev#a1b2) so different devices can still be told apart; "Default" stays."""
+    import re as _re
+    from pcs_recorder import redaction as R
+    for title in ("@blakey_fr - Discord", "#scrims | Project Conquerors - Discord"):
+        out = R.redact(f"\twindow: {title}:Chrome_WidgetWin_1:Discord.exe")
+        assert "blakey" not in out and "scrims" not in out and "<discord-name> - Discord:Chrome_WidgetWin_1" in out, out
+    out = R.redact("discord username='Blakey#1234' display_name=Coachy nick: Bob")
+    assert "Blakey" not in out and "Coachy" not in out and "Bob" not in out, out
+    a = R.redact("\tdevice name: Microphone (Blue Yeti)")
+    b = R.redact("WASAPI: Device 'Microphone (Blue Yeti)' [48000 Hz] initialized")
+    c = R.redact("\tdevice name: Headset Microphone (Arctis 7 Chat)")
+    ta, tb, tc = (_re.search(r"dev#[0-9a-f]{4}", x).group(0) for x in (a, b, c))
+    assert ta == tb != tc and "Yeti" not in a + b and "Arctis" not in c, (a, b, c)
+    assert b.endswith("' [48000 Hz] initialized") and a == "\tdevice name: " + ta
+    assert R.redact("\tdevice name: Default") == "\tdevice name: Default"
+    assert R.tag("dev", "Microphone (Blue Yeti)") == ta                       # same name, same tag, any day / PC
+    assert R.redact("\tdevice id: {0.0.1.00000000}.{1c7d0f4b-aaaa-bbbb-cccc-1234567890ab}") == \
+        "\tdevice id: {0.0.1.00000000}.{1c7d0f4b-aaaa-bbbb-cccc-1234567890ab}"   # ids are not names: kept
+
+
+def test_redaction_keeps_useful_numbers():
+    """Not over-masked: versions, timestamps, durations, file sizes, ports, Windows / driver versions stay readable,
+    and cleaning twice changes nothing."""
+    from pcs_recorder import redaction as R
+    keep = ["2026-12-15 10:23:45,123 INFO recorder: Recording started (app 1.15.0, scanner v1.10.14)",
+            "12:00:00.000: [obs-websocket] port 4466, 59.94 fps, 2560x1440, 1:02:03 long",
+            "clip made: Apex Legends_2026.11.02-09.03.mp4 (1234.5 MB, 3.2 GB free), took 12.5 s",
+            "Windows 11 Pro 10.0.26200, driver 32.0.15.6094, OBS 30.2.3, Python 3.12.7, ffmpeg n7.1",
+            "encoder jim_av1_nvenc 12 Mb/s, capture window, hotkey ctrl+alt+m, 48000 Hz, -60.0 dBFS",
+            "File \"pcs_recorder\\core.py\", line 812, in tick", "std::bad_alloc Class::Method 0x7ff6a0b3"]
+    for line in keep:
+        assert R.redact(line) == line, (line, R.redact(line))
+    dirty = (f"key {_KEY_T} invite {_INVITE_T} http://hub.x-example.gg:8420/a 192.168.1.4 fe80::1 "
+             "\tdevice name: Mic (USB) WASAPI: Device 'Mic (USB)' window: @bob - Discord password=x mail a@b.org")
+    once = R.redact(dirty)
+    assert R.redact(once) == once, (once, R.redact(once))
+
+
+def test_redaction_never_crosses_lines():
+    """(review 1) A quote left open, or a key at a line's end, never eats the next lines (CRLF and LF)."""
+    from pcs_recorder import redaction as R
+    for nl in ("\r\n", "\n"):
+        text = nl.join(["l1 ok", "l3 auth: 'hello", "l4 keep me", "l5 Apex's thing", "l6 end", "l7 password:",
+                        "l8 still here", 'l9 username="open', "l10 last"]) + nl
+        out = R.redact(text)
+        assert out.count(nl) == text.count(nl), repr(out)
+        for keep in ("l4 keep me", "l5 Apex's thing", "l6 end", "l8 still here", "l10 last"):
+            assert keep in out, (keep, repr(out))
+        assert "hello" not in out and "open" not in out, repr(out)
+    out = R.redact("a\r\n\tdevice name: Mic (CRLF Yeti)\r\nb\r\n")              # (review 5) device names in CRLF files
+    assert "Yeti" not in out and out.count("\r\n") == 3 and "\tdevice name: dev#" in out, repr(out)
+
+
+def test_redaction_user_name_only_in_context():
+    """(review 3) The Windows user name is hidden in paths and after user= / username / account, never as an
+    ordinary word in any case ("Max retries", max_tokens); the PC name in exact case."""
+    from pcs_recorder import redaction as R
+    sec = [("Max", "<user>"), ("MAX-GAMINGPC", "<pc>")]
+    for line in ("urllib3: Max retries exceeded", "max_tokens=12 for the model", "the max value", "MAXimum"):
+        assert R.redact(line, sec) == line, (line, R.redact(line, sec))
+    out = R.redact("C:\\Users\\max\\Videos\\a.mp4 and D:/Users/Max/x and user=Max, username: 'max' on MAX-GAMINGPC", sec)
+    assert "max" not in out.lower().replace("<user>", "").replace("max-gamingpc", "x"), out
+    assert out.count("<user>") >= 3 and "<pc>" in out, out
+    assert R.redact("pc max-gamingpc lower case", sec) == "pc max-gamingpc lower case"
+
+
+def test_redaction_link_hosts_stop_at_query():
+    """(review 4) A link's host ends before its query: & = * % stay out of it (an OAuth redirect line stays whole)."""
+    import re as _re
+    from pcs_recorder import redaction as R
+    line = "redirect http://127.0.0.1:8085/?state=abc&code=***&scope=x and https://myhost&x=1/path"
+    out = R.redact(line)
+    assert out.startswith("redirect http://127.0.0.1:8085/?state=abc&code=***&scope=x"), out
+    assert _re.search(r"https://host#[0-9a-f]{4}&x=1/path$", out), out
+    assert R.redact("Connection to hub.conn-example.gg timed out. (connect timeout=15)").startswith(   # (review 2)
+        "Connection to host#")
+
+
+def test_redaction_not_over_masked_review():
+    """(review 6) Words and numbers that only look like secrets stay readable."""
+    from pcs_recorder import redaction as R
+    keep = ["basic settings applied", "Bearer of bad news", "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36",
+            "file version 1.0.0.0, driver 31.0.101.5186, build 10.0.0.1, v2.4.0.1",
+            "installed numpy@2.1.0 and scipy@1.14.1", "pcs_scan_2026_11_15_recording_abc", "pcs_" + "a" * 43,
+            "authenticated: True", "tokens_used=12", "auth flow ok, authorization pending", "obs@30.2.3"]
+    for line in keep:
+        assert R.redact(line) == line, (line, R.redact(line))
+    for dirty, bad in (("Authorization: Bearer abc123def456ghi", "abc123def456ghi"), ("Basic dXNlcjpwYXNzMTIz", "dXNlcj"),
+                       ("access_token=ya29.x refresh_token: 'zz9'", "zz9"), ("client_secret=GOCSPX-abc", "GOCSPX-abc"),
+                       ("mail me at someone@team-example.org", "someone"), ("ip 192.168.0.12 up", "192.168.0.12")):
+        assert bad not in R.redact(dirty), (dirty, R.redact(dirty))
+
+
+def test_crash_report_masks_network_and_devices():
+    """A crash report with an OBS log attachment: invite code, IPs, the hub's host and device names masked."""
+    crash, s, sent = _crash_setup(hub_url="https://hub.crash-example.gg")
+    try:
+        obs_lines = ["12:00:00.000: [win-wasapi: 'PCS Mic'] update settings:", "12:00:00.001: \tdevice name: Mic (Rode NT-USB)",
+                     "12:00:00.002: WASAPI: Device 'Mic (Rode NT-USB)' [48000 Hz] initialized",
+                     "12:00:00.003: window: @teammate - Discord:Chrome_WidgetWin_1:Discord.exe"]
+        assert crash.report("record_start", f"join failed http://100.80.1.2:8420/join#code={_INVITE_T}",
+                            f"ConnectionError: HTTPSConnectionPool(host='hub.crash-example.gg', port=443) {_INVITE_T}",
+                            [("OBS log", obs_lines)])
+        import json
+        text = json.dumps(sent[0])
+        for bad in (_INVITE_T, "100.80.1.2", "crash-example", "Rode", "teammate"):
+            assert bad not in text, (bad, text[:2000])
+        assert "dev#" in text and "ts-ip#" in text and "<hub>" in text, text[:2000]
     finally:
         _crash_teardown()
 
@@ -4236,7 +5263,7 @@ def test_crash_reports_from_the_recorder():
     crash, s, sent = _crash_setup()
     try:
         retention.INDEX_FILE.unlink(missing_ok=True)
-        s.folder = str(TMP / f"vids-{time.time_ns()}")
+        s.folder = str(TMP / f"vids-{_uniq()}")
         s.folder_path.mkdir(parents=True, exist_ok=True)
         apex = {"on": False}
         clock = {"t": time.time()}
@@ -4285,7 +5312,7 @@ def test_crash_reports_from_the_recorder():
 def test_failed_recording_never_deletes_other_files():
     """A recording without a file (path "") is older than the keep limit: retention removes the entry only, never the
     files of the folder the app runs in (Path("") is the working folder; its glob matched every file there)."""
-    work = TMP / f"workdir-{time.time_ns()}"
+    work = TMP / f"workdir-{_uniq()}"
     work.mkdir()
     keep = [make_file(work, n, 10) for n in ("PCS-Scanner.exe", "notes.txt", ".gitignore")]
     old_cwd = os.getcwd()
@@ -4385,7 +5412,7 @@ def test_wildcard_games_left_out():
 
     # the app: labels set by hand
     from pcs_recorder import comms, labels, runtime
-    v = make_file(TMP, f"Apex Legends_wc-{time.time_ns()}.mp4", 10)
+    v = make_file(TMP, f"Apex Legends_wc-{_uniq()}.mp4", 10)
     assert labels.scan_mode(str(v)) is None and not labels.skips_scan(str(v))
     seen = []
     real_popen = runtime.subprocess.Popen
@@ -4404,7 +5431,7 @@ def test_wildcard_games_left_out():
 
     # a recording labelled Wildcard by hand is never scanned (nor scanned again)
     retention.INDEX_FILE.unlink(missing_ok=True)
-    s = settings.load(); s.folder = str(TMP / f"vids-{time.time_ns()}"); s.folder_path.mkdir(parents=True, exist_ok=True)
+    s = settings.load(); s.folder = str(TMP / f"vids-{_uniq()}"); s.folder_path.mkdir(parents=True, exist_ok=True)
     starts = []
     r = Recorder(s, FakeOBS(s.folder_path), FakeHub(), FakeUI(), lambda p, o: starts.append(p), is_apex_running=lambda: False)
     w = make_file(s.folder_path, "Apex Legends_wild.mp4", UNIT)
@@ -4443,13 +5470,363 @@ def test_wildcard_games_left_out():
         labels.set_label(str(v), None)
 
 
+def _range_frame(text=True, gap=False, lines=True, base=40):
+    """A 1440p frame with the Firing Range's settings box drawn the way the game draws it (measured on 7 Nov 2026):
+    grey border lines (top, bottom, right), two rows of white labels ending at x 2382, ON / OFF values from x 2432."""
+    import numpy as np
+    a = np.full((1440, 2560, 3), base, np.uint8)
+    if lines:
+        a[70:72, 2140:2497] = 150; a[165:167, 2090:2497] = 150; a[70:167, 2495:2497] = 150
+    if text:
+        for y0, y1, x0 in ((90, 108, 2245), (130, 148, 2140)):
+            for x in range(x0, 2382, 9):
+                a[y0:y1, x:x + 5] = 235                         # letters: white strokes with gaps
+        a[90:108, 2432:2464] = (240, 140, 40)                   # ON (orange)
+        a[130:148, 2432:2470] = 150                             # OFF (grey)
+    if gap:
+        a[95:105, 2395:2420] = 240
+    return a
+
+
+def test_firing_range_left_out():
+    """Coach, 26 Nov 2026: the Firing Range is a training ground. The scan reads its settings box, keeps the stretches
+    at the top level (`firingRange`) and drops every read inside them before games are put together, so it never
+    starts, extends or feeds a game; --firing-range keeps it as a game of its own for a test. A recording of the
+    Firing Range only is a recording with no game (deleted first), unless the player marked a moment by hand; it gets
+    no mic track and goes in no YouTube block."""
+    import json
+    SCAN = _scanner()
+    import pcs_hud as HUD
+    P = HUD.RangePanel
+    assert P.read(_range_frame()) is True
+    assert P.read(_range_frame(base=110)) is True                 # see-through box over a bright scene
+    assert P.read(_range_frame(text=False)) is False              # border-grey lines alone: a grey rock, legend select
+    assert P.read(_range_frame(text=False, base=150)) is False    # a plain grey scene
+    assert P.read(_range_frame(gap=True)) is False                # something white between labels and values
+    assert P.read(_range_frame(lines=False)) is False
+    # stretches: reads joined over short gaps (a menu hides the box), a stray read alone is none, in-game reads cancel
+    reads = [float(t) for t in range(200, 800, 2)] + [900.0, 1010.0, 1100.0] + [5000.0]
+    st = HUD.range_stretches(reads)
+    assert [(s["t0"], s["t1"]) for s in st] == [(200.0, 1100.0)], st
+    assert HUD.range_stretches(reads, [float(t) for t in range(300, 700)]) == []
+    assert HUD.range_stretches([10.0, 20.0]) == []
+    # everything read inside is dropped before games are put together
+    W = SCAN.range_windows(st)
+    assert W == [(195.0, 1105.0)]
+    events = [{"t": 300.0, "kind": "map", "data": {"map": "SP", "harv": []}}, {"t": 2000.0, "kind": "select", "data": {}}]
+    samples = [[float(t), -1, None, False, 1.0, 2.0, 3.0, None, False, False] for t in (150, 300, 900, 1200)]
+    perf = {"_feed": [{"t": 250.0}, {"t": 260.0}, {"t": 1500.0}], "_usage": [(400.0, "heal"), (1300.0, "heal")],
+            "_squads": [(1200.0, 50)], "frames": 9, "decoder": "CPU"}
+    ev, sm, n = SCAN.drop_range(events, samples, perf, W)
+    assert [e["t"] for e in ev] == [2000.0] and [s[0] for s in sm] == [150.0, 1200.0] and n == 2
+    assert perf["_feed"] == [{"t": 1500.0}] and perf["_usage"] == [(1300.0, "heal")] and perf["frames"] == 9
+    assert SCAN.drop_range(events, samples, {}, []) == (events, samples, 0)
+    # --firing-range: the stretch becomes a game of its own (no ring, no landing), games keep their place
+    g = SCAN.new_game(2000.0, "SP"); g["harvesters"] = []
+    games = SCAN.range_games([g], st)
+    assert [x["tStart"] for x in games] == [200.0, 2000.0] and games[0]["firingRange"] and games[0]["map"] == "?"
+    S = [[float(t), -1, None, False, 1.0, 2.0, 3.0, 40.0, False, False] for t in range(200, 1100, 5)]
+    out = SCAN.timeline(games, S, None, [], None, [], [], [])
+    assert out[0]["ring"] == [] and out[0]["landing"] is None and out[0]["hud"]["samples"] > 0
+    assert SCAN.range_games([g], [{"t0": 1998.0, "t1": 2100.0, "reads": 5}]) == [g]   # a game starts in it: no extra
+
+    # the app: a Firing Range-only recording has no game; its feed lines don't count; a hand mark keeps it
+    from pcs_recorder import labels, youtube
+    from pcs_recorder.core import no_game, hand_marks
+    folder = TMP / f"range-{_uniq()}"
+    folder.mkdir()
+    fr = [{"t0": 30.0, "t1": 900.0, "reads": 700}]
+
+    def rec(name, scan, events=None):
+        v = folder / f"{name}.mp4"
+        v.write_bytes(b"\0" * 10)
+        (v.with_suffix(".scan")).mkdir()
+        (v.with_suffix(".scan") / f"{name}.scan.json").write_text(json.dumps(scan))
+        if events is not None:
+            v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game"], "events": events}))
+        return retention.Entry(path=str(v), started=time.time() - 3600, status="scanned")
+    votes = {"layoutVotes": {"16:9": 900}}
+    only = rec("only", {"games": [], "firingRange": fr, "perf": dict(votes, feedLines=12, feedLinesFiringRange=12)})
+    marked = rec("marked", {"games": [], "firingRange": fr, "perf": dict(votes, feedLines=12, feedLinesFiringRange=12)},
+                 [{"t": 400.0, "kind": "mark"}])
+    muted = rec("muted", {"games": [], "firingRange": fr, "perf": dict(votes, feedLines=0)},
+                [{"t": 40.0, "kind": "mute", "track": "mic", "muted": True}])
+    more = rec("more", {"games": [], "firingRange": fr, "perf": dict(votes, feedLines=13, feedLinesFiringRange=12)})
+    game = rec("game", {"games": [{"map": "SP", "mode": "ranked"}], "firingRange": fr, "perf": dict(votes, feedLines=40)})
+    assert no_game(only) and no_game(muted) and not no_game(marked) and not no_game(more) and not no_game(game)
+    assert hand_marks(marked) and not hand_marks(muted) and not hand_marks(only)
+    assert labels.firing_range_only(youtube.scan_of(only)) and labels.all_skipped(youtube.scan_of(only))
+    assert not labels.firing_range_only(youtube.scan_of(game)) and not labels.all_skipped(youtube.scan_of(game))
+    # no YouTube block for it (a no-game recording of the lobby stays where it was)
+    only.nogame = True
+    lobby = rec("lobby", {"games": [], "perf": dict(votes, feedLines=0)}); lobby.nogame = True
+    idx = {"only": only, "lobby": lobby, "game": game}
+    only.started, lobby.started, game.started = 1000.0, 1100.0, 1200.0
+    keys = [k for b in youtube.blocks(idx, 100000) for k in b]
+    assert keys == ["lobby", "game"], keys
+
+
+def test_firing_range_snippets_around_marks():
+    """Coach, 29 Nov 2026: in a recording of the Firing Range only, keep "only a quick snippet (around 30s before the
+    key was pressed)" of each marked moment. Each mark gives 30 s before to 5 s after (overlapping ones joined), copied
+    out (no re-encoding) from the keyframe at or before its start into the Clips folder (retention never touches it),
+    without the voice-app track. Only once every clip is saved and its length checked does the recording count as one
+    with no game (deleted first). Lobby-only recordings with a mark: clips too since 5 Dec 2026 (see
+    test_lobby_marks_keep_clips_only); recordings with games unchanged."""
+    import shutil
+    import subprocess
+    import threading
+    from pcs_recorder import rangeclips as RC, youtube
+    from pcs_recorder.core import no_game
+    # the pieces: 30 s before, 5 s after, joined when they overlap, never past the ends
+    assert RC.windows([100.0]) == [(70.0, 105.0)]
+    assert RC.windows([100.0, 120.0, 300.0]) == [(70.0, 125.0), (270.0, 305.0)]
+    assert RC.windows([10.0, 118.0], dur=120.0) == [(0.0, 15.0), (88.0, 120.0)]
+    assert RC.windows([]) == []
+    assert RC.clip_name(r"C:\r\Apex Legends_1.mp4", 70.0, 3725.0) == "Apex Legends_1 Firing Range clip 1m10s-1h02m05s.mp4"
+    assert RC.audio_maps({"tracks": ["game", "discord", "mic"]}) == ["-map", "0:a:0?", "-map", "0:a:2?"]
+    assert RC.audio_maps({}) == ["-map", "0:a:0?"]
+    assert RC.plausible(35.0, 70.0, 105.0) and RC.plausible(36.0, 69.0, 105.0) and not RC.plausible(10.0, 70.0, 105.0)
+    assert not RC.plausible(None, 70.0, 105.0)
+    assert RC.keyframe_at("x", 69.5, near=lambda p, t: (1.0, [60.0, 70.0, 71.0])) == 69.0    # file start 1.0
+    assert RC.keyframe_at("x", 69.5, near=lambda p, t: (0.0, [])) == 69.5                     # none found: ffmpeg seeks
+    cmd = RC.cut_cmd("v.mp4", 69.0, 105.0, "o.part", ["-map", "0:a:0?"])
+    assert cmd[cmd.index("-ss") + 1] == "69.000" and cmd[cmd.index("-to") + 1] == "105.000" and "copy" in cmd
+
+    folder = TMP / f"frsnip-{_uniq()}"
+    folder.mkdir()
+    votes = {"layoutVotes": {"16:9": 900}}
+    fr = [{"t0": 5.0, "t1": 118.0, "reads": 100}]
+
+    def rec(name, scan, events):
+        v = folder / f"{name}.mp4"
+        v.write_bytes(b"\0" * 10)
+        (v.with_suffix(".scan")).mkdir()
+        (v.with_suffix(".scan") / f"{name}.scan.json").write_text(json.dumps(scan))
+        v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "discord"], "events": events}))
+        old = time.time() - 3 * 86400                      # recorded 3 days ago (retention reads the file's time)
+        os.utime(v, (old, old))
+        return retention.Entry(path=str(v), started=old, status="uploaded")
+    mark = [{"t": 50.0, "kind": "mark"}]
+    marked = rec("marked", {"games": [], "firingRange": fr, "perf": dict(votes, feedLines=3, feedLinesFiringRange=3)}, mark)
+    lobby = rec("lobby", {"games": [], "perf": dict(votes, feedLines=0)}, mark)
+    game = rec("game", {"games": [{"map": "SP", "mode": "ranked", "tStart": 10.0}], "firingRange": fr,
+                        "perf": dict(votes, feedLines=40)}, mark)
+    assert RC.wanted(youtube.scan_of(marked), marked.path)
+    assert RC.wanted(youtube.scan_of(lobby), lobby.path) and not RC.wanted(youtube.scan_of(game), game.path)
+    assert not no_game(marked) and not no_game(lobby) and not no_game(game)
+    # a Firing Range-only recording is in no YouTube block, also while its clips wait
+    assert all("marked" not in b for b in youtube.blocks({"marked": marked, "lobby": lobby}, 100000))
+
+    # a cut that fails: nothing marked done, the recording stays kept whole
+    try:
+        RC.make(marked.path, run=lambda cmd: None, length=lambda p: 120.0, near=lambda p, t: (0.0, [t - 0.5]))
+        raise AssertionError("a missing clip must fail")
+    except RuntimeError:
+        pass
+    assert not RC.done(marked.path) and not no_game(marked)
+    assert not list((folder / "Clips").glob("*.part"))
+
+    # a fake ffmpeg: the clip appears, its length checked
+    cuts = []
+
+    def fake_run(cmd):
+        cuts.append(cmd)
+        Path(cmd[-1]).write_bytes(b"clip")
+
+    def lengths(p):
+        return 120.0 if p == marked.path else 35.5
+    got = RC.make(marked.path, run=fake_run, length=lengths, near=lambda p, t: (0.0, [t - 0.5]))
+    assert [Path(p).name for p in got] == ["marked Firing Range clip 0m20s-0m55s.mp4"], got
+    c = cuts[0]
+    assert c[c.index("-ss") + 1] == "19.500" and c[c.index("-to") + 1] == "55.000"              # keyframe before 20
+    assert "0:a:1?" not in c and "0:a:0?" in c                                                  # no voice-app track
+    assert RC.done(marked.path) and no_game(marked) and not no_game(lobby)
+    assert not RC.wanted(youtube.scan_of(marked), marked.path)
+    # again (an earlier run stopped after saving it): the saved clip is used, nothing cut twice
+    RC.done_file(marked.path).unlink()
+    RC.make(marked.path, run=fake_run, length=lengths, near=lambda p, t: (0.0, [t - 0.5]))
+    assert len(cuts) == 1 and len(list((folder / "Clips").glob("*.mp4"))) == 1
+    # retention: the full recording goes as a no-game one, the clip stays
+    marked.nogame, lobby.nogame = no_game(marked), no_game(lobby)
+    idx = {"m": marked, "l": lobby, "g": game}
+    removed = retention.enforce(idx, keep_days=30, max_gb=100, nogame_keep_h=24)
+    assert [n for n, _ in removed] == ["marked.mp4"], removed
+    assert not Path(marked.path).exists() and Path(got[0]).exists() and Path(lobby.path).exists()
+    # unfinished clips of ours removed at start, nothing else
+    (folder / "Clips" / "x Firing Range clip 0m01s-0m02s.part").write_bytes(b"x")
+    (folder / "Clips" / "my clip.part").write_bytes(b"x")
+    assert RC.clean_parts([str(folder)]) == 1 and (folder / "Clips" / "my clip.part").exists()
+
+    # the worker: waits while a game runs / Apex records / a scan runs, then saves and reports
+    busy = {"why": "Apex"}
+    done_calls = []
+    ev = threading.Event()
+    w = RC.Worker(lambda: busy["why"], lambda v, c: (done_calls.append((v, c)), ev.set()),
+                  make_fn=lambda v, wait_free: (wait_free(), ["clip"])[1], wait_s=0.05)
+    w.add("a.mp4")
+    w.add("a.mp4")                                                      # once
+    time.sleep(0.3)
+    assert done_calls == [] and not w.idle()
+    busy["why"] = ""
+    assert ev.wait(5) and done_calls == [("a.mp4", ["clip"])]
+    for _ in range(100):                                                # the thread ends: it says so under the lock
+        if w.thread is None:
+            break
+        time.sleep(0.02)
+    assert w.thread is None and w.idle()
+    ev.clear()
+    w.add("b.mp4")                                                      # a later recording starts a new thread
+    assert ev.wait(5) and done_calls[-1] == ("b.mp4", ["clip"])
+    # the recorder: waits during a recording or a scan; done = no-game, cleaned up at once with "delete at once"
+    s = settings.Settings(player="Moe", folder=str(folder))
+    r = Recorder(s, FakeOBS(folder), FakeHub(), FakeUI(), fake_scan, is_apex_running=lambda: False)
+    r.current = "x"
+    assert r._range_busy() == "recording"
+    r.current, r.scan_proc = None, object()
+    assert r._range_busy() == "scanning"
+    r.scan_proc = None
+    assert not r._range_busy()
+    m2 = rec("m2", {"games": [], "firingRange": fr, "perf": dict(votes, feedLines=0)}, mark)
+    r.idx = {"m2": m2}
+    queued = []
+
+    class W:
+        def add(self, v):
+            queued.append(v)
+    r.range_worker = W()
+    r.resume_range_clips()
+    assert queued == [m2.path]
+    RC.done_file(m2.path).write_text(json.dumps({"clips": ["c.mp4"]}))
+    s.nogame_keep_h = 0
+    r._range_done(m2.path, ["c.mp4"])
+    assert "m2" not in r.idx and not Path(m2.path).exists()
+
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        print("  (no ffmpeg: real cut not tested)")
+        return
+    # a real recording: keyframe every second, game + voice-app tracks
+    v = folder / "real.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:d=120:r=30",
+                    "-f", "lavfi", "-i", "sine=440:d=120", "-f", "lavfi", "-i", "sine=880:d=120",
+                    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "mpeg4", "-g", "30", "-c:a", "aac",
+                    "-shortest", str(v)], check=True)
+    v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "discord"], "events": [
+        {"t": 50.4, "kind": "mark"}, {"t": 60.0, "kind": "mark"}, {"t": 117.0, "kind": "mark"}]}))
+    got = RC.make(str(v))
+    names = [Path(p).name for p in got]
+    assert names == ["real Firing Range clip 0m20s-1m05s.mp4", "real Firing Range clip 1m27s-2m00s.mp4"], names
+    from pcs_recorder.stitch import media_duration
+    d1, d2 = media_duration(got[0]), media_duration(got[1])
+    assert 44.5 <= d1 <= 46.5 and 32.5 <= d2 <= 34.5, (d1, d2)                # from the keyframe at or before
+    a = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of",
+                        "csv=p=0", got[0]], capture_output=True, text=True).stdout.split()
+    assert len(a) == 1, a                                                         # voice-app track left out
+    assert RC.done(str(v)) and not list((folder / "Clips").glob("real *.part"))   # ("my clip.part" above is not ours)
+
+
+def test_lobby_marks_keep_clips_only():
+    """Coach, 5 Dec 2026 (question 117, "clip only"): a recording of the lobby only (no game, no kill-feed line, no
+    Firing Range; the scan read it) where the player pressed the mark key keeps only a clip around each mark (30 s
+    before to 5 s after, as the Firing Range, #136), named "Lobby clip", then is deleted as a no-game recording.
+    Not clipped: a recording with games, one with a kill-feed line (doubtful: could be a game), one whose scan read
+    nothing (failed scan). A Firing Range-only recording without the debug overlay (players: nothing votes there) is a
+    read, not a failed scan."""
+    from pcs_recorder import rangeclips as RC, youtube
+    from pcs_recorder.core import no_game, read_nothing
+    votes = {"layoutVotes": {"16:9": 40}}
+    fr = [{"t0": 5.0, "t1": 118.0, "reads": 100}]
+    assert RC.kind({"games": [], "perf": dict(votes, feedLines=0)}) == "lobby"
+    assert RC.kind({"games": [], "firingRange": fr, "perf": dict(votes, feedLines=2, feedLinesFiringRange=2)}) == "range"
+    assert RC.kind({"games": [], "firingRange": fr, "perf": {"feedLines": 0, "layoutVotes": {"16:9": 0}}}) == "range"
+    assert RC.kind({"games": [], "perf": dict(votes, feedLines=1)}) is None                 # a feed line: maybe a game
+    assert RC.kind({"games": [], "perf": {"feedLines": 0, "layoutVotes": {"16:9": 0, "4:3": 0}}}) is None   # read nothing
+    assert RC.kind({"games": [{"map": "SP"}], "perf": dict(votes, feedLines=0)}) is None
+    assert RC.kind(None) is None and RC.kind({"games": [], "perf": {"feedLines": "x"}}) is None
+    assert RC.clip_name(r"C:\r\Apex Legends_1.mp4", 70.0, 105.0, RC.LOBBY_NAME) == "Apex Legends_1 Lobby clip 1m10s-1m45s.mp4"
+
+    folder = TMP / f"lobbysnip-{_uniq()}"
+    folder.mkdir()
+
+    def rec(name, scan, events):
+        v = folder / f"{name}.mp4"
+        v.write_bytes(b"\0" * 10)
+        (v.with_suffix(".scan")).mkdir()
+        (v.with_suffix(".scan") / f"{name}.scan.json").write_text(json.dumps(scan))
+        v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "discord", "mic"], "events": events}))
+        old = time.time() - 3 * 86400
+        os.utime(v, (old, old))
+        return retention.Entry(path=str(v), started=old, status="uploaded")
+    mark = [{"t": 100.0, "kind": "mark"}, {"t": 110.0, "kind": "mark"}]
+    lobby = rec("lobby", {"games": [], "perf": dict(votes, feedLines=0)}, mark)
+    plain = rec("plain", {"games": [], "perf": dict(votes, feedLines=0)}, [])
+    doubt = rec("doubt", {"games": [], "perf": dict(votes, feedLines=1)}, mark)
+    blind = rec("blind", {"games": [], "perf": {"feedLines": 0, "layoutVotes": {"16:9": 0}}}, mark)
+    range0 = rec("range0", {"games": [], "firingRange": fr, "perf": {"feedLines": 0, "layoutVotes": {"16:9": 0}}}, mark)
+    assert RC.wanted(youtube.scan_of(lobby), lobby.path) and not no_game(lobby)        # kept until its clips are saved
+    assert no_game(plain) and not RC.wanted(youtube.scan_of(plain), plain.path)        # no mark: deleted first, as before
+    assert not RC.wanted(youtube.scan_of(doubt), doubt.path) and not no_game(doubt)
+    assert read_nothing(blind) and not RC.wanted(youtube.scan_of(blind), blind.path) and not no_game(blind)
+    assert not read_nothing(range0) and RC.wanted(youtube.scan_of(range0), range0.path)
+
+    cuts = []
+
+    def fake_run(cmd):
+        cuts.append(cmd)
+        Path(cmd[-1]).write_bytes(b"clip")
+    got = RC.make(lobby.path, run=fake_run, length=lambda p: 600.0 if p == lobby.path else 45.5,
+                  near=lambda p, t: (0.0, [t - 0.5]))
+    assert [Path(p).name for p in got] == ["lobby Lobby clip 1m10s-1m55s.mp4"], got           # two marks joined
+    c = cuts[0]
+    assert c[c.index("-ss") + 1] == "69.500" and c[c.index("-to") + 1] == "115.000"
+    assert "0:a:1?" not in c and "0:a:0?" in c and "0:a:2?" in c                              # no voice-app track
+    assert json.loads(RC.done_file(lobby.path).read_text())["kind"] == "lobby"
+    assert RC.done(lobby.path) and no_game(lobby) and not RC.wanted(youtube.scan_of(lobby), lobby.path)
+    # retention: the full recording goes as a no-game one, the clip stays
+    lobby.nogame = no_game(lobby)
+    removed = retention.enforce({"l": lobby}, keep_days=30, max_gb=100, nogame_keep_h=24)
+    assert [n for n, _ in removed] == ["lobby.mp4"] and Path(got[0]).exists()
+    (folder / "Clips" / "x Lobby clip 0m01s-0m02s.part").write_bytes(b"x")
+    assert RC.clean_parts([str(folder)]) == 1
+
+    # the recorder: "Lobby: n clip(s) ..." in Activity, then deleted at once with "delete at once"
+    s = settings.Settings(player="Moe", folder=str(folder))
+    lines = []
+
+    class UI(FakeUI):
+        def activity(self, text):
+            lines.append(text)
+    r = Recorder(s, FakeOBS(folder), FakeHub(), UI(), fake_scan, is_apex_running=lambda: False)
+    l2 = rec("l2", {"games": [], "perf": dict(votes, feedLines=0)}, mark)
+    r.idx = {"l2": l2}
+    queued = []
+
+    class W:
+        def add(self, v):
+            queued.append(v)
+    r.range_worker = W()
+    r.resume_range_clips()
+    assert queued == [l2.path]
+    RC.done_file(l2.path).write_text(json.dumps({"clips": ["c.mp4"], "kind": "lobby"}))
+    s.nogame_keep_h = 0
+    r._range_done(l2.path, ["c.mp4"])
+    assert lines == ["Lobby: 1 clip(s) of your marked moments saved in the Clips folder."], lines
+    assert "l2" not in r.idx and not Path(l2.path).exists()
+    from pcs_i18n import tx, set_language
+    try:
+        set_language("fr")
+        assert tx(lines[0]) == "Lobby : 1 clip(s) de tes moments marqués enregistrés dans le dossier Clips."
+    finally:
+        set_language("en")
+
+
 def test_scan_resumes_from_finished_chunks():
     """A scan stopped part-way (Apex started: the app stops it) goes on from the chunks it had finished, and the
     merged result is the same as one uninterrupted scan. Chunks are reused only for the same file and cuts; the
     pieces are the same as before (results depend on the cuts), whatever the number of worker processes."""
     import numpy as np
     SCAN = _scanner()
-    video = TMP / f"resume-{time.time_ns()}.mp4"
+    video = TMP / f"resume-{_uniq()}.mp4"
     video.write_bytes(b"x" * 100)
     ran = []
 
@@ -4472,7 +5849,7 @@ def test_scan_resumes_from_finished_chunks():
         SCAN._segment = seg
         ev, sm, lb, perf = SCAN.scan_video(str(video), workers=1, chunks=6)            # reference: no stop
         whole = (ev, sm, lb.export(), perf["_feed"], perf["_rank"])
-        folder = TMP / f"resume-{time.time_ns()}.partial"
+        folder = TMP / f"resume-{_uniq()}.partial"
         SCAN._segment = lambda j: seg(j, fail_at=3)
         ran.clear()
         try:
@@ -4505,7 +5882,7 @@ def test_scan_resumes_from_finished_chunks():
 def test_scan_result_files_skip_kept_chunks():
     """The chunks an unfinished scan keeps are never sent with the results."""
     from pcs_recorder.core import result_files
-    out = TMP / f"res-{time.time_ns()}.scan"
+    out = TMP / f"res-{_uniq()}.scan"
     (out / "x.partial").mkdir(parents=True)
     (out / "x.partial" / "chunk00.pkl").write_bytes(b"1")
     (out / "x.scan.json").write_text("{}")
@@ -4518,7 +5895,7 @@ def test_stop_tree_ends_scan_and_workers():
     """Stopping a scan for Apex ends it and every process it started (frees their memory), not a pause."""
     import psutil
     from pcs_recorder.core import stop_tree
-    out = TMP / f"stop-{time.time_ns()}"
+    out = TMP / f"stop-{_uniq()}"
     out.mkdir()
     p = fake_scan("v.mp4", str(out))
     root = psutil.Process(p.pid)
@@ -4551,7 +5928,7 @@ def test_keyframes_same_frames_unbuffered():
     import hashlib
     import subprocess
     SCAN = _scanner()
-    v = TMP / f"kf-{time.time_ns()}.mp4"
+    v = TMP / f"kf-{_uniq()}.mp4"
     if not _test_video(v):
         print("  (no ffmpeg: keyframes test skipped)")
         return
@@ -4571,6 +5948,60 @@ def test_keyframes_same_frames_unbuffered():
         assert mid == [2.0, 3.0], mid
     finally:
         SCAN.DECODER = real
+
+
+def test_chunk_cut_short_is_not_kept():
+    """A chunk whose ffmpeg stops before the chunk's end (killed with the scan tree, a decoder crash) must fail, never
+    count as finished. 20 Nov 2026: a scan stopped mid-chunk kept such a chunk in .partial; the rerun went on from it,
+    and the 18 Nov 22.28 Broken Moon game ended at 4155 s instead of 4310 s, the next game and every feed line up to the
+    next chunk (4613 s) were lost. Here the first chunk's ffmpeg is killed after one frame."""
+    SCAN = _scanner()
+    v = TMP / f"kf-cut-{_uniq()}.mp4"
+    if not _test_video(v, secs=6):
+        print("  (no ffmpeg: chunk test skipped)")
+        return
+    real_popen, real_dec = SCAN.subprocess.Popen, SCAN.DECODER
+    n = SCAN.W * SCAN.H * 3
+    cut = []
+
+    class Cut:                                     # gives one frame, then kills ffmpeg: the pipe ends early
+        def __init__(self, pr):
+            self.pr, self.out, self.left = pr, pr.stdout, n
+        def readinto(self, mv):
+            if self.left <= 0:
+                self.pr.kill(); self.pr.wait(); return 0
+            r = self.out.readinto(mv[:self.left]); self.left -= r; return r
+
+    def popen(cmd, *a, **kw):
+        pr = real_popen(cmd, *a, **kw)
+        if "nokey" in cmd and not cut:             # the first keyframe reader only
+            cut.append(cmd); pr.stdout = Cut(pr)
+        return pr
+    res = TMP / f"kf-cut-{_uniq()}.partial"
+    try:
+        SCAN.DECODER = ("CPU", [])
+        whole = [t for t, _ in SCAN.keyframes(str(v), 0.0, None)]
+        assert whole == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0], whole           # read to the end: no error
+        SCAN.subprocess.Popen = popen
+        got = []
+        try:
+            for t, _ in SCAN.keyframes(str(v), 0.0, None):
+                got.append(t)
+        except RuntimeError as e:
+            assert "ffmpeg stopped" in str(e), e
+        else:
+            raise AssertionError(f"ended quietly after {got}")
+        assert got == [0.0], got
+        cut.clear()
+        try:
+            SCAN.scan_video(str(v), workers=1, chunks=2, resume=str(res))
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("a chunk cut short counted as done")
+        assert not (res / "chunk00.pkl").exists(), sorted(p.name for p in res.iterdir())
+    finally:
+        SCAN.subprocess.Popen, SCAN.DECODER = real_popen, real_dec
 
 
 def test_stretched_views_fill_reader_boxes():
@@ -4741,7 +6172,7 @@ def test_clean_old_unpacked_copies():
     import shutil
     import subprocess
     import pcs_core as core
-    tmp = TMP / f"temp-{time.time_ns()}"
+    tmp = TMP / f"temp-{_uniq()}"
     tmp.mkdir()
     src = Path(sys.base_prefix) / "python3.dll"
     if not src.exists():
@@ -4815,7 +6246,7 @@ def _crash_recorder(real=False, minutes=5):
     retention.INDEX_FILE.unlink(missing_ok=True)
     stitch.STATE_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder = str(TMP / f"crash-{time.time_ns()}")
+    s.folder = str(TMP / f"crash-{_uniq()}")
     s.enabled, s.min_record_min, s.comms_consent = True, minutes, False
     clock, apex = {"t": 1_800_000_000.0}, {"on": False}
     ui, obs = ActivityUI(False), VideoOBS(s.folder_path, real)
@@ -5020,6 +6451,151 @@ def test_apex_crash_events_read():
     assert stitch.ended_in_game(str(TMP / "nothing.mp4"), None) is None
 
 
+def test_feed_ranked_kill_lines():
+    """Ranked kill lines (20 Nov 2026): the feed's right edge sits ~85 px in from the box (pubs ~55), so a line ending
+    there is captured; a line '[badge] killer [weapon] [badge] victim +N RP' reads killer = ours, victim = enemy (the
+    victim's badge is no squad-coloured name) with the victim's name shaped as on the same line before the RP showed;
+    a line with no weapon icon ('[Bleed Out]', an ability) that ends in '+N RP' with the victim's badge is our kill.
+    pcs_fights: one enemy line on one of us captured again lower in the feed counts once whatever its enemy name's
+    shape (read over the scenery), two of our knocks on different enemies still count twice."""
+    import numpy as np
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_hud as HUD
+    import pcs_ranked as R
+    import pcs_fights as F
+    from PIL import Image
+    rng = np.random.default_rng(5)
+    s = (rng.random((10, 18)) > 0.45).repeat(2, 0).repeat(3, 1)[:20, :54]
+    gun = np.pad((s * 255).astype(np.uint8), ((2, 2), (3, 3)))
+    f = TMP / "weapons_ranked.npz"
+    np.savez_compressed(f, alpha_gun=gun)
+    GREEN, ORANGE, WHITE = (70, 245, 80), (255, 165, 40), (235, 235, 235)
+
+    def digit(ch, w, h):
+        row = next(r for r in R._T["feedDigits"] if r[0] == ch)
+        a = np.array([int(c, 16) / 15.0 for c in row[1]], np.float32).reshape(18, 12)
+        return np.asarray(Image.fromarray((a * 255).astype(np.uint8)).resize((w, h), Image.BILINEAR)) / 255.0
+
+    def name(img, x, y, n, colour):                                  # stands in for a name: short strokes
+        for k in range(n):
+            img[y + (0 if k % 2 else 9):y + (11 if k % 2 else 20), x + 7 * k:x + 7 * k + 3] = colour
+        return x + 7 * n
+
+    def line(y, rp=None, weapon=True, badge=True, end=2384, killer=ORANGE, victim_n=12, arrow=False):
+        """Right-aligned at `end` (Ranked's edge). Left to right: killer, weapon (or '[Bleed Out]'), badge, victim, +N RP."""
+        img = np.full((1440, 2560, 3), 30, np.uint8)
+        x = end
+        if rp is not None:                                            # '+N RP' in green, as pcs_ranked reads it
+            x -= 14; img[y:y + 20, x:x + 14] = GREEN; x -= 17; img[y:y + 20, x:x + 14] = GREEN; x -= 10
+            for ch in reversed(str(rp)):
+                r = next(r for r in R._T["feedDigits"] if r[0] == ch); w = int(round((r[2] + r[3]) / 2)); x -= w
+                d = digit(ch, w, 20); reg = img[y:y + 20, x:x + w].astype(np.float32)
+                img[y:y + 20, x:x + w] = (reg * (1 - d[..., None]) + np.array(GREEN) * d[..., None]).astype(np.uint8); x -= 2
+            x -= 12; img[y + 9:y + 11, x:x + 10] = GREEN; img[y + 5:y + 15, x + 4:x + 6] = GREEN
+            x -= 12
+        x -= 7 * victim_n; name(img, x, y, victim_n, WHITE)
+        if badge:
+            T = R.BADGES["diamond"]; v = (T - T.min()) / (T.max() - T.min())
+            x -= 34; img[y - 4:y + 24, x:x + 28] = (40 + 200 * v[..., None] * np.array((0.45, 0.7, 1.0))).astype(np.uint8)
+        if arrow: x -= 30; img[y + 1:y + 19, x:x + 12] = (230, 40, 30)
+        if weapon:
+            x -= gun.shape[1] + 20; img[y - 2:y - 2 + gun.shape[0], x:x + gun.shape[1]] = gun[..., None]
+        else:                                                         # '[Bleed Out]': white words
+            x -= 100; name(img, x, y, 13, WHITE)
+        x -= 18 + 7 * 10; name(img, x, y, 10, killer)
+        return img
+
+    W = HUD.Weapons(str(f))
+    # 1. the Ranked edge: a plain kill line ending 86 px in from the box is captured (before: only with something
+    # bright in the last 60 px)
+    feed = HUD.Feed(W)
+    feed.read(line(300, badge=False), 10.0)
+    assert len(feed.lines) == 1 and feed.lines[0].get("event") == "kill", feed.lines
+    plain = feed.lines[0]
+    assert plain["killer"]["side"] == "squad" and plain["victim"] == {"side": "other"}, plain
+    # 2. the same kill once its RP shows: badge + '+7 RP' around the victim's name
+    feed = HUD.Feed(W)
+    feed.read(line(300, rp=7), 20.0)
+    L = feed.lines[0]
+    assert L["event"] == "kill" and L["rp"] == 7 and L["marker"] == "rank", L
+    assert L["killer"]["side"] == "squad" and L["killer"]["color"] == "orange" and L["victim"] == {"side": "other"}, L
+    assert HUD._same_sig(L["victimSig"], plain["victimSig"]), (L["victimSig"], plain["victimSig"])
+    # 3. no weapon icon ('[Bleed Out]'), '+5 RP' and the victim's badge: our kill, killer's colour read
+    feed = HUD.Feed(W)
+    feed.read(line(300, rp=5, weapon=False), 30.0)
+    B = feed.lines[0]
+    assert B["event"] == "kill" and B["rp"] == 5 and "weapon" not in B, B
+    assert B["killer"]["side"] == "squad" and B["killer"]["color"] == "orange" and B["victim"] == {"side": "other"}, B
+    # ... but a white line with no RP and no weapon is no kill, and without the icons file nothing changes
+    feed = HUD.Feed(W)
+    feed.read(line(300, weapon=False, badge=False, killer=WHITE), 40.0)
+    assert "event" not in feed.lines[0], feed.lines[0]
+    feed = HUD.Feed(HUD.Weapons(str(TMP / "no-such-file.npz")))
+    feed.read(line(300, rp=5, weapon=False), 50.0)
+    assert set(feed.lines[0]) == {"t", "y", "jpg"}, feed.lines[0]
+
+    # pcs_fights: captures of one line as the feed scrolls
+    sq = lambda hue: {"side": "squad", "hue": hue}
+    other = {"side": "other"}
+    ln = lambda t, ev, k, v, ks=None, vs=None, y=290, **kw: dict({"t": float(t), "event": ev, "weapon": "r301", "killer": k,
+                                                                  "victim": v, "killerSig": ks, "victimSig": vs, "y": y}, **kw)
+    squad = [(1, 40, True), (2, 77, False), (3, 179, False)]
+    a, b, c = "fda1ef95a129c5e12975edef95a16bf5a129", "0000000020c5e000f7f0007fe600f7c00000", "5fc0007fdf1fffdf9fafcfff0fdd1f0fc000"
+    # one knock on us, captured at 290, 416 and 457 with three unlike enemy-name shapes (17 Nov 6526 / 6528 / 6532)
+    on_us = [ln(100, "knock", other, sq(40), ks=a, y=290), ln(102, "knock", other, sq(40), ks=b, y=416),
+             ln(106, "knock", other, sq(40), ks=c, y=457)]
+    assert len(F.squad_lines(on_us, 0, 900, squad)) == 1
+    # two of our knocks on two enemies with one weapon, the second first captured lower: both count
+    v1, v2 = "f0" * 18, "0f" * 18                                  # two names: 144 points apart
+    ours = [ln(200, "knock", sq(77), other, vs=v1, y=290), ln(203, "knock", sq(77), other, vs=v2, y=330)]
+    assert len(F.squad_lines(ours, 0, 900, squad)) == 2
+    # a '+N RP' kill line whose killer name was cut off (no colour) is ours; captured twice it counts once
+    rp = [ln(300, "kill", {"side": "squad"}, other, vs=v1, y=290, rp=12, marker="rank", weapon=None),
+          ln(302, "kill", {"side": "squad"}, other, vs=v1, y=330, rp=12, marker="rank", weapon=None)]
+    assert len(F.squad_lines(rp, 0, 900, squad)) == 1
+    # a coloured name in none of our colours and no RP is still not ours
+    assert F.squad_lines([ln(400, "kill", sq(220), other, vs=v1)], 0, 900, squad) == []
+
+
+def test_feed_name_colour_vs_background():
+    """Kill-feed names (21 Nov 2026): the feed's plate is see-through, so on a bright orange / yellow / red / blue screen
+    the background between white letters passed the colour test and outnumbered them: an enemy read as our squad (about
+    1 in 30 new Ranked kill lines). The game draws a name white or in its squad colour, never both: a word with white
+    letters gets no side. Squad names, also pale ones on a light plate or on a red screen, stay ours."""
+    import numpy as np
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_hud as HUD
+
+    def seg(bg, ink, n=10):
+        """33 rows like kill_parts' slice; n letters (3 px strokes, rows 8..26) from x 4 in `ink` on `bg`."""
+        a = np.zeros((33, 80, 3), np.int16) + np.array(bg, np.int16)
+        for k in range(n):
+            a[8 if k % 2 else 12:27, 4 + 7 * k:7 + 7 * k] = ink
+        return a
+
+    def side(a):
+        white, red, col, gold = HUD._feed_masks(a)
+        r = HUD._gap_runs((white | col).sum(0) >= 2, 9)[0]
+        old_squad = int(col[:, r[0]:r[1]].sum()) > 0.6 * int((white | col)[:, r[0]:r[1]].sum())   # the rule before
+        return HUD._name(a, white, col, r), old_squad
+
+    WHITE = (240, 240, 240)
+    # white enemy names on bright screens: the colour between the letters outnumbers them (read as ours before)
+    for bg in ((235, 150, 45), (200, 112, 100), (125, 178, 216), (170, 100, 190)):     # orange, red, blue, purple
+        got, old = side(seg(bg, WHITE))
+        assert old and got is None, (bg, got)
+    # our orange name on a dark olive plate (7 Nov 6427, a teammate with +8 RP a second later): still ours
+    got, _ = side(seg((70, 62, 30), (235, 160, 45)))
+    assert got and got["side"] == "squad" and got["color"] == "orange", got
+    # our green name on a red screen, and a pale green name on a light plate (firing range, 7 Nov): still ours
+    for bg, ink in (((200, 40, 35), (150, 215, 60)), ((150, 160, 120), (150, 171, 51))):
+        got, _ = side(seg(bg, ink))
+        assert got and got["side"] == "squad" and got["color"] == "green", (bg, got)
+    # white name on a dark plate: an enemy, as before
+    got, _ = side(seg((40, 40, 45), WHITE))
+    assert got == {"side": "other"}, got
+
+
 def test_ranked_rp_and_badges():
     """Ranked: the green '+N RP' at the end of our kill lines (and Team Eliminated / Previous Kill Points lines), the
     victim's rank badge, and the game's RP counter under the rank emblem. Digits are drawn from the table's own shapes."""
@@ -5146,7 +6722,7 @@ def test_server_scan_light_copy_and_clips_give_the_same_frames():
     import numpy as np
     import pcs_hud
     from pcs_recorder import serverscan
-    folder = TMP / f"ss-{time.time_ns()}"
+    folder = TMP / f"ss-{_uniq()}"
     folder.mkdir()
     v = _ss_video(folder)
     light = folder / "light" / v.name
@@ -5231,6 +6807,12 @@ def _ss_patch(serverscan, **kw):
     return undo
 
 
+def _SS_RANKED(video):
+    """The mode probe's answer for a recording of ranked games only (sent to the server)."""
+    return {"send": True, "why": "only scrim and ranked games", "stretches": [{"t0": 100.0, "verdict": "ok",
+            "signs": ["ranked", "game"]}], "firingRange": False, "frames": 20, "seconds": 0.1}
+
+
 def _ss_run(runs):
     def run(cmd, timeout=900):
         runs.append(cmd)
@@ -5241,7 +6823,7 @@ def _ss_run(runs):
 def test_server_scan_round_trip_with_clips():
     import json
     from pcs_recorder import serverscan
-    folder = TMP / f"ssr-{time.time_ns()}"
+    folder = TMP / f"ssr-{_uniq()}"
     folder.mkdir()
     v = folder / "Apex Legends_2026.11.15-17.09.mp4"
     v.write_bytes(b"x" * 1000)
@@ -5250,7 +6832,8 @@ def test_server_scan_round_trip_with_clips():
     fake = _FakeHubForScan(files)
     runs = []
     undo = _ss_patch(serverscan, request=fake.request, send_in_parts=fake.send_in_parts, _run=_ss_run(runs),
-                     media_duration=lambda p: 3213.683, chunks_for=lambda t: 8, scanner_version=lambda: "9.9.9")
+                     media_duration=lambda p: 3213.683, chunks_for=lambda t: 8, scanner_version=lambda: "9.9.9",
+                     probe_modes=_SS_RANKED)
     try:
         got = serverscan.ServerScan(str(v), str(out), "http://hub", say=lambda m: None, sleep=lambda s: None).run()
     finally:
@@ -5271,7 +6854,7 @@ def test_server_scan_falls_back_to_this_pc():
     """Off, no hub, worker off on the hub, an old hub or a bug: None, and the app scans here."""
     import json
     from pcs_recorder import hub, serverscan, settings as st
-    folder = TMP / f"ssf-{time.time_ns()}"
+    folder = TMP / f"ssf-{_uniq()}"
     folder.mkdir()
     v = folder / "rec.mp4"
     v.write_bytes(b"x")
@@ -5280,7 +6863,7 @@ def test_server_scan_falls_back_to_this_pc():
     def off(*a, **k):
         raise hub.HubError("the team hub answered 409: off", "http", 409, code="server_scan_off")
     undo = _ss_patch(serverscan, send_in_parts=off, _run=_ss_run([]), media_duration=lambda p: 60.0,
-                     chunks_for=lambda t: 1, scanner_version=lambda: "9.9.9")
+                     chunks_for=lambda t: 1, scanner_version=lambda: "9.9.9", probe_modes=_SS_RANKED)
     try:
         st.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
         st.SETTINGS_FILE.write_text(json.dumps({"hub_url": "http://hub", "server_scan": False}), encoding="utf-8")
@@ -5313,7 +6896,7 @@ def test_server_scan_picks_up_its_job_after_a_stop():
     """Stopped while Apex ran: the next try asks the hub for the same job instead of sending the recording again."""
     import json
     from pcs_recorder import serverscan
-    folder = TMP / f"ssp-{time.time_ns()}"
+    folder = TMP / f"ssp-{_uniq()}"
     folder.mkdir()
     v = folder / "rec.mp4"
     v.write_bytes(b"x")
@@ -5329,6 +6912,234 @@ def test_server_scan_picks_up_its_job_after_a_stop():
         undo()
     assert [p.name for p in got] == ["rec.scan.json"]
     assert not [c for c in fake.calls if c[0] == "upload"]
+
+
+def test_server_scan_only_scrim_and_ranked():
+    """Coach, 5 Dec 2026 (question 100): "scan on the pc first for the gamemode, isolate the scrim and ranked games,
+    disregard everything else for the server". This PC reads the modes first (pcs_scan.mode_probe); anything but
+    scrim / ranked games only (pubs, Wildcard, another playlist, a game it can't name, no game, a probe that fails)
+    is scanned here and nothing is made or sent. The answer is kept for the same file. Coach, 6 Dec 2026 (decision
+    120): Firing Range time is allowed (his ranked sessions start with a warm-up there): it counts neither way."""
+    import json
+    from pcs_recorder import serverscan
+    SCAN = _scanner()
+    import pcs_hud as HUD
+    pubs, wild, other = "0x3917D11A174C728A", "0x89ACA90DA52C6EF4", "0xCBE63EB0CA36D9A4"
+    names = {k: m for k, m, *_ in HUD.ModeEmblem.T}
+    assert names[pubs] == "pubs" and names[wild] == "wildcard" and names[other] is None    # the emblem table's names
+
+    def R(**kw):
+        r = {"start": [], "select": [], "banner": [], "drop": [], "ring": [], "rank": [], "emblem": [], "range": [], "frames": 1}
+        r.update(kw)
+        return r
+
+    def game(t0, n=60):                       # ring clock reads every 3 s from t0 + 200
+        return [t0 + 200 + 3 * i for i in range(n)]
+    ranked1 = dict(start=[1000.0, 1003.0, 1050.0], banner=[(1000.0, "ranked")], select=[1050.0])
+    v = SCAN.probe_verdict(R(ring=game(1000), **ranked1))
+    assert v["send"] and [s["verdict"] for s in v["stretches"]] == ["none", "ok"], v
+    # ranked by the RP panel alone (>= 20 % of the HUD reads)
+    rank = [(t, i % 4 == 0) for i, t in enumerate(game(1000))]
+    assert SCAN.probe_verdict(R(start=[1000.0], ring=game(1000), rank=rank))["send"]
+    assert not SCAN.probe_verdict(R(start=[1000.0], ring=game(1000), rank=[(t, False) for t in game(1000)]))["send"]
+    # scrim: the drop screen; an emblem we can't name next to it is ignored (as the scan's mode_seen)
+    em = [(1100.0 + 3 * i, other, None) for i in range(20)]
+    v = SCAN.probe_verdict(R(start=[1000.0], drop=[1000.0], ring=game(1000), emblem=em))
+    assert v["send"] and v["stretches"][1]["signs"] == ["drop", "other playlist", "game"], v
+    # ... but alone it is another playlist: not sent
+    v = SCAN.probe_verdict(R(start=[1000.0], ring=game(1000), emblem=em))
+    assert not v["send"] and v["stretches"][1]["verdict"] == "other" and "another playlist" in v["why"], v
+    # a ranked game, then a Wildcard game (emblem from 150 s before its loading screen): not sent
+    wc = [(5000.0 - 120 + 3 * i, wild, "wildcard") for i in range(100)]
+    v = SCAN.probe_verdict(R(start=[1000.0, 5000.0], ring=game(1000) + game(5000), emblem=wc, **{k: v for k, v in ranked1.items() if k != "start"}))
+    assert not v["send"] and [s["verdict"] for s in v["stretches"]] == ["none", "ok", "other"], v
+    # pubs by the banner word; a single stray emblem read is not enough to block
+    assert not SCAN.probe_verdict(R(start=[1000.0], banner=[(1000.0, "pubs")], ring=game(1000)))["send"]
+    one = [(1500.0, pubs, "pubs"), (1503.0, pubs, "pubs")]
+    assert SCAN.probe_verdict(R(ring=game(1000), emblem=one, **ranked1))["send"]
+    # a pubs emblem in a ranked stretch: a conflict, never sent
+    assert not SCAN.probe_verdict(R(ring=game(1000), emblem=[(1500.0 + 3 * i, pubs, "pubs") for i in range(5)], **ranked1))["send"]
+    # a game nothing names (unknown): not sent; lobby time without a game: no matter
+    v = SCAN.probe_verdict(R(start=[1000.0, 5000.0], ring=game(1000) + game(5000), banner=[(1000.0, "ranked")]))
+    assert not v["send"] and "could not be read" in v["why"] and v["stretches"][2]["verdict"] == "unknown", v
+    assert SCAN.probe_verdict(R(ring=game(1000) + [10.0, 13.0], **ranked1))["send"]          # 2 clock reads: no game
+    # Firing Range time (decision 120, 6 Dec 2026): allowed next to scrim / ranked games, and nothing read inside it
+    # counts (a ring clock or an unnamed emblem read there would otherwise make an 'unknown' / 'other' stretch)
+    fr = [float(t) for t in range(80, 870, 3)]
+    v = SCAN.probe_verdict(R(ring=game(1000), range=fr, **ranked1))
+    assert v["send"] and v["firingRange"] and v["why"] == "only scrim and ranked games", v
+    stray = dict(ring=[100.0 + 3 * i for i in range(40)] + game(1000), emblem=[(300.0 + 3 * i, other, None) for i in range(10)])
+    v = SCAN.probe_verdict(R(range=fr, **stray, **ranked1))
+    assert v["send"] and [s["verdict"] for s in v["stretches"]] == ["none", "ok"], v
+    v = SCAN.probe_verdict(R(**stray, **ranked1))                                  # the same reads outside a Firing Range
+    assert not v["send"], v
+    # ...but it never makes a send on its own: Firing Range only, or Firing Range + pubs / an unknown game, stay here
+    v = SCAN.probe_verdict(R(range=fr))
+    assert not v["send"] and v["why"] == "no scrim or ranked game found", v
+    v = SCAN.probe_verdict(R(start=[1000.0], banner=[(1000.0, "pubs")], ring=game(1000), range=fr))
+    assert not v["send"] and "pubs" in v["why"], v
+    v = SCAN.probe_verdict(R(start=[1000.0, 5000.0], ring=game(1000) + game(5000), banner=[(1000.0, "ranked")], range=fr))
+    assert not v["send"] and "could not be read" in v["why"], v
+    # nothing at all: not sent
+    v = SCAN.probe_verdict(R())
+    assert not v["send"] and v["why"] == "no scrim or ranked game found"
+    v = SCAN.probe_verdict(R(start=[50.0], banner=[(50.0, "ranked")]))      # a ranked loading screen, no game played
+    assert not v["send"] and v["why"] == "no scrim or ranked game found" and v["stretches"][1]["verdict"] == "ok", v
+    # the probe reads only one keyframe every 3 s: ffmpeg's select filter, the normal scan unchanged
+    assert PROBE_FILTER_OK(SCAN)
+
+    # the app: not sent = nothing made, nothing sent, scanned here; the answer kept for the same file
+    folder = TMP / f"ssm-{_uniq()}"
+    folder.mkdir()
+    rec = folder / "rec.mp4"
+    rec.write_bytes(b"x" * 100)
+    fake = _FakeHubForScan({"rec.scan.json": b"{}"})
+    fake.status = "done"
+    runs, probes, said = [], [], []
+
+    def pubs_only(video):
+        probes.append(video)
+        return {"send": False, "why": "a game that is not scrim or ranked (pubs, Wildcard or another playlist)",
+                "stretches": [{"t0": 50.0, "verdict": "other", "signs": ["pubs", "game"]}], "seconds": 1.0}
+    undo = _ss_patch(serverscan, request=fake.request, send_in_parts=fake.send_in_parts, _run=_ss_run(runs),
+                     media_duration=lambda p: 60.0, chunks_for=lambda t: 1, scanner_version=lambda: "9.9.9")
+    try:
+        out = folder / "o1"
+        for _ in range(2):
+            try:
+                serverscan.ServerScan(str(rec), str(out), "http://hub", say=said.append, sleep=lambda s: None).run(pubs_only)
+                raise AssertionError("a pubs recording must not go to the server")
+            except serverscan.Fallback as e:
+                assert "not sent to the team server" in str(e) and "pubs" in str(e), e
+        assert len(probes) == 1 and runs == [] and fake.calls == [], (probes, runs, fake.calls)   # read once, nothing sent
+        assert json.loads((out / serverscan.STATE).read_text())["probe"]["send"] is False
+        assert any("game modes read on this PC" in m and "other (pubs game)" in m for m in said), said
+        rec.write_bytes(b"x" * 200)                                         # another file: read again
+        try:
+            serverscan.ServerScan(str(rec), str(out), "http://hub", say=said.append, sleep=lambda s: None).run(pubs_only)
+        except serverscan.Fallback:
+            pass
+        assert len(probes) == 2
+        # an answer kept by the first version of this rule ("Firing Range time") is read again (decision 120)
+        o5 = folder / "o5"; o5.mkdir()
+        (o5 / serverscan.STATE).write_text(json.dumps({"probe": {"send": False, "why": "Firing Range time",
+                                                                  "size": rec.stat().st_size}}), encoding="utf-8")
+        try:
+            serverscan.ServerScan(str(rec), str(o5), "http://hub", say=said.append, sleep=lambda s: None).run(pubs_only)
+        except serverscan.Fallback as e:
+            assert "pubs" in str(e), e
+        assert len(probes) == 3
+
+        def broken(video):
+            raise RuntimeError("ffmpeg stopped")
+        try:
+            serverscan.ServerScan(str(rec), str(folder / "o2"), "http://hub", say=said.append, sleep=lambda s: None).run(broken)
+            raise AssertionError("a failed probe must not send")
+        except serverscan.Fallback as e:
+            assert "couldn't read the game modes first" in str(e)
+        assert runs == [] and fake.calls == []
+        # scrim / ranked only: sent as before
+        got = serverscan.ServerScan(str(rec), str(folder / "o3"), "http://hub", say=said.append, sleep=lambda s: None).run(_SS_RANKED)
+        assert [p.name for p in got] == ["rec.scan.json"] and [c[0] for c in fake.calls][:1] == ["upload"] and len(runs) == 1
+        # serverscan.scan(): the reason said, None = this PC scans it
+        from pcs_recorder import settings as st
+        keep = st.SETTINGS_FILE.read_text(encoding="utf-8") if st.SETTINGS_FILE.exists() else None
+        try:
+            st.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            st.SETTINGS_FILE.write_text(json.dumps({"hub_url": "http://hub", "server_scan": True}), encoding="utf-8")
+            said.clear()
+            assert serverscan.scan(str(rec), str(folder / "o4"), say=said.append, probe=pubs_only) is None
+            assert "only scrim and ranked games are sent" in said[0] and "Scanning on this PC" in said[-1], said
+        finally:
+            if keep is None:
+                st.SETTINGS_FILE.unlink(missing_ok=True)
+            else:
+                st.SETTINGS_FILE.write_text(keep, encoding="utf-8")
+    finally:
+        undo()
+
+
+def PROBE_FILTER_OK(SCAN):
+    """keyframes(every=3): the select filter first in the chain, before any format change; every=0: as before."""
+    import inspect
+    src = inspect.getsource(SCAN.keyframes)
+    return "select='isnan(prev_selected_t)+gte(t-prev_selected_t," in src and "if every > 0 else ''" in src
+
+
+def test_hub_told_of_wildcard_label():
+    """Coach, 5 Dec 2026 (answer 101): a recording labelled Wildcard by hand after its scan leaves the hub's pages
+    (hub `PUT /api/scans/<id>/label {"label": "wildcard" | null}`). The app finds its own newest scan of that recording,
+    tells the hub, keeps the change while the hub can't be reached (1, 2, 4, 8, then 15 min), quietly gives up on an
+    older hub (404 / 405), asks again later when the scan isn't on the hub yet, and drops it after 7 days."""
+    from pcs_recorder import hub, hublabels as HL
+    assert HL.told("ranked", "wildcard") == (True, "wildcard") and HL.told(None, "wildcard") == (True, "wildcard")
+    assert HL.told("wildcard", None) == (True, None) and HL.told("wildcard", "scrims") == (True, None)
+    assert HL.told("ranked", "pubs") == (False, None) and HL.told("wildcard", "wildcard") == (False, None)
+    HL.FILE.unlink(missing_ok=True)
+
+    class R:
+        def __init__(self, code, data=None):
+            self.status_code, self._d, self.headers = code, data, {}
+
+        def json(self):
+            return self._d
+    rows = [{"id": 5, "kind": "scan", "recording": "Apex Legends_x", "uploader": "Moe"},
+            {"id": 9, "kind": "scan", "recording": "Apex Legends_x", "uploader": "moe "},      # newer scan, same player
+            {"id": 12, "kind": "scan", "recording": "Apex Legends_x", "uploader": "Zed"},      # a teammate's
+            {"id": 13, "kind": "feed", "recording": "Apex Legends_x", "uploader": "Moe"},
+            {"id": 14, "kind": "scan", "recording": "Apex Legends_y", "uploader": "Moe"}]
+    calls = []
+
+    def req(put_code=200):
+        def request(url, method, path, **kw):
+            calls.append((method, path, kw.get("json")))
+            return R(200, rows) if method == "GET" else R(put_code, {"scan_id": 9})
+        return request
+    assert HL.scan_id("http://h", "Moe", "Apex Legends_x", req()) == 9
+    assert HL.scan_id("http://h", "Moe", "Apex Legends_z", req()) is None
+    calls.clear()
+    assert HL.send("http://h", "Moe", "Apex Legends_x", "wildcard", req()) == "done"
+    assert calls[-1] == ("PUT", "/api/scans/9/label", {"label": "wildcard"})
+    assert HL.send("http://h", "Moe", "Apex Legends_x", None, req())== "done" and calls[-1][2] == {"label": None}
+    assert HL.send("http://h", "Moe", "Apex Legends_x", None, req(404)) == "old"
+    assert HL.send("http://h", "Moe", "Apex Legends_x", None, req(405)) == "old"
+    assert HL.send("http://h", "Moe", "Apex Legends_z", None, req()) == "missing"
+    try:
+        HL.send("http://h", "Moe", "Apex Legends_x", None, req(500))
+        raise AssertionError("a hub error must raise")
+    except hub.HubError:
+        pass
+
+    # the queue: the latest change wins; due ones sent, the others wait their turn
+    HL.queue("C:/r/Apex Legends_x.mp4", "wildcard", now=1000.0)
+    HL.queue("C:/r/Apex Legends_y.mp4", "wildcard", now=1001.0)
+    HL.queue("C:/r/Apex Legends_x.mp4", None, now=1002.0)
+    assert {k: v["label"] for k, v in HL.pending().items()} == {"Apex Legends_x": None, "Apex Legends_y": "wildcard"}
+    assert HL.tick("", "Moe", now=1003.0, send_fn=lambda *a: "done") == []                 # no hub: nothing
+    out = []
+
+    def down(url, player, rec, label):
+        out.append(rec)
+        raise hub.HubError("no answer", "network")
+    assert HL.tick("http://h", "Moe", now=1003.0, send_fn=down) == [] and out == ["Apex Legends_y"]   # stops at once
+    e = HL.pending()["Apex Legends_y"]
+    assert e["fails"] == 1 and e["next"] == 1063.0
+    sent = []
+    ok = lambda url, player, rec, label: sent.append((rec, label)) or "done"
+    assert HL.tick("http://h", "Moe", now=1010.0, send_fn=ok) == ["Apex Legends_x"]          # y waits its minute
+    assert sent == [("Apex Legends_x", None)]
+    assert HL.tick("http://h", "Moe", now=1064.0, send_fn=lambda *a: "missing") == []       # not on the hub yet
+    assert HL.pending()["Apex Legends_y"]["next"] == 1064.0 + HL.BACKOFF[-1]
+    assert HL.tick("http://h", "Moe", now=1064.0 + 900, send_fn=lambda *a: "old") == ["Apex Legends_y"]   # old hub
+    assert HL.pending() == {}
+    HL.queue("C:/r/Apex Legends_y.mp4", "wildcard", now=0.0)
+    assert HL.tick("http://h", "Moe", now=HL.KEEP_S + 1.0, send_fn=lambda *a: 1 / 0) == ["Apex Legends_y"]   # too old
+    refused = lambda *a: (_ for _ in ()).throw(hub.HubError("key refused", "refused", 401))
+    HL.queue("C:/r/Apex Legends_y.mp4", "wildcard", now=10.0)
+    assert HL.tick("http://h", "Moe", now=20.0, send_fn=refused) == [] and HL.pending()["Apex Legends_y"]["fails"] == 0
+    HL.FILE.unlink(missing_ok=True)
+    src = (Path(__file__).resolve().parent.parent / "app" / "pcs_recorder" / "core.py").read_text(encoding="utf-8")
+    assert "hublabels.tick(self.s.hub_url, self.s.player)" in src.split("def _upload_round")[1].split("def ")[0]
 
 
 def test_server_scan_decoder_family_follows_this_pc():
@@ -5348,8 +7159,8 @@ def test_server_scan_decoder_family_follows_this_pc():
         if keep is not None:
             f.write_text(keep)
 def _check_settings(**kw):
-    kw = {"encoder": "av1_texture_amf", "comms_consent": True, **kw}
-    s = settings.Settings(folder=str(TMP / f"vids-{time.time_ns()}"), **kw)
+    kw = {"encoder": "av1_texture_amf", "comms_consent": True, "record_call": True, **kw}
+    s = settings.Settings(folder=str(TMP / f"vids-{_uniq()}"), **kw)
     return s.clamp()
 
 
@@ -5519,8 +7330,8 @@ def test_rec_check_at_apex_start():
     crash, s, sent = _crash_setup()
     try:
         retention.INDEX_FILE.unlink(missing_ok=True)
-        s.folder = str(TMP / f"vids-{time.time_ns()}")
-        s.comms_consent = True
+        s.folder = str(TMP / f"vids-{_uniq()}")
+        s.comms_consent = s.record_call = True
         apex = {"on": False}
         obs, ui = FakeOBS(s.folder_path), FakeUI(False)
         r = Recorder(s, obs, FakeHub(), ui, fake_scan, is_apex_running=lambda: apex["on"])
@@ -5557,7 +7368,7 @@ def test_rec_check_in_failed_start_report():
     crash, s, sent = _crash_setup()
     try:
         retention.INDEX_FILE.unlink(missing_ok=True)
-        s.folder = str(TMP / f"vids-{time.time_ns()}")
+        s.folder = str(TMP / f"vids-{_uniq()}")
         apex, now = {"on": False}, {"t": 1000.0}
         obs, ui = FakeOBS(s.folder_path), FakeUI(False)
         ui.lines = []
@@ -5717,9 +7528,9 @@ def test_rec_check_recordings_folder():
     from pcs_recorder import precheck as pc
     from pcs_recorder import obs as obsmod
     # write test: a missing folder is made (only that one), the test file removed
-    f = TMP / f"recf-{time.time_ns()}" / "My Apex VODs"
+    f = TMP / f"recf-{_uniq()}" / "My Apex VODs"
     assert pc.write_test(f) == "" and f.is_dir() and list(f.iterdir()) == []
-    blocker = TMP / f"afile-{time.time_ns()}"
+    blocker = TMP / f"afile-{_uniq()}"
     blocker.write_text("x")
     assert pc.write_test(blocker / "sub") == "create"
     # the items
@@ -5794,7 +7605,7 @@ def test_start_checks_the_folder_first():
     crash, s, sent = _crash_setup()
     try:
         retention.INDEX_FILE.unlink(missing_ok=True)
-        blocker = TMP / f"afile-{time.time_ns()}"
+        blocker = TMP / f"afile-{_uniq()}"
         blocker.write_text("x")
         s.folder = str(blocker / "My Apex VODs")                  # can't be made
         apex, now = {"on": False}, {"t": 1000.0}
@@ -5809,7 +7620,7 @@ def test_start_checks_the_folder_first():
         now["t"] += 31; r.tick()
         assert asked == []                                            # tried again (the app's own test), still no OBS
         # OBS couldn't open the file (Controlled folder access lets the app write, not OBS)
-        s.folder = str(TMP / f"vids-{time.time_ns()}")
+        s.folder = str(TMP / f"vids-{_uniq()}")
 
         def refused():
             raise obsmod.FolderError("Can't write to the recordings folder")
@@ -5818,7 +7629,7 @@ def test_start_checks_the_folder_first():
         assert len(asked) == 1 and r.start_retry_at == float("inf")
         now["t"] += 3600; r.tick()
         assert len(asked) == 1                                        # not again in this Apex session
-        s.folder = str(TMP / f"vids-{time.time_ns()}")                 # another folder chosen: at once
+        s.folder = str(TMP / f"vids-{_uniq()}")                 # another folder chosen: at once
         obs.start = lambda: setattr(obs, "rec", True)
         r.tick()
         assert len(asked) == 2 and obs.rec and r.status == "Recording Apex"
@@ -5826,6 +7637,98 @@ def test_start_checks_the_folder_first():
         assert len(sent) == 1, ascii([x.get("error") for x in sent])
     finally:
         _crash_teardown()
+
+
+def test_capture_fills_the_canvas():
+    """4:3 stretched (coach, 15 Dec 2026: the recording showed the picture cut off): the picture source is stretched over
+    the whole canvas (OBS bounds 'stretch', top left at 0, 0, no crop), right after it is made and again at every
+    recording start, for every capture choice. The canvas is the desktop's saved size, not the mode a game in
+    exclusive fullscreen switched the screen to."""
+    from pcs_recorder import obs as obsmod
+    from pcs_recorder import runtime
+    want = {"positionX": 0.0, "positionY": 0.0, "rotation": 0.0, "alignment": 5,
+            "boundsType": "OBS_BOUNDS_STRETCH", "boundsAlignment": 0, "boundsWidth": 2560.0, "boundsHeight": 1440.0,
+            "cropLeft": 0, "cropRight": 0, "cropTop": 0, "cropBottom": 0}
+    assert obsmod.canvas_transform(2560, 1440) == want
+
+    def prepared(capture, fail=False):
+        calls = []
+
+        class C:
+            def __getattr__(self, name):
+                def f(*a, **k):
+                    calls.append((name, a))
+                    if name == "get_scene_item_id":
+                        if fail:
+                            raise RuntimeError("no such item")
+                        return type("x", (), {"scene_item_id": 7})()
+                    if name == "get_scene_list":
+                        return type("x", (), {"scenes": []})()
+                    if name == "get_input_list":
+                        return type("x", (), {"inputs": []})()
+                    if name == "get_special_inputs":
+                        return type("x", (), {})()
+                return f
+        o = obsmod.OBS(settings.Settings(capture=capture))
+        o.c = C()
+        o.prepare(2560, 1440)
+        return o, calls
+    for capture in ("window", "game", "display"):
+        o, calls = prepared(capture)
+        names = [n for n, _ in calls]
+        made = next(i for i, (n, a) in enumerate(calls) if n == "create_input" and a[1] == obsmod.SOURCE)
+        fit = names.index("set_scene_item_transform")
+        assert fit > made, (capture, names)                          # fitted right after the source is made
+        assert calls[fit][1] == (obsmod.SCENE, 7, want), calls[fit]
+        assert calls[names.index("get_scene_item_id")][1] == (obsmod.SCENE, obsmod.SOURCE)
+        calls.clear()
+        assert o.fit_capture() is True and [n for n, _ in calls] == ["get_scene_item_id", "set_scene_item_transform"]
+    # OBS refusing never stops the setup or a recording
+    o, calls = prepared("window", fail=True)
+    assert "set_scene_item_transform" not in [n for n, _ in calls] and o.fit_capture() is False
+    assert obsmod.OBS(settings.Settings()).fit_capture() is False        # not prepared yet: nothing asked
+
+    # every recording start fits it again, before OBS starts recording
+    saved = (obsmod.newest_log, obsmod.log_size, obsmod.read_log)
+    obsmod.newest_log, obsmod.log_size, obsmod.read_log = lambda: None, lambda p=None: 0, lambda p=None, start=0: ""
+    try:
+        order = []
+
+        class O:
+            def fit_capture(self):
+                order.append("fit")
+                return True
+
+            def start(self):
+                order.append("start")
+
+            def recording(self):
+                return True
+        a = runtime.ObsAdapter(settings.Settings())
+        a.obs, a.ready = O(), True
+        a.start()
+        assert order == ["fit", "start"], order
+    finally:
+        obsmod.newest_log, obsmod.log_size, obsmod.read_log = saved
+
+    # canvas: the desktop's saved size wins over the size right now (Apex 4:3 in exclusive fullscreen = 1440 x 1080)
+    assert runtime.canvas_size((2560, 1440), (1440, 1080)) == (2560, 1440)
+    assert runtime.canvas_size((1920, 1080), (1728, 1080)) == (1920, 1080)
+    assert runtime.canvas_size((2560, 1440), (2560, 1440)) == (2560, 1440)    # 16:9: unchanged
+    assert runtime.canvas_size(None, (1920, 1080)) == (1920, 1080)
+    assert runtime.canvas_size((0, 0), (1920, 1080)) == (1920, 1080)
+    # desktop itself at 4:3 (driver stretch) on a 16:9 screen: 16:9 of the same height, else the next taller one
+    modes = [(1280, 960), (1440, 1080), (1920, 1080), (2560, 1440), (3840, 2160)]
+    assert runtime.canvas_size((1440, 1080), (1440, 1080), modes) == (1920, 1080)
+    assert runtime.canvas_size((1280, 960), (1280, 960), modes) == (1920, 1080)
+    assert runtime.canvas_size((1440, 1080), (1440, 1080), [(1024, 768), (1440, 1080)]) == (1440, 1080)  # 4:3 screen
+    assert runtime.canvas_size((2560, 1440), (2560, 1440), modes) == (2560, 1440)    # 16:9 desktop: never moved
+    assert runtime.canvas_size((1920, 1200), (1920, 1200), modes) == (1920, 1200)    # 16:10 screen: kept
+    if os.name == "nt":
+        d = runtime.desktop_mode()
+        assert d is None or (d[0] >= 640 and d[1] >= 360), d
+        w, h = runtime.screen_size()
+        assert w > 0 and h > 0
 
 
 def test_obs_start_failure_closes_obs():
@@ -6755,7 +8658,7 @@ def test_other_game_holds_heavy_work_apex_still_records():
     is uploaded; a running scan is stopped and goes on once the game closes. Apex is still recorded."""
     retention.INDEX_FILE.unlink(missing_ok=True)
     s = settings.load()
-    s.folder = str(TMP / f"vids-{time.time_ns()}")
+    s.folder = str(TMP / f"vids-{_uniq()}")
     s.enabled = True
     apex, other = {"on": False}, {"g": ""}
     hub, ui = FakeHub(), FakeUI(True)
@@ -6852,6 +8755,353 @@ def test_corner_messages_hidden_during_other_game():
         assert len(shown) == 1
     finally:
         games.DETECTOR.last = real
+
+
+def test_no_voice_track_on_youtube_or_server_copy_without_game_sound():
+    """"Game sound" off: the recording's first track is the voice app (teammates' voices). The YouTube video with
+    "Game only" gets silence, and the light copy for the team server gets no sound, never that track."""
+    import json
+    import shutil
+    import subprocess
+    from pcs_recorder import serverscan, youtube
+    # the arguments alone (no ffmpeg needed)
+    assert youtube.game_sound_maps(["game", "discord", "mic"], "game")[-1] == "0:a:0?"
+    assert youtube.game_sound_maps(["discord", "mic", "game"], "game")[-1] == "0:a:2?"
+    no_game = youtube.game_sound_maps(["discord", "mic"], "game")
+    assert "anullsrc" in " ".join(no_game) and not any(a.startswith("0:a") for a in no_game), no_game
+    assert "amix=inputs=3" in " ".join(youtube.game_sound_maps(["game", "discord", "mic"], "mix"))
+    folder = TMP / f"novoice-{_uniq()}"
+    folder.mkdir()
+    v = folder / "Apex Legends_v.mp4"
+    assert serverscan.game_track(str(v)) == 0                                  # no events file: as before
+    v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["discord", "mic"]}), encoding="utf-8")
+    assert serverscan.game_track(str(v)) is None
+    assert not any(a.startswith("0:a") for a in serverscan.light_cmd(str(v), folder / "l.mp4", None))
+    v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "mic"]}), encoding="utf-8")
+    assert serverscan.game_track(str(v)) == 0
+    if shutil.which("ffmpeg") is None:
+        print("  (no ffmpeg: files not built)")
+        return
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:d=4",
+                    "-f", "lavfi", "-i", "sine=440:d=4", "-f", "lavfi", "-i", "sine=880:d=4",
+                    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "mpeg4", "-g", "30", "-c:a", "aac",
+                    "-shortest", str(v)], check=True)
+
+    def loud(f):
+        out = subprocess.run(["ffmpeg", "-nostdin", "-i", str(f), "-map", "0:a:0", "-af", "volumedetect", "-f", "null",
+                              "-"], capture_output=True, text=True).stderr
+        return float(out.split("max_volume:")[1].split("dB")[0])
+
+    def streams(f):
+        return [x["codec_type"] for x in json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "json", str(f)],
+            capture_output=True, text=True).stdout)["streams"]]
+    out = folder / "yt.mp4"
+    youtube.build_video([str(v)], [["discord", "mic"]], "game", out)
+    assert streams(out) == ["video", "audio"] and loud(out) < -80, loud(out)   # silence, not the voice app
+    youtube.build_video([str(v)], [["game", "mic"]], "game", out)
+    assert loud(out) > -30                                                     # the game track as before
+    light = folder / "light" / v.name
+    light.parent.mkdir()
+    subprocess.run(serverscan.light_cmd(str(v), light, None), check=True)
+    assert streams(light) == ["video"]
+
+
+def test_game_sound_off_description_and_scan_sound_check():
+    """A recording without a game track: the YouTube description says it has no game sound (not "game only"), and
+    the scanner's sound check skips it instead of reading track 1 (the voice app)."""
+    import json
+    from pcs_recorder import youtube
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_audio
+    assert youtube.sound_line("game", [["game", "mic"]]) == "game only"
+    assert youtube.sound_line("game", [["discord", "mic"]]).startswith("no game sound")
+    assert youtube.sound_line("game", [["game"], ["discord", "mic"]]).startswith("game only (silent")
+    assert youtube.sound_line("mix", [["game", "discord", "mic"]]) == "game + team comms"
+    assert youtube.sound_line("game", None) == "game only"
+    # "Game + comms" without everyone's yes: game + the uploader's own mic (never the call)
+    assert youtube.sound_line("mic", [["game", "discord", "mic"]]) == "game + my mic"
+    assert youtube.sound_line("mic", None) == "game + my mic"
+    assert youtube.sound_line("mic", [["discord", "mic"]]) == "my mic only (game sound was off when recording)"
+    assert youtube.sound_line("mic", [["game", "mic"], ["discord", "mic"]]) == \
+        "game + my mic (my mic only where game sound was off when recording)"
+    assert youtube.sound_line("mic", [["discord"]]).startswith("no game sound")
+    assert youtube.sound_line("mic", [["game", "discord"]]) == "game only"                    # mic not recorded
+    folder = TMP / f"gso-{_uniq()}"
+    folder.mkdir()
+    v = folder / "Apex Legends_x.mp4"
+    assert pcs_audio.game_stream(str(v)) == 0                           # no events file: as before
+    ev = v.with_suffix(".events.json")
+    ev.write_text(json.dumps({"tracks": ["mic", "game"]}), encoding="utf-8")
+    assert pcs_audio.game_stream(str(v)) == 1
+    ev.write_text(json.dumps({"tracks": ["discord", "mic"]}), encoding="utf-8")
+    assert pcs_audio.game_stream(str(v)) is None
+    called = []
+    real = pcs_audio.load
+    pcs_audio.load = lambda *a, **k: called.append(1)
+    try:
+        r = pcs_audio.scan(str(v))
+    finally:
+        pcs_audio.load = real
+    assert called == [] and "skipped" in r["error"]
+
+
+def test_events_tracks_are_obs_layout_at_start():
+    """events.json `tracks` is the layout OBS recorded with (set when it started), not the settings at stop: a
+    change in Settings during the game must not shift the indices (the voice app sent as the player's mic, or taken
+    for the game sound on YouTube)."""
+    import json
+    for before, change, layout in (
+            ({"game_audio": True, "comms_consent": True, "discord_audio": True}, {"discord_audio": False},
+             ["game", "discord", "mic"]),                         # voice app turned off mid-game
+            ({"game_audio": False, "comms_consent": True, "discord_audio": True}, {"game_audio": True},
+             ["discord", "mic"])):                                # game sound turned on mid-game
+        retention.INDEX_FILE.unlink(missing_ok=True)
+        s = settings.load()
+        s.folder = str(TMP / f"vids-{_uniq()}")
+        s.enabled, s.mic_audio, s.record_call = True, True, True     # the call needs its own yes (#167)
+        for k, v in before.items():
+            setattr(s, k, v)
+        apex = {"on": False}
+        obs = FakeOBS(s.folder_path)
+        obs.tracks = list(layout)                                 # what the real Obs sets when it prepares OBS
+        r = Recorder(s, obs, FakeHub(), FakeUI(False), fake_scan, is_apex_running=lambda: apex["on"])
+        r._final_file = lambda p, wait_s=0: p
+        apex["on"] = True; r.tick()
+        for k, v in change.items():
+            setattr(s, k, v)
+        assert s.tracks() != layout
+        apex["on"] = False; r.tick()
+        e = list(r.idx.values())[0]
+        data = json.loads(Path(e.path).with_suffix(".events.json").read_text(encoding="utf-8"))
+        assert data["tracks"] == layout, (data, layout)
+        if "discord" in layout:
+            assert data["voice"] == "Discord"
+    # through the app's real adapter (runtime.ObsAdapter wraps obs.OBS): the voice app turned off while OBS starts
+    # (ensure_ready + start take up to ~50 s) must not change the layout OBS prepared with
+    import types
+    from pcs_recorder import runtime
+    retention.INDEX_FILE.unlink(missing_ok=True)
+    s = settings.load()
+    s.folder = str(TMP / f"vids-{_uniq()}")
+    s.enabled, s.game_audio, s.comms_consent, s.discord_audio, s.mic_audio = True, True, True, True, True
+    s.record_call = True                                  # the call needs its own yes (#167)
+    fake = FakeOBS(s.folder_path)
+    adapter = runtime.ObsAdapter.__new__(runtime.ObsAdapter)
+    adapter.s, adapter.obs, adapter.ready = s, types.SimpleNamespace(), False
+
+    def ready():
+        adapter.obs.tracks = s.tracks()              # what obs.OBS.prepare sets
+        s.discord_audio = False                      # the player switches the voice app off meanwhile
+    adapter.ensure_ready, adapter.start, adapter.stop = ready, fake.start, fake.stop
+    assert adapter.tracks is None
+    apex = {"on": False}
+    r = Recorder(s, adapter, FakeHub(), FakeUI(False), fake_scan, is_apex_running=lambda: apex["on"])
+    r._final_file = lambda p, wait_s=0: p
+    apex["on"] = True; r.tick()
+    assert adapter.tracks == ["game", "discord", "mic"] and s.tracks() == ["game", "mic"]
+    apex["on"] = False; r.tick()
+    e = list(r.idx.values())[0]
+    assert json.loads(Path(e.path).with_suffix(".events.json").read_text(encoding="utf-8"))["tracks"] == ["game", "discord", "mic"]
+    # an OBS without a layout (older stand-ins): the settings at the start, not at the stop
+    retention.INDEX_FILE.unlink(missing_ok=True)
+    s = settings.load()
+    s.folder = str(TMP / f"vids-{_uniq()}")
+    s.enabled, s.game_audio, s.comms_consent, s.discord_audio, s.mic_audio = True, True, True, True, True
+    s.record_call = True                                  # the call needs its own yes (#167)
+    apex = {"on": False}
+    r = Recorder(s, FakeOBS(s.folder_path), FakeHub(), FakeUI(False), fake_scan, is_apex_running=lambda: apex["on"])
+    r._final_file = lambda p, wait_s=0: p
+    apex["on"] = True; r.tick()
+    s.discord_audio = False
+    apex["on"] = False; r.tick()
+    e = list(r.idx.values())[0]
+    assert json.loads(Path(e.path).with_suffix(".events.json").read_text(encoding="utf-8"))["tracks"] == ["game", "discord", "mic"]
+
+
+def test_youtube_comms_need_everyones_yes():
+    """Coach's decision 1 (15 Dec 2026): "Game + comms" puts the voice call on YouTube only when the team hub says
+    every player of every game of the block said yes to it being recorded (GET /api/comms-consent: `all` for each
+    game), and the uploader too. Otherwise game + the uploader's own mic, never the voice app's track: one no, a
+    player who never answered, a game the hub doesn't know, an older hub (404) or the hub out of reach. The queue and
+    the video description say which one was used."""
+    import json
+    import shutil
+    import subprocess
+    from pcs_recorder import youtube as Y
+    # the ffmpeg arguments alone: "mic" = game + mic, never the voice app's track
+    for tr in (["game", "discord", "mic"], ["discord", "game", "mic"], ["mic", "discord", "game"]):
+        a = " ".join(Y.game_sound_maps(tr, "mic"))
+        assert "amix=inputs=2" in a and f"[0:a:{tr.index('discord')}]" not in a, (tr, a)
+        assert f"[0:a:{tr.index('game')}]" in a and f"[0:a:{tr.index('mic')}]" in a, (tr, a)
+    assert Y.game_sound_maps(["game", "discord"], "mic") == ["-map", "0:v:0", "-map", "0:a:0?"]      # no mic track
+    assert Y.game_sound_maps(["discord", "mic"], "mic") == ["-map", "0:v:0", "-map", "0:a:1?"]       # no game track
+    only_voice = Y.game_sound_maps(["discord"], "mic")
+    assert "anullsrc" in " ".join(only_voice) and not any(x.startswith("0:a") for x in only_voice)
+    # game keys of the block from the hub's timings: per recording (by file name), every scanned game needs one
+    doc = lambda f, who, gk: {"data": {"gameKey": gk, "uploadedBy": who, "recording": {"file": f, "jumpAt": 1.0}}}
+    rows = [doc("rec-a", "Moe", "g1"), doc("rec-a", "Moe", "g2"), doc("rec-b", "Moe", "g3"), doc("rec-a", "Zed", "z9"),
+            {"data": {"gameKey": "g4"}}, "junk"]
+    assert Y.game_keys(rows, ["rec-a", "rec-b"], [2, 1], "Moe") == ["g1", "g2", "g3"]       # Zed's same-named file: not ours
+    assert Y.game_keys(rows, ["rec-a", "rec-b"], [2, 2], "Moe") is None                     # a game not on the hub yet
+    assert Y.game_keys(rows, ["rec-c"], [0], "Moe") is None and Y.game_keys("bad", ["rec-a"], [1]) is None
+    assert Y.game_keys(rows, ["rec-a", "rec-b"], [2, 0], "Moe") is None                     # a recording without games
+    # the hub's answers
+    yes = lambda gk, *names: {"gameKey": gk, "players": [{"player": n, "record_call": True} for n in names], "all": True}
+    assert Y.comms_allowed([yes("g1", "Moe", "Zed"), yes("g2", "Moe")]) == (True, [])
+    one_no = {"gameKey": "g2", "players": [{"player": "Moe", "record_call": True}, {"player": "Kai", "record_call": False},
+                                           {"player": "Lu", "record_call": None}], "all": False}
+    assert Y.comms_allowed([yes("g1", "Moe"), one_no]) == (False, ["Kai", "Lu"])
+    assert Y.comms_allowed([yes("g1", "Moe"), None]) == (False, [])                          # unknown game
+    # the hub lists every player of the team in that game, both rosters (a sub from the other roster too)
+    team = {"gameKey": "g1", "players": [{"player": "Moe", "record_call": True}, {"player": "Zed", "record_call": True},
+                                          {"player": "Sub2", "record_call": None}], "all": False}
+    assert Y.comms_allowed([team]) == (False, ["Sub2"])
+    assert Y.comms_allowed([{**team, "all": True}]) == (False, ["Sub2"])                     # a listed no wins anyway
+    # squad members expected in the game but without timings: listed as missing (record_call null) -> no
+    gone = {"gameKey": "g1", "players": [{"player": "Moe", "record_call": True},
+                                         {"player": "Kai", "record_call": None, "missing": True}], "all": False}
+    assert Y.comms_allowed([gone]) == (False, ["Kai"])
+    assert Y.comms_allowed([{**gone, "all": True}]) == (False, ["Kai"])
+    assert Y.comms_allowed([{"gameKey": "g1", "players": [{"player": "Moe", "record_call": True, "missing": True}],
+                             "all": True}]) == (False, ["Moe"])                             # missing wins over a yes
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "missing": 1}])[0] is False                # a count of missing ones
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "expected": 3}])[0] is False               # more expected than listed
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "missing": 0, "expected": 1}]) == (True, [])
+    assert Y.comms_allowed([{"gameKey": "g1", "players": [], "all": True}]) == (False, [])   # empty list
+    for bad in ("x", [], {"players": "x", "all": True}, {"players": [None], "all": True},
+                {"players": [{"player": "Moe", "record_call": "yes"}], "all": True}):
+        assert Y.comms_allowed([bad])[0] is False, bad                                      # malformed: a no
+    assert Y.comms_allowed([]) == (False, [])
+    assert Y.comms_allowed([{"gameKey": "g1", "players": [], "all": True}]) == (False, [])   # nobody listed: not a yes
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "all": False}])[0] is False
+    # the uploader: a fake hub (timings + comms consent)
+    folder = TMP / f"ytcomms-{_uniq()}"
+    folder.mkdir()
+    idx = {}
+    for key in ("a", "b"):
+        v = folder / f"rec-{key}.mp4"
+        v.write_bytes(b"x")
+        v.with_suffix(".scan").mkdir()
+        (v.with_suffix(".scan") / (v.stem + ".scan.json")).write_text(json.dumps({"games": [{"map": "WE"}]}))
+        v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "discord", "mic"], "events": []}))
+        idx[key] = retention.Entry(path=str(v), started=time.time() - 3600, status="scanned")
+
+    class Rec:
+        current = None
+    rec = Rec()
+    rec.idx = idx
+    s = settings.Settings(player="Moe", folder=str(folder), yt_enabled=True, yt_wait_eec=False, yt_audio="mix",
+                          comms_consent=True, record_call=True, record_call_asked=True, hub_url="http://hub.test")
+    up = Y.Uploader(s, rec, FakeUI(), lambda: None, lambda: False)
+    hub_rows = [doc("rec-a", "Moe", "g1"), doc("rec-b", "Moe", "g2")]
+    answers = {"g1": (200, yes("g1", "Moe", "Zed")), "g2": (200, yes("g2", "Moe", "Zed"))}
+    asked, down = [], {"on": False}
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self.body = code, body
+
+        def json(self):
+            return self.body
+
+    def get_json(url, path, timeout=None):
+        if down["on"]:
+            raise Y.hub.HubError("down", "network")
+        assert path == "/api/db/timings"
+        return hub_rows
+
+    def request(url, method, path, timeout=None, **kw):
+        if down["on"]:
+            raise Y.hub.HubError("down", "network")
+        asked.append(path)
+        return R(*answers.get(path.split("gameKey=")[1], (404, {"error": "not_found"})))
+    real = (Y.hub.get_json, Y.hub.request, Y.hub.get_key)
+    Y.hub.get_json, Y.hub.request, Y.hub.get_key = get_json, request, lambda: "pcs_test"
+    try:
+        assert up.comms_sound(["a", "b"]) == {"mode": "mix", "missing": []}
+        assert asked == ["/api/comms-consent?gameKey=g1", "/api/comms-consent?gameKey=g2"]
+        answers["g2"] = (200, one_no)                                                  # one no, one never answered
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "players", "missing": ["Kai", "Lu"]}
+        answers["g2"] = (404, {"error": "not_found"})                                  # older hub / not ours
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "hub", "missing": []}
+        answers["g2"] = (200, yes("g2", "Moe"))
+        hub_rows.pop()                                                                 # rec-b's game not on the hub
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "nokey", "missing": []}
+        hub_rows.append(doc("rec-b", "Moe", "g2"))
+        down["on"] = True                                                              # hub out of reach
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "hub", "missing": []}
+        down["on"] = False
+        s.record_call = False                                                          # the uploader's own no
+        n = len(asked)
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "own", "missing": []} and len(asked) == n
+        s.record_call = True
+        assert up.comms_sound(["a", "b"])["mode"] == "mix"
+        # a recording of the block without a known game (failed scan, lobby only): the call can't be checked
+        scan_b = Path(idx["b"].path).with_suffix(".scan") / "rec-b.scan.json"
+        scan_b.write_text(json.dumps({"games": []}))
+        n = len(asked)
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "nogames", "missing": []} and len(asked) == n
+        scan_b.write_text(json.dumps({"games": [{"map": "WE"}]}))
+        # another roster's sub in the game, never answered: the fallback
+        answers["g1"] = (200, {"gameKey": "g1", "all": False, "players": [{"player": "Moe", "record_call": True},
+                                                                            {"player": "Sub2", "record_call": None}]})
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "players", "missing": ["Sub2"]}
+        # a squad member expected in the game without timings (hub lists him as missing), and an empty list
+        answers["g1"] = (200, {"gameKey": "g1", "all": False, "players": [{"player": "Moe", "record_call": True},
+                                                                            {"player": "Kai", "record_call": None,
+                                                                             "missing": True}]})
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "players", "missing": ["Kai"]}
+        answers["g1"] = (200, {"gameKey": "g1", "all": True, "players": []})
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "hub", "missing": []}
+        answers["g1"] = (200, yes("g1", "Moe", "Zed"))
+        # the queue shows it, the description says it
+        up.state["a"] = {"keys": ["a", "b"], "status": "done", "sound": {"mode": "mic", "why": "players", "missing": ["Kai"]}}
+        assert [b["sound"] for b in up.queue() if b["id"] == "a"] == [{"mode": "mic", "why": "players", "missing": ["Kai"]}]
+        for audio, words in (("mix", "Sound: game + team comms."), ("mic", "Sound: game + my mic."), ("game", "Sound: game only.")):
+            assert words in Y.describe(s, idx, ["a", "b"], [0.0, 10.0], audio=audio)[1], audio
+        # a whole upload: one no -> the video is built with "mic", the state keeps why
+        answers["g2"] = (200, one_no)
+        built = []
+        real_build = Y.build_video
+        Y.build_video = lambda paths, tracks, audio, out, pieces=None: (built.append(audio), Path(out).write_bytes(b"v"), None)[2]
+        real_dur = Y.duration
+        Y.duration = lambda p: 10.0
+        sent = []
+        up._send = lambda path, title, desc, privacy=None, kind=None: (sent.append(desc), "AbCdEfGhIjK")[1]
+        try:
+            up.state["a"] = {"keys": ["a", "b"]}
+            up._upload_block(["a", "b"])
+        finally:
+            Y.build_video, Y.duration = real_build, real_dur
+        st = up.state["a"]
+        assert st["status"] == "done" and built == ["mic"] and "Sound: game + my mic." in sent[0], (st, built)
+        assert st["sound"] == {"mode": "mic", "why": "players", "missing": ["Kai", "Lu"]}
+    finally:
+        Y.hub.get_json, Y.hub.request, Y.hub.get_key = real
+        Y.STATE_FILE.unlink(missing_ok=True)
+    js = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
+    assert "soundNote(b.sound)" in js and "t('comms: everyone agreed')" in js and "t('your mic only: {why}'" in js
+    assert "Guests in the call the hub can\\'t know about must agree too." in js
+    if shutil.which("ffmpeg") is None:
+        print("  (no ffmpeg: files not built)")
+        return
+    # the real file: game and mic silent, the voice app loud -> "mic" stays silent, "mix" carries the call
+    v = folder / "three.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:d=3",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-f", "lavfi", "-i", "sine=440:d=3",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a", "-map", "2:a",
+                    "-map", "3:a", "-c:v", "mpeg4", "-c:a", "aac", "-t", "3", str(v)], check=True)
+
+    def loud(f):
+        out = subprocess.run(["ffmpeg", "-nostdin", "-i", str(f), "-map", "0:a:0", "-af", "volumedetect", "-f", "null",
+                              "-"], capture_output=True, text=True).stderr
+        return float(out.split("max_volume:")[1].split("dB")[0])
+    out = folder / "yt.mp4"
+    Y.build_video([str(v)], [["game", "discord", "mic"]], "mic", out)
+    assert loud(out) < -80, loud(out)                                              # the call is not in it
+    Y.build_video([str(v)], [["game", "discord", "mic"]], "mix", out)
+    assert loud(out) > -30, loud(out)
 
 
 if __name__ == "__main__":

@@ -64,7 +64,7 @@ and tests your graphics card for a few seconds. From then on:
   everyone in it). Review plays each track with its own volume and mute. Your mic track is sent with the scan
   results for the comms review (can be turned off).
 - **Hotkeys while recording** (only active while Apex is recorded): Ctrl+Alt+M marks a moment for the review,
-  Ctrl+Alt+1/2/3 mute or unmute game / Discord / mic. A short beep confirms. All can be changed in Settings.
+  Ctrl+Alt+1/2/3 mute or unmute game / Discord / mic. A soft sound confirms (Settings: Off / Quiet / Normal). All can be changed in Settings.
 - **YouTube (optional)**: one video per scrim block per player, uploaded to the team channel (Settings → YouTube,
   sign in once and pick the team channel). Recordings less than 45 min apart are one block (an Apex restart
   mid-block stays one video); chapters for each game, marked moments in the description; unlisted or private;

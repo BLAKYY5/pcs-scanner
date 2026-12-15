@@ -215,10 +215,11 @@ function setupSteps() {
     hub: hubOk, hubName: last.ok && last.name ? last.name : '',
     // the choices: auto-record has a default (on for new installs); the two consent questions need an answer
     share: s.share_asked ? !!(s.share_tracks && s.comms_consent && s.send_mic && s.mic_audio) : null,
+    call: s.record_call_asked ? !!(s.record_call && s.comms_consent) : null,
     transcripts: s.transcript_asked ? !!s.transcript_consent : null,
   };
 }
-function choicesDone(st) { return st.share !== null && st.transcripts !== null; }
+function choicesDone(st) { return st.share !== null && st.call !== null && st.transcripts !== null; }
 function setupDone(st) { return st.name && st.hub && choicesDone(st); }
 /* a hub address is set: results go to the hub. Without one they stay on this PC (no Google Drive any more) */
 function hubSet() { const r = S && S.recorder; return !!(r && r.settings && r.settings.hub_url); }
@@ -257,9 +258,24 @@ function tailscaleHelp(ts) {
   if (ts === 'on') return t('Tailscale is on, but the hub doesn\'t answer. Ask your coach to share the hub with you in Tailscale.');
   return '';
 }
+const SHARE_HINT = t('Only if your team agreed that comms are recorded. Records your mic, sends it to your teammates, and gets theirs by itself while Apex is closed.');
+const CALL_HINT = t('Records everyone in the call. Yes only if everyone in your calls agreed, guests too: the team hub can\'t know about them.');
+function callChoiceHTML(st) {
+  return choiceHTML('call', t('Record the voice call (Discord / TeamSpeak)'), CALL_HINT, st.call, t('Yes'), t('No'));
+}
 function setupHTML() {
   const st = setupSteps(), r = S.recorder;
-  if (!r || setupHidden() || setupDone(st)) return '';
+  if (!r) return '';
+  // the voice call question is new (coach's decision 2, 15 Dec 2026: "split"): asked once, also when the setup was
+  // done or hidden before; until then the voice app is recorded as before
+  const rest = st.name && st.hub && st.share !== null && st.transcripts !== null;
+  if ((setupHidden() || rest) && st.call === null) {
+    return `<section class="card setup" id="setup"><div class="row between"><h2>${t('One new question')}</h2></div>
+      <ol class="steps"><li class="choices-step"><span class="num">1</span>
+        <div><b>${t('Your choices')}</b><small>${t('Recording the voice call is now its own choice, apart from sharing your mic. Until you answer, nothing changes.')}</small></div>
+        <div class="choices">${callChoiceHTML(st)}</div></li></ol></section>`;
+  }
+  if (setupHidden() || setupDone(st)) return '';
   const total = 3;
   const n = [st.name, st.hub, choicesDone(st)].filter(Boolean).length;
   const li = (done, busy, i, title, hint, act, msg) => `<li class="${done ? 'done' : busy ? 'busy' : ''}"><span class="num">${done ? '✓' : i}</span>
@@ -275,7 +291,8 @@ function setupHTML() {
         <div class="choices">
           ${langChoiceHTML()}
           ${choiceHTML('autorecord', t('Record Apex by itself'), t('On: every Apex session is recorded and scanned. Off: nothing is recorded.'), st.rec, t('On'), t('Off'), recPill)}
-          ${choiceHTML('share', t('Share mic tracks with my team'), t('Only if your team agreed that comms are recorded. Records your voice app and mic, sends your mic track to your teammates, and gets theirs by itself while Apex is closed.'), st.share, t('Yes'), t('No'))}
+          ${choiceHTML('share', t('Share my mic with my team'), SHARE_HINT, st.share, t('Yes'), t('No'))}
+          ${callChoiceHTML(st)}
           ${choiceHTML('transcripts', t('Comms transcripts'), TRANSCRIPT_HINT, st.transcripts, t('Yes'), t('No'))}
         </div></li>
       ${li(st.hub, false, 3, t('Join the team hub'), st.hub && S.iconsFromHub ? t('Weapon icons come from the hub: no team link needed.') : st.hub ? t('Your results go to the team hub.') : t('Paste the link your coach sent you. Until you join, your results stay on this PC.'),
@@ -431,7 +448,8 @@ function switchHTML(id, on, label, hint) {
 function gameChips(it) {
   const games = (it.scan && it.scan.games) || [];
   if (!it.scan) return '';
-  if (!games.length) return '<span class="faint" style="font-size:12px">' + t('no game found') + '</span>';
+  if (!games.length) return (it.scan.firingRange || []).length ? '<span class="chip" title="' + t('Training ground: left out of the scan') + '">' + t('Firing Range') + '</span>'
+    : '<span class="faint" style="font-size:12px">' + t('no game found') + '</span>';
   const n = {}; games.forEach(g => { n[g.map] = (n[g.map] || 0) + 1; });
   return Object.entries(n).map(([m, c]) => `<span class="chip">${esc(mapName(m))}${c > 1 ? ' ×' + c : ''}</span>`).join('');
 }
@@ -494,7 +512,7 @@ function drawList() {
       items.map(it => `<div class="recrow" data-id="${it.id}">
         <input type="checkbox" ${selected.has(it.id) ? 'checked' : ''} aria-label="${t('Select {name}', {name: esc(it.name)})}">
         <div style="min-width:0"><div class="name" title="${esc(it.path)}">${esc(it.name)}</div><div class="sub">${labelSelect(it.label, it.label_by_hand, 'data-label', it.label_why, it.label_source)}${gameChips(it)}${it.auto ? '<span class="faint" style="font-size:12px">' + t('auto-recorded') + '</span>' : ''}${hubNote(it)}</div></div>
-        <span class="c3 muted">${fmtDate(recTime(it))}</span><span class="c4 mono muted">${fmtGB(it.size)}</span><span class="c5">${it.nogame ? '<span class="pill warn" title="' + t('The scan found no game in it (menus, lobby): deleted first, and after the time set in Settings') + '">' + t('No game') + '</span>' : statusPill(it.status)}${ytPill(it)}</span>
+        <span class="c3 muted">${fmtDate(recTime(it))}</span><span class="c4 mono muted">${fmtGB(it.size)}</span><span class="c5">${it.nogame ? '<span class="pill warn" title="' + t('The scan found no game in it (menus, lobby, Firing Range): deleted first, and after the time set in Settings') + '">' + t('No game') + '</span>' : statusPill(it.status)}${ytPill(it)}</span>
         <div class="acts">${['scanning', 'waiting', 'recording'].includes(it.status) ? '' : !it.scan ? '<button class="btn small" data-a="scan">' + t('Scan') + '</button>' :
           `<button class="btn small ${it.status === 'failed' ? '' : 'ghost'}" data-a="rescan" title="${t('Scan this recording again')}">${t('Scan again')}</button>`}
           <a class="btn small ${it.scan ? 'brand' : ''}" href="#review/${it.id}">${t('Review')}</a>
@@ -568,16 +586,19 @@ async function scan(ids) {
 
 /* ------------------------------------------------------------------ review */
 const HEALN = {cell: 'Shield cell', battery: 'Shield battery', syringe: 'Syringe', medkit: 'Med kit', phoenix: 'Phoenix kit'};   // game items: English in every language
-const KIND = {select: ['S', t('Legend select')], drop: ['D', t('Drop map')], start: ['G', t('Game start')], jump: ['J', t('Jumped')], land: ['L', t('Landed')], ring: ['R', t('Ring')], ringclose: ['R', t('Ring')], feed: ['', t('Kill feed')], respawn: ['', t('Respawn')], knock: ['', t('Knocked')], mark: ['★', t('Your mark')], mute: ['', t('Mute')], fight: ['', t('Fight')], call: ['!', t('Loud call')], scanfight: ['', t('Fight')], ringout: ['', t('Outside the ring')], heal: ['', t('Heal')], ult: ['', t('Ultimate')], tac: ['', t('Tactical')], lowammo: ['', t('Low on ammo')], noheals: ['', t('Out of heals')]};
+const KIND = {select: ['S', t('Legend select')], drop: ['D', t('Drop map')], start: ['G', t('Game start')], jump: ['J', t('Jumped')], land: ['L', t('Landed')], ring: ['R', t('Ring')], ringclose: ['R', t('Ring')], feed: ['', t('Kill feed')], respawn: ['', t('Respawn')], knock: ['', t('Knocked')], mark: ['★', t('Your mark')], mute: ['', t('Mute')], fight: ['', t('Fight')], call: ['!', t('Loud call')], scanfight: ['', t('Fight')], ringout: ['', t('Outside the ring')], heal: ['', t('Heal')], ult: ['', t('Ultimate')], tac: ['', t('Tactical')], lowammo: ['', t('Low on ammo')], noheals: ['', t('Out of heals')], ringscan: ['', t('Ring scanned')], ringmiss: ['', t('Ring scanned')]};
 const TRACKN = {game: t('Game sound'), discord: t('Voice app'), mic: t('Microphone')};
 const VOICE_NAMES = {discord: 'Discord', teamspeak: 'TeamSpeak'};
+/* Settings → the voice call switch's hint: everyone in the call must agree, guests the hub can't know about too */
+function callHint(app) { return t('{app}\'s sound: everyone in the call. Everyone must agree, guests too: the team hub can\'t know about them.', {app}); }
 function voiceName(s) {          /* the voice app recorded on track 2, as the player calls it */
   if (s.voice_app === 'other') return (s.voice_exe || '').trim().replace(/\.exe$/i, '') || t('Voice app');
   return VOICE_NAMES[s.voice_app] || 'Discord';
 }
 /* ---- one game's header: mode, map, squad, the player's own numbers, squads left (scanner 1.10.8+; older scans show less) */
 const MODES = {ranked: 'Ranked', pubs: 'Pubs', wildcard: 'Wildcard', scrim: 'Scrim'};
-const LEGENDS = {madmaggie: 'Mad Maggie'};
+// scanner keys are the game's internal names: shown by their public names (others: key capitalised). Keys stay in data.
+const LEGENDS = {nova: 'Horizon', madmaggie: 'Mad Maggie', overdrive: 'Axle', dummie: 'Dummy (Firing Range)'};
 const legendName = l => l ? (LEGENDS[l] || l[0].toUpperCase() + l.slice(1)) : '?';
 function squadText(g) {
   const sq = ((g.select && g.select.squad) || []).slice().sort((a, b) => a.slot - b.slot);
@@ -604,8 +625,14 @@ function gameHeadHTML(g, i, total) {
   if (sq.length) parts.push(`<span class="gsquad">${sq.map(q => q.self ? `<b title="${t('You recorded this')}">${t('{legend} (you)', {legend: esc(legendName(q.legend))})}</b>` : esc(legendName(q.legend))).join(' · ')}</span>`);
   const own = g.own, sl = g.squadsLeft || [], stats = [];
   if (own) {
-    const v = (k, tip) => `<span class="gstat"${tip ? ` title="${esc(tip)}"` : ''}><small>${k[0].toUpperCase() + k.slice(1)}</small><b>${own[k] != null ? own[k] : '–'}</b></span>`;
-    stats.push(v('kills'), v('assists'), v('knocks'), v('damage', own.damageSingleRead ? t('Read once, at the very end of the game') : ''));
+    const v = (k, tip, label) => `<span class="gstat"${tip ? ` title="${esc(tip)}"` : ''}><small>${label || k[0].toUpperCase() + k.slice(1)}</small><b>${own[k] != null ? own[k] : '–'}</b></span>`;
+    // the strip's third number is "team assists" (squad kills the player did not take part in); older scans have it as
+    // 'participation' or only as 'knocks' (legacy name: this is team assists, not knocks), same number.
+    // Ranked only: pubs and scrims show no such plate, so no column there
+    stats.push(v('kills'), v('assists'));
+    const ta = ['teamAssists', 'participation', 'knocks'].find(k => own[k] != null);
+    if (ta) stats.push(v(ta, t("Ranked only: kills your squad made without you (no kill, no assist from you)"), t('Team assists')));
+    stats.push(v('damage', own.damageSingleRead ? t('Read once, at the very end of the game') : ''));
   }
   const lv = livesOf(g);
   if (lv) stats.push(`<span class="gstat" title="${t('Lives in this game: 1 + your respawns')}${lv.lives > 1 ? ' (' + t('{list} each', {list: lv.each.map(fmtT).join(', ')}) + ')' : ''}"><small>${t('Lives')}</small><b>${lv.lives}</b></span>`,
@@ -697,6 +724,8 @@ function buildEvents(d) {
       else if (a.kind === 'tactical') ev.push({t: a.t, k: 'tac', g: gi, title: t('Tactical used'), sub: who, laneOnly: true});
     });
     (g.ammoEvents || []).forEach(e => { const x = ammoEvent(e, gi); if (x) ev.push(x); });
+    // ring console scans (feed line "... revealed the next ring on map"): did the player open the map? (scanner)
+    (g.ringIntel || []).forEach(x => { if (x && typeof x.t === 'number') ev.push(...ringScanEvents(x, gi)); });
   });
   (d.marks || []).forEach(m => {
     if (m.kind === 'mark') ev.push({t: m.t, k: 'mark', title: t('Marked moment'), sub: t('hotkey pressed in game')});
@@ -774,6 +803,41 @@ function ringOutEvent(s, gi) {
   return {t: s.t0, t1: s.t1, k: 'ringout', g: gi, title: t('Outside the ring'),
           sub: [fmtT(Math.max(0, s.t1 - s.t0)), typeof s.damage === 'number' ? t('about {n} damage', {n: s.damage}) : ''].filter(Boolean).join(' · ')};
 }
+/* a ring console scan of the squad (scan games[].ringIntel: t, by self | mate, mapOpenAt, mapCheck): one 'Ring scanned'
+   event, and a miss for the coach when the recording player did not open the full map within RING_MAP_OPEN_S of it
+   (mapCheck 'notOpened'; dead or dying players are left alone). The window is 15 s since 5 Dec 2026 (coach, question
+   96; scanner pcs_ring.MAP_OPEN_S, to be refined from pro VOD timings); scans made with the earlier 20 s say 'opened'
+   for 15-20 s: judged again here from mapOpenAt. */
+const RING_MAP_OPEN_S = 15;
+function ringScanEvents(x, gi) {
+  const self = x.by === 'self' && !x.spectatedYou;
+  const by = self ? t('by you') : x.by ? t('by a teammate') : '';
+  const opened = typeof x.mapOpenAt === 'number' ? Math.max(0, x.mapOpenAt - x.t) : null;
+  const check = x.mapCheck === 'opened' && opened != null && opened > RING_MAP_OPEN_S ? 'notOpened' : x.mapCheck;
+  const map = check === 'opened' ? t('map opened after {time}', {time: fmtT(opened || 0)}) :
+    x.mapCheck === 'dead' ? t('you were dead') : x.mapCheck === 'died' ? t('you died just after') : '';
+  const out = [{t: x.t, k: 'ringscan', g: gi, title: t('Ring scanned'), sub: [by, map].filter(Boolean).join(' · '), scan: x}];
+  if (check === 'notOpened')
+    out.push({t: x.t, k: 'ringmiss', g: gi, title: t('Ring scanned · map not opened'),
+              sub: opened != null ? t('opened {time} later', {time: fmtT(opened)}) : t('not opened again in this game')});
+  return out;
+}
+/* the callout check (pcs_recorder.ringcalls, /api/ringcalls): a ring / zone word said by the one who scanned, from
+   the comms transcripts we may read (own; teammates' through the hub). Only a known "no" adds a miss. */
+async function ringCalls(d) {
+  if (!(d.games || []).some(g => (g.ringIntel || []).length)) return;
+  let r; try { r = await api('/api/ringcalls?id=' + encodeURIComponent(d.id)); } catch (e) { return; }
+  if (!RV || RV.d !== d || !r || !Array.isArray(r.games)) return;
+  r.games.forEach(gg => (gg.calls || []).forEach(c => {
+    const scan = RV.ev.find(e => e.k === 'ringscan' && e.g === gg.g && Math.abs(e.t - c.t) < 0.5);
+    if (c.called === true && scan) scan.sub = [scan.sub, t('called out: “{text}”', {text: c.text || ''})].filter(Boolean).join(' · ');
+    if (c.called === false)
+      RV.ev.push({t: c.t, k: 'ringmiss', g: gg.g, title: t('Ring scanned · not called out'),
+                  sub: c.by === 'self' ? t('no ring or zone word in your comms') : c.by === 'mate' ? t('no ring or zone word from your teammates') : t('no ring or zone word from the squad')});
+  }));
+  RV.ev.sort((a, b) => a.t - b.t);
+  drawTimeline(); drawSide();
+}
 /* one knock of the recording player (scan field ownKnocks): 'You were knocked', and whether he got up */
 function knockEvent(k, gi) {
   const long = typeof k.end === 'number' && k.end > k.t ? fmtT(k.end - k.t) : '';
@@ -824,7 +888,7 @@ async function renderReview(id) {
             ${commsOf(d).length ? '<div class="lane" id="laneC"><span class="lane-label">' + t('Your comms (text)') + '</span></div>' : ''}
           </div><div class="head-line" id="playhead" style="left:0"></div><div class="hover-time" id="hoverT" hidden></div></div>
           <div class="row between" style="margin-top:8px">
-            <div class="legend"><span><i style="background:#e6ad45"></i>${t('Game start')}</span><span><i style="background:#6aa0ff"></i>${t('Jump')}</span><span><i style="background:#5fd08f"></i>${t('Landing')}</span><span><i style="background:#c48bff"></i>${t('Ring')}</span><span><i style="background:var(--accent);border-radius:2px;width:4px"></i>${t('We knocked / killed')}</span><span><i style="background:#8a877f;border-radius:2px;width:4px"></i>${t('We went down')}</span><span><i class="respawn"></i>${t('Respawned')}</span><span><i style="background:#ffd60a"></i>${t('Highlight')}</span><span><i style="background:rgba(95,208,143,.45)"></i>${t('Fight won')}</span><span><i style="background:rgba(138,135,127,.5)"></i>${t('Fight lost')}</span><span><i style="background:rgba(224,98,58,.45)"></i>${t('Outside the ring')}</span><span><i style="background:#e6ad45;border-radius:2px"></i>${t('Loud game sound (likely fight)')}</span><span><i style="background:#6aa0ff"></i>${t('Loud call')}</span></div>
+            <div class="legend"><span><i style="background:#e6ad45"></i>${t('Game start')}</span><span><i style="background:#6aa0ff"></i>${t('Jump')}</span><span><i style="background:#5fd08f"></i>${t('Landing')}</span><span><i style="background:#c48bff"></i>${t('Ring')}</span><span><i style="background:var(--accent);border-radius:2px;width:4px"></i>${t('We knocked / killed')}</span><span><i style="background:#8a877f;border-radius:2px;width:4px"></i>${t('We went down')}</span><span><i class="respawn"></i>${t('Respawned')}</span><span><i style="background:#ffd60a"></i>${t('Highlight')}</span><span><i style="background:rgba(95,208,143,.45)"></i>${t('Fight won')}</span><span><i style="background:rgba(138,135,127,.5)"></i>${t('Fight lost')}</span><span><i style="background:rgba(224,98,58,.45)"></i>${t('Outside the ring')}</span><span><i style="background:#e6ad45;border-radius:2px"></i>${t('Loud game sound (likely fight)')}</span><span><i style="background:#6aa0ff"></i>${t('Loud call')}</span>${(d.games || []).some(g => (g.ringIntel || []).length) ? `<span><i class="ringscan"></i>${t('Ring scanned')}</span><span><i class="ringmiss"></i>${t('Ring scan missed')}</span>` : ''}</div>
             <div class="row"><select id="speed" style="width:auto;padding:4px 8px">${[0.25, 0.5, 1, 1.5, 2, 4].map(s => `<option value="${s}" ${s === 1 ? 'selected' : ''}>${s}×</option>`).join('')}</select>
               <button class="btn small" id="rvTheatre" title="${t('Video across the whole window (T)')}">${t('Theatre')}</button><button class="btn small" id="rvFull" title="${t('Full screen (F)')}">${t('Full screen')}</button></div>
           </div>
@@ -858,7 +922,8 @@ async function renderReview(id) {
   $('#rvTheatre').onclick = () => theatre(); theatre(theatreOn(), true);
   setupInk(v);
   loadNotes(d.id);
-  if (window.reviewExtras) reviewExtras(d, v);                          // session bookmarks, review talk (review-extras.js)
+  if (window.reviewExtras) reviewExtras(d, v);
+  ringCalls(d);                                                         // ring scans: called out? (comms transcripts)                          // session bookmarks, review talk (review-extras.js)
   if (window.minimapSetup) minimapSetup(d, v);                          // Map panel: your path on the game's minimap (minimap.js)
   if (window.clipSetup) clipSetup(d, v);                                // Clip for Discord (clip.js)
 }
@@ -894,7 +959,7 @@ function theatre(on, quiet) {
 }
 function dur() {
   if (RV.dur) return RV.dur;
-  const last = Math.max(0, ...RV.ev.map(e => e.t), ...RV.spans.map(s => s.to || 0));
+  const last = Math.max(0, ...RV.ev.map(e => e.t), ...RV.spans.map(s => s.to || 0), ...(RV.d.firingRange || []).map(r => r[1] || 0));
   return last ? last * 1.05 : 600;
 }
 function seek(t) {
@@ -905,7 +970,11 @@ const USEK = ['heal', 'ult', 'tac'], AMMOK = ['lowammo', 'noheals'];
 function drawTimeline() {
   if (!RV || !$('#laneG')) return;
   const D = dur(), pct = t => (t / D * 100).toFixed(3) + '%';
-  $('#laneG').innerHTML = '<span class="lane-label">' + t('Games') + '</span>' + (RV.spans.length ? RV.spans.map(s =>
+  const fr = RV.d.firingRange || [];
+  $('#laneG').innerHTML = '<span class="lane-label">' + t('Games') + '</span>' +
+    // Firing Range stretches (coach, 26 Nov 2026): a training ground, left out of the scan, never a game
+    fr.map(([a, b]) => `<div class="segm range" data-t="${a}" style="left:${pct(a)};width:calc(${pct(Math.max(1, b - a))})" title="${esc(t('Firing Range'))} · ${fmtT(a)}–${fmtT(b)} · ${esc(t('Training ground: left out of the scan'))}">${esc(t('Firing Range'))}</div>`).join('') +
+    (RV.spans.length || fr.length ? RV.spans.map(s =>
     `<div class="segm" data-t="${s.from}" style="left:${pct(s.from)};width:calc(${pct(Math.max(1, s.to - s.from))})" title="${esc(mapName(s.map))} · ${fmtT(s.from)}–${fmtT(s.to)}">${esc(mapName(s.map))}${s.mode ? ' · ' + esc(s.mode) : ''}</div>`).join('') :
     `<span class="faint" style="position:absolute;left:8px;top:4px;font-size:12px">${RV.d.scan ? t('No game found in this recording') : t('Not scanned yet: scan it to see games and events here')}</span>`) +
     // small ticks under the games where the "squads left" count went down (tooltip: the count)
@@ -913,8 +982,11 @@ function drawTimeline() {
       `<i class="sqt" data-t="${at}" style="left:${pct(at)}" title="${fmtT(at)} · ${n === 1 ? t('1 squad left') : t('{n} squads left', {n})}"></i>`).join('')).join('');
   $('#laneE').innerHTML = `<span class="lane-label">${[t('Start · jump · landing · rings'), RV.ev.some(e => USEK.includes(e.k)) ? t('heals · abilities') : '', RV.ev.some(e => AMMOK.includes(e.k)) ? t('ammo') : ''].filter(Boolean).join(' · ')}</span>` + RV.ev.filter(e => e.k === 'ringout').map(e =>
     `<div class="ringout" data-t="${e.t}" style="left:${pct(e.t)};width:${pct(Math.max(1, e.t1 - e.t))}" title="${fmtT(e.t)} · ${esc(e.title)} · ${esc(e.sub)}"></div>`).join('') +
-    RV.ev.filter(e => !['feed', 'respawn', 'knock', 'mark', 'mute', 'fight', 'call', 'scanfight', 'ringout'].includes(e.k)).map(e =>
-    `<button class="mk ${e.k}${e.after ? ' after' : ''}" data-t="${e.t}" style="left:${pct(e.t)}" title="${fmtT(e.t)} · ${esc(e.title)}${e.sub ? ' · ' + esc(e.tip || e.sub) : ''}">${KIND[e.k][0]}</button>`).join('');
+    RV.ev.filter(e => !['feed', 'respawn', 'knock', 'mark', 'mute', 'fight', 'call', 'scanfight', 'ringout', 'ringscan', 'ringmiss'].includes(e.k)).map(e =>
+    `<button class="mk ${e.k}${e.after ? ' after' : ''}" data-t="${e.t}" style="left:${pct(e.t)}" title="${fmtT(e.t)} · ${esc(e.title)}${e.sub ? ' · ' + esc(e.tip || e.sub) : ''}">${KIND[e.k][0]}</button>`).join('') +
+    // ring console scans: a green tick with a round head; a miss (map not opened / not called out): orange, square head
+    RV.ev.filter(e => e.k === 'ringscan' || e.k === 'ringmiss').map(e =>
+    `<div class="tick ${e.k}" data-t="${e.t}" style="left:${pct(e.t)}" title="${fmtT(e.t)} · ${esc(e.title)}${e.sub ? ' · ' + esc(e.sub) : ''}"></div>`).join('');
   const lm = $('#laneM');
   if (lm) {
     const marks = RV.d.marks || [], spans = [], open = {};
@@ -976,7 +1048,7 @@ function drawSide() {
     RV.ev.forEach((e, i) => {
       if (e.g != null && e.g !== g) { g = e.g; const sp = RV.spans[g]; html += `<div class="gamehead">${t('Game {n} · {map}', {n: g + 1, map: esc(mapName(sp.map))})}</div>`; }
       if (e.laneOnly) return;
-      const col = e.lost ? '#8a877f' : {select: '#e6ad45', start: '#e6ad45', drop: '#e6ad45', jump: '#6aa0ff', land: '#5fd08f', ring: '#c48bff', ringclose: '#8f5ee0', feed: 'var(--accent)', respawn: 'var(--respawn)', mark: '#f1efea', mute: '#6d6a63', fight: '#e6ad45', call: '#6aa0ff', scanfight: e.result === 'won' ? '#5fd08f' : '#e6ad45', ringout: '#e0623a', heal: '#5fd0c8', ult: '#4aa3ff', tac: '#9db8d9', lowammo: '#e6ad45', noheals: '#e0623a'}[e.k];
+      const col = e.lost ? '#8a877f' : {select: '#e6ad45', start: '#e6ad45', drop: '#e6ad45', jump: '#6aa0ff', land: '#5fd08f', ring: '#c48bff', ringclose: '#8f5ee0', feed: 'var(--accent)', respawn: 'var(--respawn)', mark: '#f1efea', mute: '#6d6a63', fight: '#e6ad45', call: '#6aa0ff', scanfight: e.result === 'won' ? '#5fd08f' : '#e6ad45', ringout: '#e0623a', heal: '#5fd0c8', ult: '#4aa3ff', tac: '#9db8d9', lowammo: '#e6ad45', noheals: '#e0623a', ringscan: '#7ed957', ringmiss: '#f08a3c'}[e.k];
       html += `<div class="ev${e.k === 'respawn' ? ' respawn' : ''}" data-i="${i}" data-t="${e.t}"><time>${fmtT(e.t)}</time><i style="background:${col}"></i><span><b>${esc(e.title)}</b>${e.sub ? `<small${e.tip ? ` title="${esc(e.tip)}"` : ''}>${esc(e.sub)}</small>` : ''}</span></div>`;
     });
     body.innerHTML = html || '<div class="empty">' + t('No events found.') + '</div>';
@@ -1095,7 +1167,12 @@ function drawSeen(at) {
   const games = RV.d.games, spans = RV.spans;
   let gi = -1;
   spans.forEach((sp, i) => { if (at >= sp.from - 5 && at <= sp.to + 5) gi = i; });
-  if (gi < 0) { o.innerHTML = '<b>' + t('Lobby / menus') + '</b><span>' + t('No game on screen') + '</span>'; return; }
+  if (gi < 0) {
+    const inRange = (RV.d.firingRange || []).some(([a, b]) => at >= a - 5 && at <= b + 5);
+    o.innerHTML = inRange ? '<b>' + t('Firing Range') + '</b><span>' + t('Training ground: left out of the scan') + '</span>'
+      : '<b>' + t('Lobby / menus') + '</b><span>' + t('No game on screen') + '</span>';
+    return;
+  }
   const g = games[gi], L = g.landing || {};
   // the scanner's reading for this second (at most 3 s old)
   let s = null;
@@ -1621,7 +1698,7 @@ function renderSettings() {
         <label class="field wide"><span>${t('Hub address')}</span><input id="f-hub_url" type="url" value="${esc(s.hub_url)}" placeholder="http://pcs-hub:8420"><small>${t('From your coach. Your results go here. Empty = results stay on this PC.')}</small></label>
         <div class="field wide hubfield"><span>${t('Key')}</span><div id="hubKey"></div><small>${t('Your own key, or the sign-in or invite link your coach sent. Don\'t share it.')}</small></div>
       </div>
-      ${switchHTML('f-server_scan', !!s.server_scan, t('Scan on the team server'), t('After a session your PC sends a light copy of the recording to the team server, which scans it: about 0.7 GB an hour (one picture a second and the game sound, no voice). Your PC stays free. If the server is off or busy, your PC scans as before.'))}
+      ${switchHTML('f-server_scan', !!s.server_scan, t('Scan on the team server'), t('After a session your PC first checks which modes you played (about a minute per 40 minutes of recording). Only recordings of scrim and ranked games go to the team server (Firing Range time in them is fine), as a light copy it scans: about 0.7 GB an hour (one picture a second and the game sound, no voice). Anything else (pubs, Wildcard, a game it can\'t name) is scanned on your PC, as is everything when the server is off or busy.'))}
       ${switchHTML('f-crash_reports', s.crash_reports !== false, t('Send crash reports to the team hub'), t('When recording, OBS or a scan fails: the error, app and Windows version, graphics card and the end of the app log, for your coach only. Keys, passwords, e-mails and your Windows name are removed. Only when you are on the hub.'))}
       ${S.hubBackup ? hubBackupHTML(S.hubBackup) : ''}
     </section>
@@ -1646,10 +1723,10 @@ function renderSettings() {
       ${switchHTML('f-game_audio', s.game_audio, t('Game sound'), t('Apex only, never other programs'))}
       <div class="notice ${s.comms_consent ? 'info' : ''}">
         ${switchHTML('f-comms_consent', s.comms_consent, t('My team agreed that our voice comms are recorded'),
-          t('Recording the voice app records your teammates too. Turn this on only once everyone in your calls agreed (in Switzerland and many other countries, recording a private conversation needs everyone\'s consent).'))}
+          t('Recording the voice app records your teammates too. Turn this on only once everyone in your calls agreed (in Switzerland and many other countries, recording a private conversation needs everyone\'s consent).') + ' ' + t('Turning this off deletes your mic tracks from the team hub.'))}
       </div>
       <div class="form" id="commsBox">
-        <div class="field">${switchHTML('f-discord_audio', s.discord_audio, t('Voice app'), t('{app}\'s sound only', {app: voiceName(s)}))}</div>
+        <div class="field">${switchHTML('f-record_call', !!s.record_call, t('Record the voice call'), callHint(voiceName(s)))}</div>
         <label class="field"><span>${t('Voice app')}</span><select id="f-voice_app">${[['discord', 'Discord'], ['teamspeak', 'TeamSpeak'], ['other', t('Other program')]].map(([v, l]) => `<option value="${v}" ${v === (s.voice_app || 'discord') ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <small>${t('Takes effect the next time Apex starts.')}</small></label>
         <label class="field" id="voiceExeBox"><span>${t('Program')}</span><input id="f-voice_exe" type="text" list="voiceApps" value="${esc(s.voice_exe || '')}" placeholder="Mumble.exe" maxlength="64" spellcheck="false" autocomplete="off"><datalist id="voiceApps"></datalist>
@@ -1657,20 +1734,21 @@ function renderSettings() {
         <div class="field">${switchHTML('f-mic_audio', s.mic_audio, t('My microphone'), t('Your voice, on its own track'))}</div>
         <label class="field"><span>${t('Microphone')}</span><select id="f-mic_device"><option value="${esc(s.mic_device || 'default')}">${t('Loading…')}</option></select>
           <small>${t('Takes effect the next time Apex starts.')}</small></label>
-        <div class="field">${switchHTML('f-send_mic', s.send_mic, t('Send my mic track to the team'), t('With the scan results, for the comms review'))}</div>
+        <div class="field">${switchHTML('f-send_mic', s.send_mic, t('Send my mic track to the team'), t('With the scan results, for the comms review') + '. ' + t('Turning this off deletes your mic tracks from the team hub.'))}</div>
         <div class="field">${switchHTML('f-share_tracks', s.share_tracks, t('Share mic tracks with my team'), t('Your mic track goes to your teammates, theirs come to you by themselves while Apex is closed') + (S.teamTracks && S.teamTracks.tracks ? ' ' + t('({tracks} here)', {tracks: S.teamTracks.tracks}) : ''))}</div>
         <div class="field">${switchHTML('f-share_clips', s.share_clips, t('Allow my voice in teammates\' clips'), t('Off: your teammates\' clips (for Discord) leave your voice out. Sharing your mic with the team doesn\'t change this.'))}</div>
       </div>
       ${switchHTML('f-transcript_consent', s.transcript_consent, t('Comms transcripts'), TRANSCRIPT_HINT + transcriptState())}
       <h3>${t('Hotkeys while recording')}</h3>
-      <p class="muted" style="margin:-6px 0 0">${t('Active only while Apex is being recorded. A short beep confirms (two low tones = muted).')}
+      <p class="muted" style="margin:-6px 0 0">${t('Active only while Apex is being recorded. A soft sound confirms (falling tones = muted).')}
         ${t('Controller players can use a single key like F5 or a numpad key. While recording, a key used for a hotkey doesn\'t reach the game, so keyboard players should pick keys they don\'t play with.')}</p>
       <div class="form">
         ${hotkeyField('f-hk_mark', s.hk_mark, t('Mark this moment'))}
         ${hotkeyField('f-hk_mute_game', s.hk_mute_game, t('Mute / unmute game sound'))}
         ${hotkeyField('f-hk_mute_discord', s.hk_mute_discord, t('Mute / unmute {app}', {app: voiceName(s)}))}
         ${hotkeyField('f-hk_mute_mic', s.hk_mute_mic, t('Mute / unmute microphone'))}
-        <div class="field">${switchHTML('f-hk_sounds', s.hk_sounds, t('Beep on hotkeys'), t('Only you hear it; it isn\'t recorded'))}</div>
+        <label class="field"><span>${t('Hotkey sound')}</span><select id="f-hk_sound">${[['off', t('Off')], ['quiet', t('Quiet')], ['normal', t('Normal')]].map(([v, l]) => `<option value="${v}" ${v === (s.hk_sounds ? (s.hk_sound_volume || 'quiet') : 'off') ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <small>${t('Only you hear it; it isn\'t recorded')}</small></label>
       </div></section>
     ${S.youtube && S.youtube.available ? `<section class="card section"><h2>YouTube</h2>
       <p class="muted" style="margin:0">${t('One video per scrim block: your recordings of the block joined together, with a chapter for each game and your marked moments in the description. Uploads only while Apex is closed. Old recordings are not uploaded unless you press “YouTube” on them.')}</p>
@@ -1682,7 +1760,7 @@ function renderSettings() {
       <div class="form">
         <label class="field"><span>${t('Who can watch')}</span><select id="f-yt_privacy">${[['unlisted', t('Unlisted (anyone with the link)')], ['private', t('Private (accounts you share it with)')]].map(([v, l]) => `<option value="${v}" ${v === s.yt_privacy ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label class="field"><span>${t('Sound on YouTube')}</span><select id="f-yt_audio">${[['game', t('Game only')], ['mix', t('Game + comms ({app} and mic)', {app: voiceName(s)})]].map(([v, l]) => `<option value="${v}" ${v === s.yt_audio ? 'selected' : ''} ${v === 'mix' && !s.comms_consent ? 'disabled' : ''}>${l}</option>`).join('')}</select>
-          <small>${s.comms_consent ? t('Comms on YouTube means your team\'s voices are on the channel too.') : t('Comms need the team agreement above.')}</small></label>
+          <small>${s.comms_consent ? t('The call goes on YouTube only when the team hub says every player of the games agreed to it being recorded, and you too. Guests in the call the hub can\'t know about must agree too. Otherwise: game + your mic.') : t('Comms need the team agreement above.')}</small></label>
         <label class="field"><span>${t('Same block if less than (minutes) apart')}</span><input id="f-yt_gap_min" type="number" min="10" max="240" value="${s.yt_gap_min}"><small>${t('Restarting Apex mid-block stays one video.')}</small></label>
         <div class="field">${switchHTML('f-yt_scrims_only', s.yt_scrims_only, t('Scrims only'), t('Skip blocks labelled ranked, pubs or wildcard (see the YouTube page)'))}</div>
         <label class="field"><span>${t('Team name (titles)')}</span><input id="f-yt_team" type="text" value="${esc(s.yt_team)}" maxlength="30"></label>
@@ -1722,7 +1800,8 @@ function renderSettings() {
       </div></section>` : '<div class="notice">' + t('Auto-record isn\'t available in this build.') + '</div>'}
     <section class="card section"><h2>${t('About')}</h2>
       <div class="row between"><span class="muted">PCS Scanner ${esc(S.version)}${r && r.encoder ? ' · ' + t('encoder {name}', {name: esc(r.encoder)}) : ''}</span>
-        <span class="row">${r ? '<button class="btn small ghost" id="f-retest" title="' + t('Test the graphics card\'s encoders again, e.g. after a driver or graphics card change') + '">' + t('Test encoder again') + '</button><button class="btn small ghost" id="f-obslogs" title="' + t('The recorder\'s log files, to send to your coach if recording fails') + '">' + t('Recorder logs') + '</button>' : ''}<button class="btn small ghost" id="f-results">${t('Open results folder')}</button><button class="btn small ghost" id="f-quit">${t('Quit PCS Scanner')}</button></span></div></section>`;
+        <span class="row">${r ? '<button class="btn small ghost" id="f-retest" title="' + t('Test the graphics card\'s encoders again, e.g. after a driver or graphics card change') + '">' + t('Test encoder again') + '</button><button class="btn small ghost" id="f-obslogs" title="' + t('The recorder\'s log files, to send to your coach if recording fails') + '">' + t('Recorder logs') + '</button>' : ''}<button class="btn small ghost" id="f-results">${t('Open results folder')}</button><button class="btn small ghost" id="f-quit">${t('Quit PCS Scanner')}</button></span></div></section>
+    ${hubSet() ? myDataHTML() : ''}`;
   const q = $('#f-bitrate_mbps');
   const qh = () => { if (!q) return; $('#q-val').textContent = q.value + ' Mb/s'; $('#q-hint').textContent = t('≈ {n} GB per hour', {n: gbHour(q.value)}); };
   if (q) { q.oninput = qh; qh(); }
@@ -1737,6 +1816,7 @@ function renderSettings() {
   wireHotkeys();
   wireHubKey();
   wireHubBackup();
+  wireMyData();
   wireGames(s);
   const ys = $('#f-ytsignin'); if (ys) ys.onclick = () => { api('/api/youtube/signin', {}); toast(t('Your browser opens: sign in and pick the team channel.')); };
   settingsBase = settingsSnap();
@@ -1750,7 +1830,7 @@ function renderSettings() {
     if (!va) return;
     const n = voiceName({voice_app: va.value, voice_exe: vx.value});
     $('#voiceExeBox').hidden = va.value !== 'other';
-    const hint = $('#f-discord_audio').closest('label').querySelector('small'); if (hint) hint.textContent = t('{app}\'s sound only', {app: n});
+    const hint = $('#f-record_call').closest('label').querySelector('small'); if (hint) hint.textContent = callHint(n);
     const hk = $('#f-hk_mute_discord'); if (hk) hk.closest('label').querySelector('span').textContent = t('Mute / unmute {app}', {app: n});
     const mix = $('#f-yt_audio option[value="mix"]'); if (mix) mix.textContent = t('Game + comms ({app} and mic)', {app: n});
   };
@@ -1801,8 +1881,10 @@ function settingsBody() {
   if (S.recorder) {
     for (const k of ['folder', 'hub_url', 'capture', 'yt_privacy', 'yt_audio', 'yt_when', 'yt_team', 'mic_device', 'voice_app', 'voice_exe']) { const el = $('#f-' + k); if (el) body[k] = el.value.trim(); }
     for (const k of ['keep_days', 'max_gb', 'bitrate_mbps', 'scan_delay_s', 'yt_gap_min', 'night_from', 'night_to', 'night_idle_min', 'yt_wait_eec_h', 'nogame_keep_h', 'min_record_min', 'hl_chain_s', 'hl_multi_min', 'hl_double_s']) { const el = $('#f-' + k); const n = el ? parseInt(el.value, 10) : NaN; if (Number.isFinite(n)) body[k] = n; }   // empty box: not sent, the setting stays
-    for (const k of ['game_pause', 'game_fullscreen', 'start_with_windows', 'game_audio', 'auto_scan', 'comms_consent', 'discord_audio', 'mic_audio', 'send_mic', 'share_tracks', 'share_clips', 'transcript_consent', 'crash_reports', 'server_scan', 'hk_sounds', 'yt_enabled', 'yt_scrims_only', 'night_shutdown', 'yt_wait_eec']) { const el = $('#f-' + k); if (el) body[k] = el.checked; }
+    for (const k of ['game_pause', 'game_fullscreen', 'start_with_windows', 'game_audio', 'auto_scan', 'comms_consent', 'record_call', 'mic_audio', 'send_mic', 'share_tracks', 'share_clips', 'transcript_consent', 'crash_reports', 'server_scan', 'yt_enabled', 'yt_scrims_only', 'night_shutdown', 'yt_wait_eec']) { const el = $('#f-' + k); if (el) body[k] = el.checked; }
     for (const k of ['hk_mark', 'hk_mute_game', 'hk_mute_discord', 'hk_mute_mic']) body[k] = $('#f-' + k).dataset.v || '';
+    const hks = $('#f-hk_sound');                     // Off / Quiet / Normal: off keeps the volume chosen before
+    if (hks) { body.hk_sounds = hks.value !== 'off'; if (hks.value !== 'off') body.hk_sound_volume = hks.value; }
     const hk = $('#f-hub_key'); if (hk && hk.value.trim()) body.hub_key = hk.value.trim();   // empty = key unchanged
     if (gamesEdit) { body.game_exes = gamesEdit.exes.slice(); body.game_ignore = gamesEdit.ignore.slice(); }
     const bd = $('#f-hub_backup_dir'); if (bd) { body.hub_backup_dir = bd.value.trim(); const n = parseInt($('#f-hub_backup_keep').value, 10); if (Number.isFinite(n)) body.hub_backup_keep = n; }
@@ -1874,7 +1956,7 @@ function hubBackupHTML(b) {
     <div class="form">
       <label class="field wide"><span>${t('Folder')}</span><input id="f-hub_backup_dir" type="text" value="${esc(b.folder)}" placeholder="E:\\PCS Hub backups" spellcheck="false">
         <small>${t('Empty = off. Not on C:. Only files named pcs-hub-&lt;date&gt;.zip are ever deleted here.')}</small></label>
-      <label class="field"><span>${t('Keep (copies)')}</span><input id="f-hub_backup_keep" type="number" min="1" max="365" value="${b.keep}"></label>
+      <label class="field"><span>${t('Keep (copies)')}</span><input id="f-hub_backup_keep" type="number" min="1" max="14" value="${b.keep}"></label>
       <div class="field wide hubfield"><span>${t('Last copy')}</span><div class="row"><span id="hb-last">${hubBackupLast(b)}</span>
         <button class="btn small" id="hb-copy" ${b.running || !b.folder ? 'disabled' : ''}>${t('Copy now')}</button></div></div>
     </div>`;
@@ -1894,6 +1976,55 @@ function wireHubBackup() {
   };
 }
 
+/* ------------------------------------------------------------------ my data (Settings, at the very bottom; coach 15 Dec 2026)
+   The app downloads the hub's zip with the hub key (the page never sees it) into the Downloads folder. */
+let myData = {state: 'idle'};
+function myDataLine(d) {
+  if (d.state === 'running') return '<span class="hubmsg">' + (d.got ? t('Downloading… {done}', {done: fmtGB(d.got) + (d.total ? ' / ' + fmtGB(d.total) : '')}) : t('The hub is preparing your file…')) + '</span>';
+  if (d.state === 'done') return `<span class="hubmsg good">${t('Saved to {path}', {path: esc(d.shown || d.file || '')})}</span>`;
+  if (d.state !== 'failed') return '';
+  const why = {refused: t('the team hub refused your key'), network: t('the team hub can\'t be reached'),
+    wait: t('the team hub asks to wait'), too_soon: t('one download every 10 minutes: try again in {n} min', {n: d.wait_min || 10}),
+    old_hub: t('your team hub doesn\'t have this yet (it needs an update)'), hub_error: t('hub error {code}', {code: d.status || ''}),
+    broke: t('the download broke off'), disk: t('can\'t save in your Downloads folder')}[d.why] || t('something went wrong');
+  return `<span class="hubmsg bad">${t('Failed: {why}', {why: why})}</span>`;
+}
+function myDataHTML() {
+  return `<section class="card section"><h2>${t('Your data')}</h2>
+      <p class="muted" style="margin:0">${t('Everything the team hub keeps about you (your files, mic tracks, answers, sign-ins, coach notes) in one zip file, saved in your Downloads folder.')}</p>
+      <div class="row" style="margin-top:8px"><button class="btn small" id="md-go" ${myData.state === 'running' ? 'disabled' : ''}>${t('Download my data')}</button>
+        <span id="md-line">${myDataLine(myData)}</span>
+        <button class="btn small ghost" id="md-show" ${myData.state === 'done' ? '' : 'hidden'}>${t('Show in folder')}</button></div></section>`;
+}
+function syncMyData() {
+  const el = $('#md-line'); if (!el) return;
+  const html = myDataLine(myData); if (el.innerHTML !== html) el.innerHTML = html;
+  const g = $('#md-go'); if (g) g.disabled = myData.state === 'running';
+  const s = $('#md-show'); if (s) s.hidden = myData.state !== 'done';
+}
+async function pollMyData() {
+  if (pollMyData.on) return;
+  pollMyData.on = true;
+  try { await pollMyDataLoop(); } finally { pollMyData.on = false; }
+}
+async function pollMyDataLoop() {
+  while (myData.state === 'running') {
+    await new Promise(r => setTimeout(r, 700));
+    try { myData = await api('/api/mydata'); } catch (e) { break; }
+    syncMyData();
+  }
+}
+function wireMyData() {
+  const g = $('#md-go'); if (!g) return;
+  g.onclick = async () => {
+    g.disabled = true;
+    try { myData = await api('/api/mydata/download', {}); syncMyData(); pollMyData(); }
+    catch (e) { toast(e.message, true); g.disabled = false; }
+  };
+  const s = $('#md-show'); if (s) s.onclick = () => api('/api/mydata/show', {}).catch(e => toast(e.message, true));
+  if (myData.state === 'idle' || myData.state === 'running') api('/api/mydata').then(d => { myData = d; syncMyData(); if (d.state === 'running') pollMyData(); }).catch(() => {});
+}
+
 /* ------------------------------------------------------------------ team hub: key (Settings) and Team page */
 // The page never gets the key back from the app: only "pcs_…abcd". A new key is typed, sent once, and forgotten here.
 let hubKeyEdit = false;
@@ -1904,7 +2035,13 @@ function hubStatusHTML(h) {
   const re = h.reach || {};          // the latest request: no internet / address wrong / hub down (newer than a Test)
   if (re.state && re.state !== 'ok' && re.text) return `<span class="hubmsg bad">${esc(tx(re.text))}</span>`;
   const l = h.last || {};
-  return l.text ? `<span class="hubmsg ${l.ok ? 'good' : 'bad'}">${esc(tx(l.text))}</span>` : '';
+  return l.text ? `<span class="hubmsg ${l.ok ? 'good' : 'bad'}">${esc(tx(l.text))}</span>${l.ok ? rosterHTML(l) : ''}` : '';
+}
+/* the key's roster on the hub (/api/me, hub with rosters): shown only when the team has more than one */
+function rosterHTML(l) {
+  if (!l || l.roster == null || !(l.rosters > 1)) return '';
+  const name = l.roster ? l.roster_name : t('All rosters');
+  return name ? ` <span class="pill info" id="hub-roster">${esc(t('Roster: {name}', {name}))}</span>` : '';
 }
 function wireHubKey() {
   const box = $('#hubKey'); if (!box || !S) return;
@@ -1986,6 +2123,14 @@ function renderYouTube() {
   ytTimer = setInterval(() => { if (page !== 'youtube') return clearInterval(ytTimer); if (!ytEdit && !document.hidden) loadQueue(); }, 5000);
   loadQueue();
 }
+/* "Game + comms": which sound the block got (coach's decision 1, 15 Dec 2026): the voice call only with everyone's yes */
+const SOUND_WHY = {own: t('you said no to recording the call'), hub: t('the team hub couldn\'t tell'), nokey: t('games not on the team hub yet'), nogames: t('a recording without a known game')};
+function soundNote(sd) {
+  if (!sd || !sd.mode) return '';
+  const txt = sd.mode === 'mix' ? t('comms: everyone agreed')
+    : t('your mic only: {why}', {why: esc((sd.missing || []).length ? sd.missing.join(', ') : SOUND_WHY[sd.why] || '?')});
+  return ` · <span class="faint" style="font-size:12px">${txt}</span>`;
+}
 async function loadQueue() {
   let q; try { q = await api('/api/youtube/queue'); } catch (e) { return; }
   if (page !== 'youtube') return;
@@ -2013,7 +2158,7 @@ async function loadQueue() {
     return `<div class="ytrow" data-id="${esc(b.id)}">
       <div style="min-width:0"><div class="name">${fmtDate(b.start)} <span class="faint">→ ${new Date(b.end * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</span></div>
         <div class="sub">${done || busy ? (b.label ? `<span class="chip">${KINDS[b.label]}</span>` : '') : labelSelect(b.label, b.label_by_hand, 'data-label', b.label_why, b.label_source)}
-          <span class="faint" style="font-size:12px">${b.games === 1 ? t('1 game') : t('{n} games', {n: b.games})}${b.maps.length ? ' · ' + esc(b.maps.join(', ')) : ''} · ${b.recordings === 1 ? t('1 recording') : t('{n} recordings', {n: b.recordings})}${res}${b.eec && !b.res ? ' · ' + t('EEC link') : ''}</span></div>${custom}</div>
+          <span class="faint" style="font-size:12px">${b.games === 1 ? t('1 game') : t('{n} games', {n: b.games})}${b.maps.length ? ' · ' + esc(b.maps.join(', ')) : ''} · ${b.recordings === 1 ? t('1 recording') : t('{n} recordings', {n: b.recordings})}${res}${b.eec && !b.res ? ' · ' + t('EEC link') : ''}</span>${soundNote(b.sound)}</div>${custom}</div>
       <div class="ytstate"><span class="pill ${cls}">${word}</span><small class="muted">${esc(tx(busy ? b.progress : b.why))}</small></div>
       <div class="acts">${acts}</div>${form}</div>`;
   }).join('');

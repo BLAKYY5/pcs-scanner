@@ -22,8 +22,8 @@ writing this code: explain outcomes in plain words, not internals.
    frequency, a template hash, a glyph table we built) are fine; EA's files are not.
 5. **Privacy.** No personal emails, tokens or `client.json` in the repo. Discord and mic are recorded only after
    the player confirmed team consent in Settings (`comms_consent`).
-6. **Only delete what the app made.** Retention and "delete" act on the app's own recordings (to the recycle bin),
-   never on files a user added by hand.
+6. **Only delete what the app made.** Retention and "delete" act on the app's own recordings, never on files a user
+   added by hand. Retention moves them to the Recycle Bin (see **Retention** below).
 
 ## Layout
 
@@ -43,6 +43,7 @@ app/pcs_recorder/       auto-record: settings, obs (portable OBS + obs-websocket
                         eec (results from export/hub), night (night uploads, shutdown), labels (session types),
                         hub, crash, notes, watch, talk, tracks, teamtracks, squadpaths, minimaps, weaponicons,
                         hubbackup, stitch, comms (team hub features, see below), clips (clips for Discord),
+                        rangeclips (Firing Range and lobby clips around marks),
                         games (which game runs: Apex or any other)
 app/pcs_transcribe.py   comms transcript worker (faster-whisper; the optional "Transcripts" component, not in the exe)
 app/web/                the UI: index.html, app.css, app.js, session.js/.css (Watch together), minimap.js/.css,
@@ -84,7 +85,7 @@ BtbN deletes daily builds after about two weeks, month-end ones stay. To bump:
 gives the zip name and its `sha256:`; put all three in `build.yml`, and before merging scan a recording with the test
 build and compare it with a scan from the previous build (same games and values).
 
-Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is released).
+Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is released).
 
 ## How the pieces work (things that bit us)
 
@@ -100,6 +101,16 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   reorders after its first OBS start. A candidate whose test shows "Wrong adapter" / a fallback encoder in the log is
   skipped (kept only when nothing else records). The recording check's Encoder item is red "Uses the wrong graphics
   chip" for such an encoder (fix: Test encoder again).
+- **Canvas and picture fit** (15 Dec 2026, a 4:3 stretched teammate's 1.15.0 recording was a 4:3 video holding only
+  the left part of the screen: the canvas was read while Apex had the screen at 1440 x 1080 in exclusive fullscreen,
+  and the wider source sat at 0, 0 unscaled): the canvas (`runtime.screen_size` -> `canvas_size`) is the desktop size
+  saved in Windows (`desktop_mode`, EnumDisplaySettings ENUM_REGISTRY_SETTINGS), never the mode a fullscreen game set;
+  a desktop itself at 4:3 / 5:4 on a screen offering 16:9 sizes gets the 16:9 size of the same height. The canvas is
+  part of `ObsAdapter`'s restart signature, so an OBS running with another canvas restarts (and basic.ini is rewritten)
+  before the next recording. The picture source is stretched over the canvas (`obs.canvas_transform`: bounds
+  OBS_BOUNDS_STRETCH, top left 0, 0, no crop; `OBS.fit_capture` after the source is made and at every recording start).
+  OBS re-fits it itself when the source's size changes. A source already at the canvas size (16:9) is drawn at scale 1:
+  the same pixels as before.
 - **Recordings folder** (same player: `Unable to open file` in OBS's log; Windows Defender's Controlled folder access
   keeps unknown programs, our portable OBS included, from writing in Videos / Documents…): before every start
   `Recorder._folder_ready` makes the folder in Settings if missing (nothing else) and writes + removes a small file;
@@ -121,8 +132,28 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   (`Recorder._settled`). Older OBS: mkv, then remuxed to mp4; use the mp4 only when it's ≥ 0.98 × the mkv size and
   stable, else the mkv. A half-written mp4 once produced a "0 games" scan. Checked 19 Nov 2026: a hybrid MP4 and
   the same bits in a plain MP4 scan identically; track cutting and concat work on it.
-- **Scan validity**: `read_nothing` (no layout votes, no games) = failed scan, retry. `no_game` needs the video
-  to have been read, no games and no feed lines; those recordings are deleted first by retention.
+- **Scan validity**: `read_nothing` (no layout votes, no games, no Firing Range stretch) = failed scan, retry. Firing
+  Range stretches count as a read since 5 Dec 2026: without the debug overlay (players) nothing else votes there, so a
+  Firing Range-only recording was a failed scan. `no_game` needs the video to have been read, no games and no feed
+  lines; those recordings are deleted first by retention. A lobby-only recording on a PC without the debug overlay
+  still reads nothing (no reader knows the lobby): failed scan, kept.
+- **Retention** (`retention.enforce`, after every session and at start-up; coach 29 Nov 2026: "Yes, Recycle Bin"):
+  older than `keep_days`, no-game ones after `nogame_keep_h`, then the oldest while the app's own recordings take more
+  than `max_gb`. Each one goes to the Windows Recycle Bin (`to_recycle_bin`, SHFileOperationW + FOF_ALLOWUNDO, no
+  dialog; elsewhere a plain delete): the video first, then its side files (`files_of`: only the exact names the app
+  writes, `retention.OWN_SIDE`: the .mkv / .mp4 pair, .events.json, .trackN.m4a, .trackN.part.m4a, .levels.json,
+  .rangeclips.json; a new side file next to recordings goes in that list). A player's `<rec> edit.mp4`, `<rec>_clip.mp4`
+  or `<rec>.mp4.txt` (same start of the name) is not the app's and stays (5 Dec 2026; before, "name starts with").
+  A file in use = that recording stops and goes next time. The `<rec>.scan` results folder is kept on disk on
+  purpose (coach, 29 Nov 2026: "Keep scans on disk", they serve as reference data; `files_of` gives files only, so
+  it never reaches the bin). The `Clips` folder and files added by hand are never touched. `enforce(delete=…)` takes the remover: the Recorder
+  passes `self.recycle`; tests swap `retention.to_recycle_bin` for a plain delete so nothing lands in a real bin.
+  Disk space: the bin is on the same drive, so `max_gb` caps the recordings folder (the bin isn't in it) but not the
+  drive. Windows drops the oldest bin items itself at the bin's size limit (per drive, ~5 % of it by default), and a
+  file bigger than that limit, or on a drive without a Recycle Bin (network share), is deleted for good, silently
+  (FOF_NOCONFIRMATION answers Windows' "delete permanently?"). Retention never reads free space; the recording check's
+  Disk item (`precheck.disk_item`) does. The Delete button still deletes the app's recordings for good, .scan folder
+  included (it's there to free space); a file added by hand goes to the Recycle Bin.
 - **Game mode**: the ranked badge share alone is unreliable. A scrim needs proof: the scrim drop screen (all 20
   spots). Labels (scrims / ranked / pubs / wildcard) come from the scan or are set by hand (by hand always wins).
   Per game, `games[].modeSeen` (`pcs_scan.mode_seen`) = {mode, from: the signs that named it (badge = RP panel share,
@@ -137,6 +168,18 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   signs: rank badges are round too). Wildcard and pubs come from the loading banner's word (pubs: trios
   only, word TRIOS) or the playlist emblem (`pcs_hud.ModeEmblem`; pubs duos likely shows the same "unranked"
   emblem: not seen yet). The block label (`labels.explain_block`) takes scrims, ranked, wildcard, pubs in that order.
+- **Every squad's drop in Ranked** (`games[].rankedDrops`, 21 Nov 2026): the dropzone screen first shows the squads near
+  ours, then for its last ~3 s every squad's marker (red shield; ours green, with a green ring). `read_dropscreen` keeps
+  the screen's markers in `DROP_MARKS` (`drop_marks`: blobs of a marker's size, `MARK_AREA` 120..560 px at 1440p: ~400,
+  a grid line across one or our green ring over it leaves 140-250, pieces within 25 px joined, the map's 16 px red dots
+  left out; a blob of 2-4 markers' size = touching markers, `squads`); the rankedDrop events carry them as `marks`.
+  `ranked_drops` joins them over the screen's keyframes: a marker counts when read on 2 keyframes within 1.5 % ->
+  [{x, y (map %), poi, poiName (`landing_poi`: BM / KC far from every centre = none), ours, reads, squads?}], ours first.
+  Absent when the screen was not read (a map zoomed in on the screen: markers pinned at the edges). Check set
+  `pcs-handoff\checkset\rankeddrops\` (dev 17 Nov, held 18 Nov 16.32 + 22.28, split before tuning): dev 303 / 303 enemy
+  drops, held 189 / 189, none false; our drop named as the screen's "DROPPING AT" words 16 / 16 and 9 / 10 (the game
+  calls our "Jurassic" "Forbidden Zone": an alias of Jurassic in `pcs_maps.json` since 5 Dec 2026, coach's answer
+  to question 109, so that name resolves to Jurassic, still shown as Jurassic). Lobbies of 19 squads show 19 markers.
 - **Wildcard games are left out** (coach, 21 Nov 2026: modified maps, rings, weapons, LTMs: "just ignore their data
   altogether"). The mode is known only after the keyframe pass (the emblem is voted over the game's window), so those
   frames are still read once; then `timeline` makes no 60 fps reads for the game (no clips asked on the team server),
@@ -147,6 +190,43 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   A label set by hand wins: the app passes it as `--mode` (scrim / ranked / pubs; such a scan runs on this PC, never
   on the team server); labelled Wildcard by hand = not scanned at all (status `skipped`); a hand label other than
   Wildcard on a recording with skipped games scans it again. No mic track or transcript for a Wildcard-only recording.
+  Labelled Wildcard by hand after its scan (or back from Wildcard): the hub is told (`pcs_recorder/hublabels.py`, coach's
+  answer 101, 5 Dec 2026; hub `PUT /api/scans/<id>/label {"label": "wildcard" | null}`, hub PR #109): queued by
+  `Backend.set_label` / the block label (only a scanned recording, only with a hub address; `hub-labels.json`, the
+  latest change wins), sent in the recorder's upload round (never while a game runs): the player's newest scan of
+  that recording from `GET /api/scans` (kind scan, same recording, same uploader), then the PUT. Older hub (404 / 405)
+  = done quietly; scan not on the hub yet = asked again every 15 min; no answer / hub error = 1, 2, 4, 8, then 15
+  min; dropped after 7 days.
+- **Firing Range is left out** (coach, 26 Nov 2026: "a training ground ... just don't use it in full game scans or
+  analysis in general unless it's for a specific test"). Found by its settings box at the top right
+  (`pcs_hud.RangePanel`, every HUD keyframe, a few slices: grey border lines top y ~70 / bottom ~165 / right x ~2495 at
+  1440p, opaque ~150, plus two rows of white labels right-aligned to x ~2382 and an empty gap before ON / OFF; the
+  lines alone also match a grey rock or the legend select screen, the labels never do). `range_stretches`: reads joined
+  over gaps <= 120 s (menus hide the box), >= 3 reads, dropped when ring clock / squads counter reads inside pass 10 %
+  of its reads. Before games are put together, everything read inside a stretch +-5 s (`drop_range`: screens that start
+  games, HUD samples, feed lines, every `_x` reader list, sound cues) is dropped, so it never starts, extends or feeds a
+  game and its lines are not in `feed.json`. Scan: top-level `firingRange: [{t0, t1, reads}]`,
+  `perf.feedLinesFiringRange`. `no_game` doesn't count those lines, so a Firing Range-only recording is a no-game
+  recording (deleted first). Marked with the mark hotkey (`core.hand_marks`; coach, 29 Nov 2026: "only a quick snippet
+  (around 30s before the key was pressed) is kept"): `pcs_recorder/rangeclips.py` saves, per mark, 30 s before to 5 s
+  after (`BEFORE_S` / `AFTER_S`, overlapping ones joined) into the `Clips` folder as `<rec> Firing Range clip
+  <from>-<to>.mp4`: stream copy from the keyframe at or before the start (`youtube.keyframes_near`; none found = ffmpeg
+  seeks), all own tracks but the voice-app one, `.part` renamed once ffprobe gives a plausible length. Background
+  thread, below normal, never while a game runs, Apex records or a scan runs (`Recorder._range_busy`); queued after the
+  scan and again at start (`resume_range_clips`, stale `* Firing Range clip *.part` removed). Then
+  `<rec>.rangeclips.json` (deleted with the recording) lists them and `no_game` is true: deleted first as usual. A
+  failed cut = no file, the recording stays kept whole until it works. A lobby-only recording with a mark (no game, no
+  feed line, no `firingRange`, layout votes > 0: `rangeclips.kind` = 'lobby'; coach, 5 Dec 2026, question 117: "clip
+  only") gets the same clips named `<rec> Lobby clip <from>-<to>.mp4`, then is a no-game recording; Activity says
+  "Lobby: n clip(s) ...". Recordings with games, or with a feed line, are unchanged. Clips (`Clips` folder) are never touched by
+  retention. Such a recording gets no mic track / transcript (`labels.all_skipped`) and is in no YouTube block
+  (`youtube.blocks`, also while its clips wait). The review shows a striped "Firing Range" band
+  on the Games lane and in the "what the scanner sees" box; the list a "Firing Range" chip. Developers:
+  `pcs_scan.py --firing-range` keeps everything and makes each stretch a game of its own (`firingRange: true`, map `?`,
+  no ring / landing / 60 fps reads) so heals, heal slot, bars... report it (the hub leaves such games out,
+  `hub/modes.py`). Checked: region cache 7 Nov 21.42 (30 min of Firing Range read 1,616 times, nothing elsewhere), 15 Nov
+  (none) and full keyframe passes of 8 more recordings (see the PR). English game text only checked; labels' length
+  doesn't matter (right-aligned), but other languages and 4:3 stretched recordings were not seen.
 - **Playlist emblem** (`pcs_hud.ModeEmblem`, every `EMBLEM_EVERY` = 3 s, ~3 ms a read, 16:9 and 4:3 stretched): the round emblem at
   the top right (x 2422..2539, y 8..123 at 1440p in a game; 134 px lower on the "waiting for players" screen). Pubs =
   red "unranked" emblem, Wildcard = teal; ranked shows a rank badge there instead. Compared as 16 x 16 colour cells on
@@ -159,6 +239,22 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   Wildcard / pubs games (69 to 369 reads each, never the other one) and was read once in 38 ranked games.
 - **YouTube**: blocks = recordings less than `yt_gap_min` apart, one video per block per player, ffmpeg concat
   with stream copy, chapters per game. State in `youtube.json` keyed by the block's first recording.
+  Sound (`game_sound_maps`): "Game only" = the game track; a recording without one ("Game sound" off) gets silence,
+  never track 1 (that is the voice app: teammates' voices on YouTube). "Game + comms" mixes every track, but only
+  when everyone agreed (coach's decision 1, 15 Dec 2026): the uploader's own `record_call` yes, and for every game of
+  the block the hub's `GET /api/comms-consent?gameKey=` says `all` (game keys from `/api/db/timings` by recording file
+  name, `game_keys`; a scanned game without one = not known). Otherwise, also hub down / older hub (404), the video gets
+  game + the uploader's own mic (`game_sound_maps(..., "mic")`), never the voice app's track. `youtube.json` keeps
+  `sound` per block ({mode mix | mic, why own | hub | nogames | nokey | players, missing: names}; a recording of the block without a scanned game, or any player the hub lists for a game (his team, either roster) without a yes = the fallback); the queue shows "comms:
+  everyone agreed" / "your mic only: <names>", the description (`sound_line`) "Sound: game + team comms" / "game + my mic" ("my mic only" where game sound was off).
+  Firing Range minutes are cut out (coach, 27 Nov 2026: "Yes, cut them") when a recording has games and scan
+  `firingRange` stretches (`range_cuts`; older scans: no cut): never within 150 s before / 30 s after a game
+  (`GAME_MARGIN_S`) or 60 s of a hand mark, pieces of 60 s or more; the next kept piece starts on the keyframe at or
+  before the cut's end (`plan_cuts`, ffprobe packet flags, no decoding; no keyframe found = no cut), so only ever a
+  little more is kept. Each kept piece is its own part (`-ss <keyframe> -to`, picture copied), all joined as before.
+  `youtube.json` keeps `segments` per recording [[from, to, video at]] (from the parts' own lengths); chapters and
+  marked moments go through `video_at`, and the hub gets each recording's `segments` with `/api/videos` (hub `videos.video_time`;
+  `offset` stays right for the first piece for older hubs). Checked on a test video: the same frame at mapped times.
   `ready_blocks()` has side effects (marks skipped, asks for EEC once); `queue()` is the read-only view.
   Uploads pause while Apex runs; night mode gates them unless the block was requested by hand.
 - **EEC drops** (`eec.py`, coach's rule 18 Nov 2026: "EEC is correct 95% of the time"): drops come from the export's
@@ -180,6 +276,18 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   bytes done / total, error) drives a full-window "Updating PCS Scanner" screen that locks the whole UI (also when
   the window is opened or reloaded mid-update), and the tray's Update item is greyed "Updating…". One download at a
   time (`_update_lock`); failed = the reason + Back (`/api/update/back`).
+- **Updates from the team hub** (Dec 2026; the repo goes private later and players then get the app only from the
+  hub; hub PR BLAKYY5/pcs-hub#115). With a hub address and a key, `core.check_update(hub_url)` asks the hub first
+  (`check_update_hub`: `GET /api/app/latest` through `hub.request`, key in the header). A newer build = the update
+  (tuple's 6th item = the hub address), not newer = nothing (GitHub not asked). No key, an older hub (404 / 405),
+  `404 no_build`, a build without a usable SHA-256, no answer or key refused = GitHub releases exactly as above.
+  `install_update(..., hub=<address>)`: only that hub's `/api/app/download/<version>` (same scheme, host, port;
+  http allowed for Tailscale / home hubs, `hub_update_url_ok`), the hub's SHA-256 required (no size-only fallback),
+  downloaded by `hub_download` (key in the header, never in the address or update.log; resumable: the part file is
+  `PCS-Scanner.update.exe.<sha 16>.part`, kept after a broken download, carried on with `Range`; up to 4 tries per
+  press; parts of other builds removed). Then the same `--finish-update` command line and `updateState` screen. A
+  GitHub update calls `install_update` without `hub` (unchanged). The coach puts each release on the hub with
+  `tools/publish_to_hub.py` (below); the hub's health page says who already updates from the hub.
 - **Quiet window** (a slower Apex session, 17 Nov 2026): WebView2 does not stop drawing when its window goes to the
   tray. A hidden window with the old pulsing dots drew 358 frames/s on a 360 Hz screen (~70 % of a CPU core plus GPU)
   for whole sessions. Now: no endless CSS animation (a test checks `app.css`), the web view is set invisible and
@@ -189,16 +297,31 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   coach's sign-in link → `/api/hub/join`: address + key saved, tested at once; the link's address replaces an old one; or a single-use invite link `<hub>/join#code=pcsi_…`: `hub.redeem` POSTs the code in the body, no key, and keeps the key the hub gives once; `400 invalid_code` also says to paste the app link the browser showed, if the link was opened there first; the code is never logged, and `pcs_core.redact` masks `pcs_` / `pcsi_` strings in app.log).
   No Google step (no Drive). Choices (coach's decisions 18 Nov 2026), each applied at once by
   `/api/setup/choice`: auto-record On / Off (on by default for a new install: no `recorder.json` yet, and the first
-  start runs the OBS download + encoder test), "Share mic tracks with my team" Yes / No (yes = `comms_consent`,
-  mic recorded, "Send my mic track" on, `share_tracks`), comms transcripts Yes / No (`transcript_consent`, default
-  off; see "Comms transcripts"). Shown until name + hub + both questions answered
-  (`share_asked`, `transcript_asked`; changing either switch in Settings counts too), or hidden.
+  start runs the OBS download + encoder test), "Share my mic with my team" Yes / No (yes = `comms_consent`,
+  mic recorded, "Send my mic track" on, `share_tracks`), "Record the voice call (Discord / TeamSpeak)" Yes / No
+  (`record_call`, coach's decision 2, 15 Dec 2026: "split"; track 2 is recorded only with it; yes also turns
+  `comms_consent` on but doesn't start recording a mic that wasn't; Settings shows it in place of the old "Voice app"
+  switch), comms transcripts Yes / No (`transcript_consent`, default off; see "Comms transcripts"). Shown until name +
+  hub + the three questions answered (`share_asked`, `record_call_asked`, `transcript_asked`; changing the switch in
+  Settings counts too), or hidden. A settings file from before the call question gets `record_call` = it recorded the
+  voice app (`comms_consent` and `discord_audio`), so nothing changes until he answers; the question then shows on
+  Home alone ("One new question"), also when the setup was done or hidden.
 - **Teammates' mic tracks** (`pcs_recorder/teamtracks.py`, hub `/api/team-tracks`, `PUT /api/me/sharing`): with
   `share_tracks` (plus comms consent, mic on, "Send my mic track" on) the answer goes to the hub and the teammates'
   shared mic tracks of the app's own uploaded recordings (last 7 days; asked again hourly for 3 days) are downloaded
   into `team-tracks/<recording>/<player>-<scan id>.mic.m4a` in the data folder: one at a time, background priority,
   never while Apex runs, records or scans (Apex starting stops the download, partial removed). Said no = the hub is
   told (teammates then get 403 for this player's track); never answered = no (coach, 21 Nov 2026, like transcripts and clips: the hub is told no too). Removed with the recording.
+  A teammate who stops sharing: the copies here are removed at the next look (`WITHDRAWN_CHECK_S`, daily, for as long as
+  copies exist, any recording status, also when this player no longer shares: then nothing new is downloaded), only
+  when the hub names him in that game's `skipped` as `not_shared` / `no_track` (`GONE_REASONS`); a game not listed
+  keeps the copy; a copy in use is retried at the next look; key refused = asked again a day later; no hub address
+  or key for `NO_HUB_DAYS` (7) = every teammate's copy removed.
+  The same PUT carries `voice` (comms consent + "Send my mic track") and `record_call` (hub PR #129, decisions 1, 2, 4 of
+  15 Dec 2026). `voice: false` makes the hub delete all his mic tracks and transcripts, so it is sent only after a
+  real no (`voice_asked`: the setup mic question answered, or comms consent / "Send my mic track" changed in
+  Settings; the UI says "Turning this off deletes your mic tracks from the team hub"); `record_call` only once
+  answered. An older hub ignores both.
   The review player plays them in the mixer ("<name> mic"), each game of the recording with its own offset
   (their jump − own jump), only inside that game. A Tailscale hub (100.64.0.0/10, `*.ts.net`) that doesn't answer gets `tailscale_state`: missing /
   off / on, looked up on this PC only (install folder, a 100.x address), never a request.
@@ -238,8 +361,12 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   second only while hotkeys are registered, else 1 (`Hotkeys.delay`); Tk message pump 5 a second for 10 s after a
   message, else 1 (`UI._pump_ms`).
 - **No secrets in app.log**: `obsws_python` logs its password at INFO; it is set to WARNING and every log line goes
-  through `pcs_core.redact`. `scrub_log` cleans old lines at start; the obs-websocket password is renewed once
-  (`obs.renew_password`, only while our OBS is closed).
+  through `pcs_core.redact` (message, traceback and stack: `RedactFilter` + `RedactFormatter`). `scrub_log` cleans
+  a whole old log once at start (mark `app.log.redacted` = the cleaner's `VERSION`: bump it when the rules change;
+  a log over 50 MB keeps only its last 5 MB, cleaned);
+  the obs-websocket password is renewed once (`obs.renew_password`, only while our OBS is closed). One cleaner for
+  app.log and crash reports: `pcs_recorder/redaction.py` (keys, invite codes, tokens, e-mails, user folder, IPs
+  except loopback, link hosts except public services, Discord names, device names as `dev#a1b2`).
 - **Secrets at rest**: the hub key (`hub_key.dat`) and the Google / YouTube sign-ins (`google_token.json`,
   `youtube_token.json`, via `pcs_core.read_token` / `write_token`) are encrypted for the Windows user (DPAPI); a
   sign-in file in clear from an older version is encrypted when first read. Never write them any other way.
@@ -299,7 +426,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   Windows refused it for a request from another process, so up to 1.13.1 a taskbar click seemed to do nothing)
   and wakes the web view (`_seen`). A request before the window exists makes it open visible.
 - **Hotkeys**: `RegisterHotKey`, only while recording. Letters/digits need a modifier; F-keys, numpad and a few
-  others may be used alone (controller players).
+  others may be used alone (controller players). Sounds (`pcs_recorder/chimes.py`, coach 6 Dec 2026: "less aggressive
+  on the ears"): two soft sine notes made in code (mark up A5 -> E6, unmuted up D5 -> G5, muted down G5 -> C5), ~0.17 s,
+  faded in / out, peak -26 dBFS (Quiet, default) or -18 (Normal); Settings "Hotkey sound" Off / Quiet / Normal
+  (`hk_sounds` + `hk_sound_volume`). PlaySound from memory in the hotkey's thread after the action (no window, no focus,
+  never delays the mark). `tools/make_hotkey_sounds.py <folder>` writes them as .wav to listen to.
 - **Coach role**: unlocked when the team hub says the hub key is the coach's (`/api/me` role, via `hubbackup.role`).
   No coach address or account name is built into the exe (a security review found one in `build.json`; removed
   18 Nov 2026, `test_no_personal_email_in_app` guards it). The Settings field "Coach's Google email" (`coach_email`)
@@ -390,11 +521,16 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   needs the team hub"; no picture (Olympus) or map `?`: "No minimap for this map yet". Drawn on changes only (time,
   view, size), never in an animation loop. Key M = map (mute moved to U).
   Also on the map: ring circles when the scan has `games[].ringCircles` ({t, x, y, r} world, or {t, mapX, mapY, mapR} in
-  map %, or [t, x, y, r]; passed through `GAME_FIELDS`; the last one bright, the one before faint), our squad's kill
+  map %, or [t, x, y, r]; passed through `GAME_FIELDS`; the last one bright, the one before faint), the ring a ring
+  console revealed (`games[].ringReveals`, the green disc read on the full map, map %; coach's answer to question 98,
+  5 Dec 2026: a green circle with a light fill, from its first read, only the latest one), our squad's kill
   feed lines (so far) and the coach's notes, both placed where the player was at that moment, and with the Squad switch
   the teammates' paths (`pcs_recorder/squadpaths.py`, `/api/squadpaths`): only from what the hub already gives any key
   (`/api/db/timings` gameKey + `recording.jumpAt`, `/api/scans` + `/api/scans/<id>/file` samples), in game time, cached
-  in `squad-cache/` for offline. Watch together shows the large view's player on the same map (`wtMapSetup` /
+  in `squad-cache/` for offline. Rosters (hub with rosters, Dec 2026: two equal squads of one team): only the
+  player's own roster's paths (`/api/rosters` `me.roster` + members, or the document's `roster`; coach = roster 0 =
+  everyone; an older hub = everyone); Settings → Team hub and the Team tab show "Roster: <name>" from `/api/me`
+  (`hub.roster_of_me`). Teammates' mic tracks are filtered by the hub (`/api/team-tracks`). Watch together shows the large view's player on the same map (`wtMapSetup` /
   `wtMapTick` from `session.js`'s 4-per-second tick). Redraws: at most 4 per second, none while the window is hidden.
 - **Hub backup copy** (`pcs_recorder/hubbackup.py`, coach's hub key only, hub 0.5.4 `GET`/`HEAD /api/backup/latest`):
   a second copy of the hub's nightly zip (`pcs-hub-<yyyymmdd>.zip`) on the coach's main PC (coach's decision, 17 Nov
@@ -403,7 +539,7 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   drive (refused). Once a day from 04:00 (or the next app start after), only while Apex is closed and nothing records,
   scans or records review talk (not even a request then): HEAD, skip if that date is there, download at background
   priority to `.partial`, check size + zip, rename; Apex starting meanwhile stops it (not a failure). Keeps the newest
-  N (14) files named exactly `pcs-hub-<8 digits>.zip`, nothing else touched. No pop-up: one Activity line
+  N (14, at most 14, none 14+ days older than the newest: decision 8, 15 Dec 2026) files named exactly `pcs-hub-<8 digits>.zip`, nothing else touched. No pop-up: one Activity line
   "Hub backup copy failed: <reason>" after failures on 3 days in a row. State in `hub-backup.json` (never the key).
 - **Scanner robustness**: never trust a single read. Ring clock via countdown consistency, harvesters only if
   seen in ≥ 25 % of map opens, feed lines matched by time AND names. 4:3 stretched recordings are supported.
@@ -428,9 +564,13 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   build) until the scan completes: when Apex starts, the app stops the scan (`core.stop_tree`, nothing stays in
   memory) instead of suspending it, and the next run goes on from the chunks still to do. `result_files` never
   sends `.partial`. 4:3 stretched views fill only the boxes their readers look at (`view_top` rows 0..640).
+  `keyframes()` raises when ffmpeg ends with an error code before the chunk's end (killed with the scan tree, a decoder
+  crash): such a chunk fails, is never kept as finished (20 Nov 2026: a chunk cut short at 4155 s of 18 Nov 22.28 was kept
+  in `.partial`, and the rerun lost a game's last 7 minutes, the next game and every feed line up to the next chunk).
 - **Scan on the team server** (`pcs_recorder/serverscan.py`, hub `hub/scanjobs.py`, setting `server_scan`, off by
   default; prototype 19 Nov 2026): the headless scan process (`pcs_app.py --scan`) first tries the hub. It makes a
-  light copy (stream copy of the keyframe packets + track 1, `-copyts`: ~0.7-0.95 GB per hour, seconds, no decoding),
+  light copy (stream copy of the keyframe packets + the game track, never another track: none when "Game sound" was
+  off, `serverscan.game_track`; `-copyts`: ~0.7-0.95 GB per hour, seconds, no decoding),
   sends it through `/api/uploads` kind `scan-source` with the recording's length, this PC's chunk count, decoder family
   and scanner version (results depend on all four), and polls `/api/scan-jobs/<id>`. The scanner's 60 fps reads
   (`pcs_hud._corner`: frame-exact jump, landing, ring 1) need frames between keyframes: with `--clips DIR` the scanner
@@ -440,6 +580,24 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   would. Results land in the usual results folder and are sent as after a local scan. Any failure (worker off 409,
   other scanner version 409, old hub, failed job, > 3 h) = local scan at once. Checked identical to a local scan (all
   of scan.json / feed.json but perf, scannedAt) on 3 recordings, CPU and GPU decoding.
+  **Scrim and ranked only** (coach, 5 Dec 2026, question 100: "scan on the pc first for the gamemode, isolate the scrim
+  and ranked games, disregard everything else for the server"): before the light copy, `ServerScan.check_modes` runs
+  `pcs_scan.mode_probe` on this PC: one keyframe every `PROBE_EVERY` (3) s (`keyframes(every=)`: ffmpeg's `select`
+  first in the chain, the others never converted or piped; ~40-50 ms per probed keyframe on the coach's PC, ~40 s for
+  40 min of recording), the scanner's own mode signs only (legend select rank badges, banner word, drop screen, ring
+  clock, RP panel, playlist emblem, Firing Range box). Reads are cut into stretches at the pre-game screens (a gap of
+  `PROBE_GAP` 240 s starts a new one): `ok` (drop screen or a ranked sign; an unnamed emblem ignored, as `mode_seen`),
+  `other` (pubs / Wildcard named by >= 3 emblem reads or the banner word, even next to a ranked sign; an unnamed
+  playlist emblem alone), `unknown` (>= `PROBE_GAME` 10 ring clock reads and nothing names the mode), `none` (lobby).
+  Firing Range time is allowed (coach, 6 Dec 2026, decision 120: his ranked sessions start with a Firing Range warm-up
+  in the same recording): every read inside a Firing Range stretch (`range_stretches` +-`RANGE_PAD`) is dropped before
+  the stretches are judged, so it counts neither way (a Firing Range-only recording has no game: scanned here). An
+  answer kept by the first rule ("Firing Range time") is read again.
+  Sent only with an `ok` stretch and no `other` / `unknown`; else Fallback = scanned here,
+  nothing made or sent, the reason in scan.log. A probe that fails = not sent. The answer is kept in
+  `server-scan.json` (`probe`, with the file size), so a scan stopped by Apex doesn't probe again. 16:9 only: a 4:3
+  stretched recording reads nothing and scans here. `pcs_scan.py --mode-probe <rec>` prints the answer. The hub is
+  unchanged (it never knew the mode; older apps still send everything).
 - **GPU and CPU decoding give the same scan** (20 Nov 2026, `pcs_hud.sw_format`): AV1 / HEVC / H.264 decoding is exact,
   so the GPU and the CPU decode the same YUV values (0 different frames, coach's RX 9070 XT d3d11va vs libdav1d). The
   differences came after: a GPU decoder hands frames over as NV12, the CPU as yuv420p, and ffmpeg's NV12 -> RGB route
@@ -493,6 +651,30 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   checked with `icons_valid`, a refused asset is not downloaded again; the Team link is then optional), else through
   Settings → Team link (a Google Drive "Anyone with the link" file). Re-checked every 6 hours, saved in the data folder. `drive.file` sign-in can't read a file someone else
   shared, which is why it is a pasted link. No file = no weapon names, scan otherwise unchanged.
+- **Kill-feed lines in Ranked** (20 Nov 2026): the feed's text ends ~85 px in from the box in Ranked (the rank emblem
+  sits further in), ~55 px in pubs; `Feed.read` takes a line whose text ends within `RIGHT` (100) px of the box. Before,
+  only lines ending within 60 px were taken, so a Ranked line was captured only when something bright happened to sit
+  behind its right end: most Ranked kill lines were never read (7 Nov / 17 Nov: our knocks, `[Bleed Out]` kills, badge
+  lines). Our kills that give RP read `[badge] killer [weapon | Bleed Out | ability] [badge] victim +N RP`
+  (`rp_parts`: the number by `pcs_ranked.feed_rp`, the victim's badge by `victim_badge`): the victim's badge is left out
+  of the victim's name (it is blue / teal like a squad name: both sides read 'squad' and the kill was dropped), a gold
+  skull before it = headshot, the green '+N RP' (also a fading one, `green_end`) is cut off so the name's shape matches
+  the same line before its RP showed; a weapon line with '+N RP' is a kill by us (knocks give no RP: a red arrow there
+  is a red screen) and `rp` is kept on the line; a line with no weapon icon (`[Bleed Out]`, `[Finisher]`, an ability)
+  with '+N RP' and the victim's badge is our kill (`rp_kill`, killer colour when read). Captures of one line
+  (`pcs_fights.squad_lines`): each counted line is followed through its captures; a capture is that line again when it
+  fits its LAST capture (same place +-15 px or lower: lines never move up) or has the same enemy name. Same place within
+  10 s: names roughly alike (60 of 144 points) or a thin (half hidden) shape; moved down: the same, the colour may be
+  read 35 degrees off over a red screen; a line on one of us (enemy name left of the weapon, read over scenery): same
+  event and weapon within 10 s (kill: 25 s) at the same place or lower is that line whatever the name; '+N RP' kill
+  lines with the same number are compared without weapon (misread over red) and colour. Lines while the player is dead
+  and spectating (`dead_spans`: 2 s after each `ownDeaths` to his respawn, and 5 s after `tEndGame`) are not ours: the
+  game spectates the killers and colours their names. Colour against the background (`_name`, coach's decision
+  21 Nov 2026): the plate is see-through, so on a bright orange / yellow / red / blue screen the background between
+  white letters passed the colour test and outnumbered them (about 1 in 30 new Ranked lines read an enemy as ours); a
+  name is drawn white or in its squad colour, never both, so a word whose ink is more than `NAME_WHITE` (8 %) white gets
+  no side (squad names on our recordings: at most 5 %; white names over coloured screens: 9 to 40 %). Left: a bright
+  patch next to the weapon icon with no letters (7 Nov 4482), and coloured names of other squads. Measured: see "Fights" and the PR.
 - **Legend select screen**: `pcs_hud.Legends` recognises the squad roster at the top left before a game (ranked:
   rank badges left of the slots; other modes: no badges, roster 114 px further left). A screen seen for 8 s to
   2 min starts a game (`games[].select`: `tFirst`, `tLast`, `ranked`, `squad[]` with `slot`, `legend`, `self`,
@@ -521,8 +703,8 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   top (`view_top`: rows of the top band x 4/3, same as the ring clock and kill feed). The game draws that HUD at its
   4:3 render size, so text is softer: `Legends43` (own name: little colour left, `MINE` 5), `Banner43` (white cut 190,
   70 cells), `SquadsLeft43` (white cut 200; each digit must also be read the same by the grey own-stats test, font 'B'),
-  `OwnStats43` (lower ink cut, plate rows further out, the table's shapes softened (`_soften`), the damage and knocks
-  icons joined from their pieces; `read` also gives `_seen` = numbers whose place was found: a game total is refused
+  `OwnStats43` (lower ink cut, plate rows further out, the table's shapes softened (`_soften`), the damage and team
+  assists ('knocks') icons joined from their pieces; `read` also gives `_seen` = numbers whose place was found: a game total is refused
   when its number was seen but not read twice after its last read). Layout known (`mode`, or votes for stretched) =
   stretched view only; while nothing is known in a chunk (votes tied) both views are read and the select read whose
   named slots score higher wins (the 16:9 reader "reads" a stretched roster with slots misplaced); a stretched banner
@@ -531,22 +713,29 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   on the coach's PC): per keyframe never a wrong number for own stats (2 recordings, ~2,400 keyframes), squads 1 wrong
   read (a higher count, ignored by the timeline). Not done: 16:10 (1728 x 1080) stretched, the RP panel / RP lines,
   minimap, squad cards, bars and heals (bottom band) on stretched recordings.
-- **Own stats**: `pcs_hud.OwnStats` reads the recording player's kills, assists, knocks and damage from the strip under
-  the squads counter. Nothing there is at a fixed place (plates come and go, the group shifts left as numbers grow,
-  pubs has no knocks plate and smaller kills / assists digits): the strip is cut into white shapes (brighter than the
+- **Own stats**: `pcs_hud.OwnStats` reads the recording player's kills, assists, team assists (reader key `knocks`:
+  legacy name) and damage from the strip under the squads counter. Nothing there is at a fixed place (plates come and
+  go, the group shifts left as numbers grow, pubs has no team assists plate and smaller kills / assists digits): the strip is cut into white shapes (brighter than the
   plate behind them) and dark shapes on bright plates, and each number is found next to its icon (damage digits end at
   x = 2336). Digits are compared as grey 12 x 18 cells, each at its own contrast, with the shapes in `pcs_banner.json`
-  (`strip`: per size 'S' 17 px, 'B' 22 px, 'K' knocks; 'X' = not a digit); a doubtful digit = no number. Kills need
+  (`strip`: per size 'S' 17 px, 'B' 22 px, 'K' team assists (legacy letter); 'X' = not a digit); a doubtful digit = no number. Kills need
   the skull icon left of them. For about 2 s after a number changes the strip flashes red (icons red / pink, digits
   still white): `OwnStatsRed` reads it again with the icons cut on the red channel, only when no damage was found and
   the damage icon's place is red (`flash()`); 357 more keyframes read on 5 recordings, none inconsistent, a change
-  read ~1 s earlier on average (kills 19 of 48 changes), per-game totals unchanged (21 Nov 2026). `games[].own` (+ `damageReads` = [[t, value], ...]: the damage reads as change points plus the last read, for the
+  read ~1 s earlier on average (kills 19 of 48 changes), per-game totals unchanged (21 Nov 2026). The third number
+  ('knocks', Ranked only: pubs and scrims show no such plate) is not the player's knocks: it is Ranked **team
+  assists**, the kills the player's squad made that he did not take part in (no kill, no assist from him) (coach,
+  15 Dec 2026, while labelling; it never moved on his own knocks on the 17 / 18 Nov Ranked recordings). The player's
+  real knocks show only at the very end of a game, on the "stat recap" / credits screen (not read yet: backlog).
+  `own.teamAssists` (+ `teamAssistsAt`, `teamAssistsLastRead`) has the value; `own.knocks` (legacy name: this is team
+  assists) and `own.participation` (the name used 21 Nov - 15 Dec 2026) keep the same value for the contract. The
+  review shows it as "Team assists" ("Assists d'équipe"); never use `own.knocks` as knocks. `games[].own` (+ `damageReads` = [[t, value], ...]: the damage reads as change points plus the last read, for the
   hub's damage per life, decision 35) = for each number the value of the last two reads of the game, which must
   agree (+ `...At`, `...LastRead`); none when values read twice went down, or when the number stopped being read
   > 10 s before the strip did. Damage often grows in the last second of a game (final fight), read once: by the
   coach's decision (16 Nov 2026) that last read counts when it is above every earlier read of the game and at most
   `SINGLE_JUMP` (250) above the read before it (largest real rise between two reads seen: 178); then
-  `damageSingleRead` is true. Kills, assists and knocks keep the two-read rule (no last-second single reads to check
+  `damageSingleRead` is true. Kills, assists and team assists keep the two-read rule (no last-second single reads to check
   the rule on). Reads taken while spectating are dropped. Check set (dev and held-out games): no wrong read; damage
   totals right in 15 of 15 games (5 rest on a single read). A misread units or tens digit that comes out higher
   would still pass the single-read rule: it relies on the digit test (no misread seen in ~9,000 reads).
@@ -584,6 +773,17 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   circle in round k + 1's wait; `rUnits` from the map scale in `CAL`), `ringSpeed` (`closing`: radius change per
   second while the player watches it close; `ends`: radius drop / closing time). Stage = the ring phase running at
   that moment (`games[].ring`), so rounds must be numbered for stages (None otherwise).
+  **Ring console disc** (21 Nov 2026): after a ring console use the full map also shows the ring after the white next
+  ring as a see-through GREEN disc, tint strongest at its edge, fading inwards (teal / purple discs are other features).
+  `read` gives it as `reveal`: edges where green rises much more than red and blue (`edges_reveal`, `measure_reveal`),
+  same Hough + local search, support >= `REVEAL_SUPPORT` (0.4), inside the next ring (else the current one) and under
+  0.85 x it. Per game `ringReveals` (`attach_reveals`, after `ringIntel`): [{t, tLast, reads, cx, cy, r, mapX, mapY,
+  mapR, rUnits, stage, ring (by size: `ring_of_radius`), feedAt?}], a disc needs 2 reads or 1 read + a feed reveal line
+  (300 s before to 30 s after; the console shows the map while used, so the disc can come first). ~0.3 s more per ring
+  read (1.0-1.5 -> 1.3-1.8 s), current / next unchanged. Check set `pcs-handoff\checkset\checkset-ringdisc.json` (per map
+  open, dev 17 Nov 15.11, held 18 Nov 22.28 + 16.32, 7 Nov, 15 Nov): dev 30 / 30 opens with a disc found, 0 false of
+  24; held 13 / 13, 0 false of 30; circles vs the ring 2 end read later 0.07-0.11 % apart. Many reveals show no feed
+  line we caught: the disc finds more of them than `ringIntel`.
 - **Care packages and strongholds** (`pcs_mapicons.py`, every `ICONS_EVERY` = 2 s of full map, ~0.35 s a read):
   care package = a light diamond (|dx| + |dy| ~ 23.5 px at 1440p, same size zoomed or not) with a helmet inside; the
   helmet is compared with `CARE_SIGNS` (12 x 12 signs derived from the RSX `care_package_icon`, never the image).
@@ -659,23 +859,30 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   feedLines [t]}] and
   `ringDamage` = {seconds, damage (estimate), measured (health drops read), segments [{t0, t1, seconds, ticks, perTick,
   damage, measured, round, how}]} (None when the own card was never read). Evidence of a fight: our squad's kill-feed
-  lines (a line captured again lower in the feed within 10 s counts once; a "squad" name in a colour none of our squad
-  has is not ours), own knocks (and their end; a knock within 8 s after a stretch outside is the ring's), shield +
+  lines (each line once, see "Kill-feed lines in Ranked"; a "squad" name in a colour none of our squad has is not ours,
+  except a '+N RP' kill line whose killer name gave no colour), own knocks (and their end; a knock within 8 s after a stretch outside is the ring's), shield +
   health lost; joined when < 25 s apart. Result: kills decide (the player's own death in the fight counts as a kill on
   us), then any knock lead, then damage dealt (`damageDealt`: the own damage number's rise from before the fight to 3 s
   after it, values read twice; None when not read) against `damageTaken` when they are `DAMAGE_LEAD` (100) or more
   apart; a squad wiped in it = lost; else even (coach's decision 32, 20 Nov 2026). `decidedBy` = wiped | kills | knocks
-  | damage | "" (even). Third party: more than 3 enemy names, a name first seen
+  | damage | "" (even). The game ending for us within 3 s of a fight's last evidence (`tEndGame`, not the last squad,
+  no respawn after) = the squad went out in it: wiped, and a kill on us when no death was read. Third party: more than
+  3 enemy names (two name shapes within 60 of 144 points are one name: read over scenery they vary), a name first seen
   >= 20 s after the first enemy line knocking one of us, or hits / gunfire (`pcs_audio` loudness 10 dB over the game's
-  median in 35 % of 3..15 s) after every opponent met died. Loudness does not find or join fights: 10 dB windows are
-  29 % of fight time and 12 % elsewhere (7 Nov). Ring: a stretch outside needs ring ticks (health drops of one size,
+  median in 35 % of 3..15 s) after every opponent met died (not when an enemy line on one of us is up to 5 s newer
+  than our last kill, or above it in the same capture: that enemy was still up; 7 Nov 6304, two names 50 points apart
+  read as one). Loudness does not find or join fights: 10 dB windows are 29 % of fight time and 12 % elsewhere
+  (7 Nov). Ring: a stretch outside needs ring ticks (health drops of one size,
   shield unchanged: ring damage skips shields; 3+ ticks with the shield up, 4+ without, or 2+ inside red edges; 1.5 s
   tick from the deathfield script; 3-4 a tick seen); `read_storm` (share of red-tinted pixels in four thin edge strips,
   own card alive only) only widens it: Storm Point's red grass and E-District's red-lit streets tint the strips like the
   ring does. Damage = ticks lasted x tick size. Truths `pcs-handoff\checkset\checkset-fights.json` (dev 7 Nov, held
   17 Nov, labelled on the feed line images + own card, frames for the ring): held fights found 18 / 19, result 18 / 18,
-  third party 12 / 15 (3 false); ring stretches 2 / 2, one false 8 s stretch of 1-point ticks. Weak spot: our own kill
-  lines on a red plate (+RP) are read with both sides 'squad' (pcs_hud.kill_parts): such a fight is missed.
+  third party 12 / 15 (3 false); ring stretches 2 / 2, one false 8 s stretch of 1-point ticks. 20 Nov 2026 (Ranked kill
+  lines read, labels re-checked by eye: 5 corrected where badge / '+RP' / [Bleed Out] lines had been missed): dev result
+  15 -> 18 / 18, third party 18 / 18 both; held found 18 -> 19 / 19, result 14 -> 18, third party 13 / 15 -> 15 / 16
+  (numbers in the PR, also against the old labels). Left: fights joined across two exchanges < 25 s apart (17 Nov 3343
+  reads even: Carbonzai's knock and kill 8 s after our win).
   The review player draws fights as bands on the kill feed lane (green won, grey lost, amber even, dashed = third party)
   and time outside the ring as an orange bar on the rings lane, both in Events.
 - **Highlights** (`pcs_highlights.py`, key plays for the team's media person, 19 Nov 2026): per game `takedowns`
@@ -685,10 +892,12 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   player's current values, `pcs_server.regroup_highlights`): a chain = own knocks / kills each within 8 s; 3+ enemies =
   multi, 2 enemies whose first takedowns are within 5 s = double, 3 own kills in a chain = wipe, 2 enemies while no
   teammate card is alive in a fight that ends won = clutch. Every takedown needs two sources: a kill-feed line in the
-  player's own colour (legend select `self`), the kills number on the strip (only kills: in Ranked the third number rose
-  when teammates knocked enemies the player had hit, so it is not his knocks), the damage number rising, a fight.
+  player's own colour (legend select `self`), the kills number on the strip (only kills: in Ranked the third number is
+  team assists, squad kills without the player, never his knocks), the damage number rising, a fight.
   The kills plate flashes red ~2 s after a change and is not read then: steps are placed inside that gap. A knock and a
-  kill of ours within 5 s are one enemy; one line captured again (same event and weapon within 10 s) counts once.
+  kill of ours within 5 s are one enemy; one line captured again (same event and weapon within 10 s) counts once,
+  unless it came in above where the earlier line already was at that moment, same capture included (lines never move
+  up; 17 Nov 2045 / 2048: the second knock at the top while the first was captured lower in the same second).
   Review: "Highlights (n)" at the top of Events (click = seek, "Clip it" = clip bar from 5 s before to 3 s after),
   gold stars on the kill feed lane. Truths and numbers: private handoff folder and the PR (feed lines with rank badges
   are sometimes not captured: then the kills number places the kill).
@@ -730,7 +939,15 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   (∞ for the magazine) and modes with no reserve limit (∞ under the magazine: 7 Nov) read as nothing. The weapon in hand
   (slot 1 / 2) = the white name under the panel. Heal slot left of the tactical: the selected item's count (white,
   right-aligned at x 717, rows 1347..1364; columns searched below row 1352 left of x 702, where the icon reaches) and the
-  item by colour (blue = shield cell / battery, not told apart; white = syringe; red = med kit; orange = phoenix, unseen).
+  item by colour (blue = shield cell / battery; white = syringe; red = med kit; orange = phoenix, unseen).
+  Cell vs battery (`heal_kind`, 21 Nov 2026): same blue; a cell's box reaches the icon's bottom (blue rows to 37-38 of
+  `HEAL_ICON`), a battery's box ends higher (29) with a white grille under it (~380 white px; ~120 under a cell); neither
+  shape = no name. `read()` gives it as a 7th value, per game `healSlot` {cols [t, item, count]} (cell / battery /
+  syringe / medkit / phoenix / none; a new item kept once read twice in a row), `healTimeline` unchanged. Check set
+  `pcs-handoff\checkset\healslot\` (split as the ammo set): cells dev 94 / 95, held 91 / 93, batteries 25 / 26 and
+  25 / 25, syringes and med kits all right, none wrong (the rest unnamed). The ammo set's 'b' labels were cells.
+  Phoenix kit and ult accelerant: never selected in the slot on our 7 recordings; the game's phoenix icon is black and
+  white with an orange bar, which the colour test leaves unnamed (no false syringe): not read yet.
   Only the selected kind is shown, so this is "heals of that kind", not all heals. Empty slot = its key hint box (x
   673..701, rows 1380..1406) with no icon and no count, trusted only with the magazine read on the same frame (the death
   box screen hides the slot). Digits: 12 x 18 grey cells against `pcs_banner.json` `ammo` (fonts M, R, H, 'X' = not a
@@ -743,6 +960,32 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   read twice in a row after the player had heals in that game. Spectating frames are left out. Review: amber / red marks
   on the events lane, Events "Fight started low on ammo" / "Out of heals", game bar "Low-ammo fights a of b", "Out of
   heals". Check: hand-read samples (`pcs-handoff\checkset\ammo\`; see HANDOFF 19 Nov).
+- **Inventory screen** (`pcs_inventory.py`, table `pcs_inventory.json`, 16:9 only, 21 Nov 2026): what the player carries
+  when they open the inventory (Tab). Found by the dark bottom bar and the weapon cards' '1' / '2' boxes (x 901 / 1634,
+  rows 220..252): a few pixels, 0.05 ms on other keyframes; read only then (~15 ms, on ~2 % of keyframes). Weapons: the
+  white shape on each card against signs of the game's `weapon_icons/r5` images (40 x 14 cells + width / height; names
+  are the game's file names: r97 = R-99, energy_ar = Havoc, dragon = Rampage, `p2020_akimbo`). Attachment slots (4, or 5
+  with a hop-up) and armour / core / backpack: tier colours (1 white ... 5 red), 0 = a hop-up filled without a tier bar,
+  None = empty or covered. Backpack: 2 rows x 8 slots (x 1032 + 130 k, rows 803 / 934); a slot is read only when its
+  frame lines are all there (tooltips and dragged items cover slots); the item by 16 x 14 colour cells against signs of
+  the game's loot / ordnance / ammo images placed where the screen draws them (frag: colours from our recordings, the
+  image holds only its white), each with its own largest distance; how many by the stack bar (one segment per unit for
+  heals and grenades; ammo bars are coarse, so ammo is counted in stacks). `tools/inventory_signs.py` builds the table
+  from a private RSX export (`ui_named/rui`); no image is in the repo. Per game `inventory` = [{t, tEnd, reads, weapons,
+  attachments, heals {kind: n}, grenades, ammoStacks, ultAccel, armor, core, backpack, slotsOpen, slotsLocked,
+  slotsUnread}], one per opening (keyframes <= 3.5 s apart), from its last keyframe; a value that differs between the
+  last two keyframes is left out; no slot read at all = heals etc. None. Held-out check (`pcs-handoff\checkset\checkset-inventory.json`, 30 frames of 18 Nov
+  22.28, 15 Nov, 7 Nov; dev 17 Nov): no wrong value; weapons 52 / 58 (the rest covered), heal slots 140 / 146, grenade
+  slots 59 / 62, the count right on all 204 heal / grenade slots read, ammo kind 58 / 68, armour / core / backpack 30 / 29 / 30 all right.
+  **Ammo rounds** (5 Dec 2026, coach's answer to question 113, `count`): the number at an ammo slot's bottom right,
+  right-aligned (units digit x 97..111, tens x 80..94, rows 69..90 of the slot), light grey pixels as whiteness 0..1,
+  each cell against `countDigits` signs (mean of our 17 Nov dev frames per digit and cell, 1 px search; ' ' = empty tens
+  cell), accepted <= `COUNT_ACCEPT` 0.09 and `COUNT_MARGIN` 0.02 ahead of another digit, else no number. Each read's
+  `ammo` = [[row, col, kind, rounds | None]]; per opening `ammo` {kind: rounds}, a kind only when every slot of it was
+  read and the last two keyframes agree. Check (`pcs-handoff\checkset\inventory\ammo-counts\`, truths read by eye on every
+  held ammo slot crop, 18 Nov 22.28 / 15 Nov / 7 Nov, split as above, before scoring; signs and limits set on dev):
+  295 / 295 numbers right, none wrong, 5 slots showing no number left unread. Stacks seen: up to 80 (7 Nov light /
+  heavy), 60 (later), shotgun 20; no 3-digit count. Not read yet: attachment kinds, survival item, legend upgrade tree.
 - **Minimap position** (`pcs_minimap.py`): where the player is, every few seconds, without the debug overlay (only
   the coach has it). The HUD minimap (top left, 16:9, centre (226.5, 226) at 1440p) is north-up (only the arrow
   turns) and its centre is the player. Its zoom is one of a few fixed levels, the same world scale on every map:
@@ -770,6 +1013,24 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   (`pcs_banner.json` `ringReveal`, grey cells from our own recordings; English text only). Feed lines get `ringReveal`
   (score), games get `ringIntel` [{t}] (recording time; [] = none seen). A line is checked when first saved and on
   its next 4 captures (it is often saved while fading in). Check set field `ringReveal` (reader `ringreveal`).
+  **Who and what next** (coach's decision 2, 21 Nov 2026): `ring_reveal_by` = 'self' when the line starts with "You"
+  (74-77 px from the first word to the fixed words on the saved picture and the shape of "You", `ringRevealYou`),
+  'mate' for a wider name, none when unsure (first word at the picture's edge); lines get `ringRevealBy`, `ringIntel`
+  items `by`. While the player is dead the feed is the spectated player's: their "You" is a teammate
+  (`spectatedYou`). `pcs_ring.check_map_opens` (from the scan's full-map keyframes) adds `mapOpenAt` (first map open
+  from 10 s before the line to the game's end) and `mapCheck`: opened (within `MAP_OPEN_S` = 15 s since 5 Dec 2026, coach's answer to question 96, to be refined from
+  pro VOD timings; it was 20 s: on 13 lines the
+  map was opened 10 s before to 12 s after when it was opened for the reveal, else 24 s or more later) | notOpened |
+  dead | died (within the 15 s; the review judges older 20 s scans again from `mapOpenAt`). Keyframes are ~1 s apart: a glance under a second can be missed.
+  Callout (`pcs_recorder/ringcalls.py`, `/api/ringcalls?id=`): a ring / zone word (EN, FR) from 10 s before to 30 s
+  after the line, said by the one who scanned: own scan = the player's own transcript (`<rec>.comms.json`, only with
+  their transcripts yes); a teammate's = the lines the hub's replay of that game gives this key (`/api/replay/<gk>`
+  `comms`: only teammates who said yes and share their mic track; `squadpaths.game_comms`, cached in `squad-cache/`,
+  never asked while a game runs). "Not called out" only when that transcript exists (a teammate's scan: every
+  teammate's, the line doesn't say which one). Review player: "Ring scanned" (green round-head tick on the rings lane,
+  Events "by you / by a teammate · map opened after 0:08") and the misses "Ring scanned · map not opened" (with
+  "opened 0:26 later") and "Ring scanned · not called out" (orange square-head ticks); legend items only when the
+  recording has scans.
 - **Sound cues**: correlation on mel spectrograms and Shazam-style hashing both failed in the 3D game mix.
   What works: narrowband tone strength against its ±30 Hz neighbourhood (ring alarm = 374 + 533 Hz pulses).
   Screen and sound check each other (`pcs_audio.attach`, branch `audio-cross`): a countdown end read on screen lets a
@@ -789,6 +1050,13 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   a full hub key / invite code), and any other binary or > 1 MB file not in its `ALLOWED_BINARY` list (our icons,
   `rank_rp.npy`). Prints paths and kinds only. A new icon or derived-numbers file goes into that list on purpose.
 
+- **Publish a release to the hub** (`tools/publish_to_hub.py`, Dec 2026): `--tag v1.15.0` downloads the release's exe
+  with gh and checks it against GitHub's digest (none = refused), or `--exe <file> --version 1.15.0` (with `--tag` it
+  must match that release); dry run unless `--write`; then hub `/api/uploads` kind `app` in parts of 50 MB, the hub
+  checks the SHA-256 again. Hub address: `--hub` or the app's `recorder.json`. Coach key: `PCS_HUB_KEY`, else the app's
+  `hub_key.dat` (DPAPI, this Windows user), else a prompt; header only, never printed. No key on GitHub: the coach
+  runs it after each release, before players' apps look (they look every few hours).
+
 - **Region cache** (`tools/region_cache.py`): decodes a recording once with the scanner's own `keyframes()` and keeps,
   per keyframe, the small boxes the readers look at (`BOXES`: debug overlay, HUD minimap (`minimap`), top-left block for legend select /
   banner / ring clock, rest of the banner words, top-right counters, kill feed, squad cards + own bars `squad`, added
@@ -805,7 +1073,7 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.13.1 is
   then down to 1440 x 1080 and up again), all-intra H.264 with the same times and the game audio. HUD readers only:
   the full map and drop screen are not rebuilt the way the game draws them. Game footage: never in the repo.
 - **Check set** (`tools/check_set.py score <file.json>`): truths read by eye at given times (squads left, kills,
-  assists, knocks, damage, legends, mode, map), scored against the readers on the region cache: per field, truths /
+  assists, knocks = team assists (legacy field name; `teamAssists` scores the same read), damage, legends, mode, map), scored against the readers on the region cache: per field, truths /
   read / correct at the nearest keyframe and within 3 s, misses listed. Format in the module and
   `tools/checkset_example.json`; the real set references private recordings and lives in the handoff folder.
   Build a new reader against it, and add a truth only when the value was read on an extracted frame. Truths carry a

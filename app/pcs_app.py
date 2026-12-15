@@ -22,7 +22,7 @@ from pcs_core import APP, OUT, BUILD, SETTINGS
 def selftest(out):
     """Used by the build: proves the libraries, the scanner and the interface files are inside the exe."""
     try:
-        import numpy, scipy.ndimage, scipy.signal, PIL.Image, pcs_scan, pcs_hud, pcs_audio, pcs_ring, pcs_respawn, pcs_bars, pcs_mapicons, pcs_fights, pcs_usage, pcs_ammo, pcs_minimap, pcs_ranked, pcs_highlights, scipy.fft, tkinter   # noqa: F401
+        import numpy, scipy.ndimage, scipy.signal, PIL.Image, pcs_scan, pcs_hud, pcs_audio, pcs_ring, pcs_respawn, pcs_bars, pcs_mapicons, pcs_fights, pcs_usage, pcs_ammo, pcs_inventory, pcs_minimap, pcs_ranked, pcs_highlights, scipy.fft, tkinter   # noqa: F401
         import psutil, obsws_python, pystray, requests, pcs_recorder.runtime, pcs_server, webview   # noqa: F401
         import pcs_bans   # noqa: F401
         import pcs_recorder.hub   # noqa: F401
@@ -30,8 +30,8 @@ def selftest(out):
         import pcs_recorder.watch, pcs_recorder.talk, websocket   # noqa: F401
         import pcs_recorder.tracks   # noqa: F401
         import pcs_recorder.games   # noqa: F401
-        import pcs_recorder.minimaps, pcs_recorder.squadpaths, pcs_recorder.weaponicons   # noqa: F401
-        import pcs_recorder.crash   # noqa: F401
+        import pcs_recorder.minimaps, pcs_recorder.squadpaths, pcs_recorder.weaponicons, pcs_recorder.ringcalls   # noqa: F401
+        import pcs_recorder.crash, pcs_recorder.redaction   # noqa: F401
         import pcs_recorder.hubbackup   # noqa: F401
         import pcs_recorder.teamtracks   # noqa: F401
         import pcs_recorder.serverscan   # noqa: F401
@@ -39,6 +39,9 @@ def selftest(out):
         import pcs_recorder.precheck   # noqa: F401
         import pcs_recorder.comms, pcs_transcribe   # noqa: F401
         import pcs_recorder.clips   # noqa: F401
+        import pcs_recorder.rangeclips   # noqa: F401
+        import pcs_recorder.hublabels   # noqa: F401
+        import pcs_recorder.chimes   # noqa: F401
         import pcs_i18n   # noqa: F401
         numpy.zeros((4, 4)).sum(); scipy.ndimage.label(numpy.ones((3, 3)))
         r = tkinter.Tk(); r.withdraw(); r.destroy()
@@ -601,7 +604,22 @@ def main():
     quit_app()
 
 
+def fill_missing_streams():
+    """The windowed exe has no console: sys.stdout / sys.stderr are None in it and in every process it starts (the
+    scanner's worker processes, --scan, --finish-update). Anything printing an error there then fails, and that second
+    error made the exe show an error box on the player's screen (6 Dec 2026: a scan worker found its parent gone after
+    the scan was stopped for a game). Only missing streams get os.devnull: a real one (the --scan process's pipe the
+    app reads progress from) is kept."""
+    for name in ('stdout', 'stderr'):
+        if getattr(sys, name, None) is None:
+            try:
+                setattr(sys, name, open(os.devnull, 'w', encoding='utf-8'))
+            except OSError:
+                pass
+
+
 if __name__ == '__main__':
+    fill_missing_streams()             # before freeze_support: worker processes start from here and never return
     multiprocessing.freeze_support()   # the scanner splits recordings into parallel chunks
     if '--selftest' in sys.argv:
         selftest(sys.argv[sys.argv.index('--selftest') + 1]); sys.exit(0)

@@ -496,24 +496,51 @@ def _hue(p):
     return float(np.median(h))
 
 SQUAD_HUES = (('orange', 20, 58), ('green', 58, 105), ('teal', 150, 195), ('blue', 195, 250), ('purple', 250, 320))
+NAME_WHITE = 0.08      # a squad name has (almost) no white letters: at most this share of its ink is white
+
 def _name(seg, white, col, run):
-    """One word of a name -> None (too little to say), {'side': 'other'} or {'side': 'squad', 'hue', 'color'}."""
+    """One word of a name -> None (too little to say), {'side': 'other'} or {'side': 'squad', 'hue', 'color'}.
+    The colour must be the letters' own, not the background's: the feed's plate is see-through, so on a bright orange,
+    yellow, red, blue or purple screen the background between and around white letters passes the colour test and
+    outnumbers them (about 1 in 30 new Ranked kill lines read an enemy as ours, 20 Nov 2026). The game draws a name
+    either white or in its squad colour, never both: a word with white letters is not a squad name (squad names read
+    on our recordings: at most 5 % white ink; white names over coloured screens: 9 to 40 %)."""
     s, e = run; w = int(white[:, s:e].sum()); c = int(col[:, s:e].sum())
     if w + c < 40: return None
     if c > 0.6 * (w + c):
+        if w > NAME_WHITE * (w + c): return None              # white letters: the colour is the screen behind them
         h = _hue(seg[:, s:e][col[:, s:e]])
         return {'side': 'squad', 'hue': round(h), 'color': next((n for n, lo, hi in SQUAD_HUES if lo <= h < hi), 'other')}
     if w > 0.6 * (w + c): return {'side': 'other'}
     return None
 
-def kill_parts(rgb, wp):
-    """rgb: a feed line at full size; wp: the weapon found in it (Weapons.match).
-    -> {'marker': 'arrow' | 'skull' | 'other' | None, 'killer': ..., 'victim': ...} (names as in _name)."""
+def kill_parts(rgb, wp, rank=None):
+    """rgb: a feed line at full size; wp: the weapon found in it (Weapons.match); rank: what rp_parts found in a
+    Ranked kill line ending in '+N RP' ({'rpX', 'badgeX'}), or None.
+    -> {'marker': 'arrow' | 'skull' | 'other' | None, 'killer': ..., 'victim': ...} (names as in _name).
+    A Ranked line that gives us RP reads '[badge] killer [weapon] [badge] victim +N RP': the victim's badge sits where
+    the arrow / skull would be, and the green '+N RP' follows the name. Both are left out of the victim's name (its
+    shape must match the same line captured before the RP showed), and the badge never counts as a coloured name
+    (it is blue / teal, like a squad name: both sides read 'squad' and the kill was dropped)."""
     a = np.asarray(rgb, np.int16); y0 = max(0, wp['y'] - 6); y1 = min(a.shape[0], wp['y'] + wp['h'] + 6)
     out = {'marker': None, 'killer': None, 'victim': None}
-    seg = a[y0:y1, wp['x'] + wp['w'] - 2:]; white, red, col, gold = _feed_masks(seg); anyt = white | red | col
+    xs = wp['x'] + wp['w'] - 2; xe = a.shape[1]
+    if rank and rank.get('rpX') is not None and rank['rpX'] > xs: xe = max(xs + 1, rank['rpX'] - 3)
+    seg = a[y0:y1, xs:xe]; white, red, col, gold = _feed_masks(seg); anyt = white | red | col
     R = _gap_runs(anyt.sum(0) >= 2, 9); k = 0
-    if R and R[0][0] <= 45:
+    bx = None if not rank or rank.get('badgeX') is None else rank['badgeX'] - xs
+    if bx is not None and -4 <= bx <= 60:
+        # the victim's badge: every run it touches goes (a badge and the name can touch at the 9 px gap)
+        keep = []
+        for s, e in R:
+            if e <= bx - 2:                            # between the weapon and the badge: a gold skull (headshot) or nothing
+                n = max(1, int(anyt[:, s:e].sum()))
+                if e - s >= 18 and gold[:, s:e].sum() >= 0.45 * n: out['skull'] = True
+            elif s >= bx + 30: keep.append((s, e))
+            elif e > bx + 30 + 2:                      # the name glued to the badge: keep the name's part, from its ink
+                keep += [(bx + 30 + s2, bx + 30 + e2) for s2, e2 in _gap_runs(anyt[:, bx + 30:e].sum(0) >= 2, 9)]
+        R = keep; out['marker'] = 'rank'
+    elif R and R[0][0] <= 45:
         s, e = R[0]; n = max(1, int(anyt[:, s:e].sum())); w = e - s
         ys = np.nonzero(anyt[:, s:e].sum(1) >= 2)[0]; h = int(ys[-1] - ys[0] + 1) if len(ys) else 0
         if w <= 22 and red[:, s:e].sum() >= 0.5 * n: out['marker'] = 'arrow'; k = 1
@@ -531,6 +558,58 @@ def kill_parts(rgb, wp):
     R = _gap_runs((white | col).sum(0) >= 2, 9)
     if R and seg.shape[1] - R[-1][1] <= 45:
         out['killer'] = _name(seg, white, col, R[-1]); out['killerSig'] = _sig(white | col, R, -1)
+    return out
+
+def rp_parts(rgb):
+    """rgb: a feed line at full size. A Ranked kill line that gives us RP ends in a green '+N RP' and shows the
+    victim's rank badge before the victim's name (pcs_ranked reads both). -> None, or {'rp': N, 'rpX': where the
+    green text starts, 'badgeX': the victim's badge or None, 'badgeY'}."""
+    import pcs_ranked as PR
+    a = np.asarray(rgb)
+    rp = PR.feed_rp(a)
+    if rp is None: return None
+    g = PR._green(a); cols = np.nonzero(g.sum(0) >= 2)[0]
+    if not len(cols): return None
+    x = int(cols[-1])
+    for c in cols[::-1]:                     # the green cluster at the right end ('+', digits, 'RP')
+        if x - c > 24: break              # green only: the white name before it never joins
+        x = int(c)
+    vb = PR.victim_badge(a)
+    out = {'rp': rp, 'rpX': x, 'badgeX': None, 'badgeY': None}
+    if vb and vb[0] < x - 20: out['badgeX'], out['badgeY'] = int(vb[0]), int(vb[1])
+    return out
+
+def green_end(rgb):
+    """Where a green text block at the right end of a feed line starts ('+N RP' whose number was not read: fading, or
+    'All Previous Kill Points Increased' growing it), or None. Only to keep it out of the victim's name shape."""
+    a = np.asarray(rgb, np.int16); r, gg, b = a[..., 0], a[..., 1], a[..., 2]
+    # the RP green (~70, 245, 80), not a lime squad name (~150, 215, 60): red stays low
+    g = (gg > 150) & (r < 130) & (b < 130) & (gg - r > 80)
+    cols = np.nonzero(g.sum(0) >= 2)[0]
+    if len(cols) < 12 or int(g.sum()) < 60: return None
+    x = int(cols[-1])
+    for c in cols[::-1]:
+        if x - c > 24: break
+        x = int(c)
+    return x if cols[-1] - x <= 120 else None
+
+def rp_kill(rgb, rank):
+    """A Ranked kill line with no weapon icon ('[Bleed Out]', '[Finisher]', an ability) that gives us RP: only our
+    squad's kills give RP, so it is our kill. Needs the green '+N RP' read and the victim's badge found.
+    -> {'killer': {'side': 'squad', 'hue'?, 'color'?}, 'victim': {'side': 'other'}, 'victimSig', 'killerSig'?} or None."""
+    import pcs_ranked as PR
+    if not rank or rank.get('badgeX') is None: return None
+    a = np.asarray(rgb, np.int16); bx, rx = rank['badgeX'], rank['rpX']
+    by = rank.get('badgeY') or 0; y0 = max(0, by - 2); y1 = min(a.shape[0], by + 30)
+    seg = a[y0:y1, bx + 30:max(bx + 31, rx - 3)]; white, red, col, gold = _feed_masks(seg)
+    R = _gap_runs((white | col).sum(0) >= 2, 9)
+    if not R: return None
+    out = {'killer': {'side': 'squad'}, 'victim': _name(seg, white, col, R[0]) or {'side': 'other'},
+           'victimSig': _sig(white | col, R, +1)}
+    if out['victim'].get('side') != 'other': return None          # a victim in colour: not an enemy kill line
+    h = PR.killer_hue(np.asarray(rgb), bx)
+    c = None if h is None else next((n for n, lo, hi in SQUAD_HUES if lo <= h < hi), None)
+    if c: out['killer'] = {'side': 'squad', 'hue': round(h), 'color': c}
     return out
 
 def _sig(mask, R, direction):
@@ -597,6 +676,7 @@ class Feed:
     'victim' = {'side': 'squad' or 'other'} with the squad colour ('hue', 'color') for our own squad's names."""
     X0, X1, Y0, Y1 = 1820, 2470, 260, 640
     REVEAL_LOOKS = 4          # later captures of a line without a weapon checked again for the ring console words
+    RIGHT = 100               # a line's text must end within this many px of X1 (Ranked ends ~85 px in, pubs ~55)
     def __init__(self, weapons=None): self.recent = []; self.lines = []; self.weapons = weapons if weapons is not None else Weapons()
     @staticmethod
     def _text(p):
@@ -624,7 +704,10 @@ class Feed:
         self.recent = [r for r in self.recent if t - r[0] < 25]
         for y0, y1 in bands:
             mm = m[y0:y1]; cols = np.nonzero(mm.sum(0))[0]
-            if len(cols) < 20 or cols[-1] < mm.shape[1] - 60 or not self._texty(mm): continue   # right-aligned text only
+            # right-aligned text only. The feed's right edge is not where it was: pubs end their lines at x ~2415, Ranked
+            # at ~2385 (the rank emblem sits further in), so a Ranked line passed only when something bright behind it
+            # happened to reach the last 60 px (most Ranked kill lines were never captured; 20 Nov 2026).
+            if len(cols) < 20 or cols[-1] < mm.shape[1] - self.RIGHT or not self._texty(mm): continue
             x0 = max(0, cols[0] - 6); w = mm.shape[1] - x0
             sig = np.array(Image.fromarray((mm[:, x0:] * 255).astype(np.uint8)).resize((64, 6), Image.BILINEAR)) > 50
             dup = None
@@ -638,8 +721,11 @@ class Feed:
                     dup[4] += 1
                     try:
                         c2 = Image.fromarray(reg[max(0, y0 - 5):y1 + 5, x0:].astype(np.uint8))
-                        s = ring_reveal(np.asarray(c2.resize((max(1, c2.width * 2 // 3), max(1, c2.height * 2 // 3)), Image.LANCZOS)))
-                        if s >= RING_REVEAL_MIN: ln['ringReveal'] = round(s, 2)
+                        c2 = np.asarray(c2.resize((max(1, c2.width * 2 // 3), max(1, c2.height * 2 // 3)), Image.LANCZOS))
+                        s = ring_reveal(c2)
+                        if s >= RING_REVEAL_MIN:
+                            ln['ringReveal'] = round(s, 2); by = ring_reveal_by(c2)
+                            if by: ln['ringRevealBy'] = by
                     except Exception: pass
                 continue
             rec = [t, sig, w]; self.recent.append(rec)
@@ -650,23 +736,47 @@ class Feed:
             try:
                 full = reg[max(0, y0 - 12):y1 + 12, x0:]
                 wp = self.weapons.match(full)
+                rank = None; cut = None
+                try: rank = rp_parts(full) if self.weapons.T else None        # same as weapons: no icons file, no kill reads
+                except Exception: rank = None
+                if rank: line['rp'] = rank['rp']
+                elif self.weapons.T:
+                    try:
+                        gx = green_end(full)
+                        if gx is not None: cut = {'rpX': gx, 'badgeX': None}
+                    except Exception: pass
+                if not wp and rank:
+                    rk = rp_kill(full, rank)
+                    if rk:
+                        line.update(event='kill', arrow=False, marker='rank', **rk)
                 if wp:
                     arrow = red_arrow(full, wp['x'] + wp['w'], wp['x'] + wp['w'] + 80)
                     line.update(weapon=wp['weapon'], weaponName=WEAPON_NAMES.get(wp['weapon'], wp['weapon'].replace('_', ' ').title()),
                                 weaponScore=round(wp['score'], 2), arrow=arrow, event='knock' if arrow else 'kill')
                     try:
-                        kp = kill_parts(full, wp)
+                        kp = kill_parts(full, wp, rank or cut)
                         if kp['marker'] == 'arrow' and not arrow: line.update(arrow=True, event='knock')   # arrow fading out
                         if kp['marker'] == 'skull' and not line['arrow']: line['headshot'] = True
                         if kp['marker']: line['marker'] = kp['marker']
                         for key in ('killer', 'victim', 'killerSig', 'victimSig'):
                             if kp.get(key): line[key] = kp[key]
+                        if rank:
+                            # knocks give no RP: a red arrow read on a '+N RP' line is the red screen behind it
+                            line.update(event='kill', arrow=False)
+                            if line.get('marker') in (None, 'arrow'): line['marker'] = 'rank'
+                            if kp.get('skull'): line['headshot'] = True
+                            # '+N RP': only our squad's kills give RP, so the killer is ours
+                            # (his name may be cut off or unreadable) and the victim is an enemy
+                            if (line.get('killer') or {}).get('side') != 'squad': line['killer'] = {'side': 'squad'}
+                            if (line.get('victim') or {}).get('side') != 'other': line['victim'] = {'side': 'other'}
                     except Exception: pass
             except Exception: pass
             if 'weapon' not in line:
                 try:
                     s = ring_reveal(np.asarray(crop))
-                    if s >= RING_REVEAL_MIN: line['ringReveal'] = round(s, 2)
+                    if s >= RING_REVEAL_MIN:
+                        line['ringReveal'] = round(s, 2); by = ring_reveal_by(np.asarray(crop))
+                        if by: line['ringRevealBy'] = by
                 except Exception: pass
             rec += [line, 0]
             self.lines.append(line)
@@ -718,17 +828,61 @@ def ring_reveal(a):
     s[pn < 1e-3] = 0
     return float(s.max())
 
+# Who used the console: the line starts with "You" for the recording player, else with the user's name (white too).
+# Read on the same picture: from where "the next ring on map" sits, back over "revealed " to the first word (letters
+# 1-2 px apart, words 4-6 px, at the picture's 2/3 size). "You revealed " is 74-77 px wide there and its first word
+# matches the shape of "You" (pcs_banner.json 'ringRevealYou', 2 lines of our recordings: 0.90-0.91; names: <= 0.52);
+# a name is wider than 92 px (our 15 name lines: 104-162). A line whose first word runs into the picture's left edge
+# (white scenery behind the feed) is left undecided.
+YOU_W = (66, 86)              # width of "You revealed " (px of the saved picture)
+YOU_MIN = 0.7
+_RY = []
+def _you_template():
+    t = BANNER_T.get('ringRevealYou') or {}
+    try: return np.array([[int(c, 16) for c in row] for row in t['cells']], np.float32) / 15
+    except Exception: return None
+
+def ring_reveal_by(a):
+    """'self' ("You revealed..."), 'mate' (a name), or None (unsure) for a reveal line picture (RGB, saved size)."""
+    if not _RR: _RR.append(_ring_reveal_template())
+    if not _RY: _RY.append(_you_template())
+    T, Y = _RR[0], _RY[0]
+    b = _reveal_band(np.asarray(a))
+    if T is None or Y is None or b is None or b.shape[1] < T.shape[1]: return None
+    tw = T.shape[1]; Tz = T - T.mean(); tn = float(np.sqrt((Tz * Tz).sum()))
+    P = np.lib.stride_tricks.sliding_window_view(b, (RING_REVEAL_H, tw))[0]
+    Pz = P - P.mean((1, 2), keepdims=True); pn = np.sqrt((Pz * Pz).sum((1, 2)))
+    x = int(np.argmax((Pz * Tz).sum((1, 2)) / np.maximum(pn * tn, 1e-6)))
+    col = (b > 0.5).any(0); st = x; gap = 0
+    for i in range(x - 1, -1, -1):           # back to the start of the first word: a gap of 8+ empty columns ends it
+        if col[i]: st = i; gap = 0
+        else:
+            gap += 1
+            if gap > 7: break
+    w = x - st
+    if st < 2: return None
+    if w > 92: return 'mate'
+    if not (YOU_W[0] <= w <= YOU_W[1]) or st + Y.shape[1] > b.shape[1]: return None
+    g = b[:, st:st + Y.shape[1]]; gz = g - g.mean(); yz = Y - Y.mean()
+    c = float((gz * yz).sum() / max(np.sqrt((gz * gz).sum() * (yz * yz).sum()), 1e-6))
+    return 'self' if c >= YOU_MIN else 'mate' if c < 0.4 else None
+
 def ring_intel(lines, t0, t1, same_s=20.0):
-    """The ring console reveals of one game (feed lines between t0 and t1): [{'t'}], one per reveal (the same line
-    captured again within same_s counts once)."""
-    out = []
+    """The ring console reveals of one game (feed lines between t0 and t1): [{'t', 'by'?}], one per reveal (the same
+    line captured again within same_s counts once). by = 'self' (the recording player used the console) or 'mate',
+    from the captures of that line that could tell (the most common answer; none when they disagree evenly)."""
+    out = []; votes = []
     for l in sorted((l for l in lines if 'ringReveal' in l and t0 <= l['t'] < t1), key=lambda l: l['t']):
-        if not out or l['t'] - out[-1]['t'] > same_s: out.append({'t': l['t']})
+        if not out or l['t'] - out[-1]['t'] > same_s: out.append({'t': l['t']}); votes.append([])
+        if l.get('ringRevealBy'): votes[-1].append(l['ringRevealBy'])
+    for o, v in zip(out, votes):
+        if v and v.count('self') != v.count('mate'): o['by'] = max(('self', 'mate'), key=v.count)
     return out
 
 
 # ---------- legend select screen: start of a game + each squad member's legend ----------
-LEGEND_NAMES = {'madmaggie': 'Mad Maggie', 'dummie': 'DUMMIE'}
+# legend keys are the game's internal names; public names where they differ (others: the key capitalised)
+LEGEND_NAMES = {'nova': 'Horizon', 'madmaggie': 'Mad Maggie', 'overdrive': 'Axle', 'dummie': 'Dummy (Firing Range)'}
 class Legends:
     """The legend select screen before a game: the squad roster at the top left has one slot per player (a portrait
     in a coloured frame, numbered in pick order). Seeing it marks the start of a game; the portrait in each slot is
@@ -983,6 +1137,60 @@ def emblem_vote(reads, lo, hi, need=3, share=0.9):
     return key, mode, C
 
 
+# ---------- Firing Range (coach, 26 Nov 2026: a training ground, never a game) ----------
+class RangePanel:
+    """The Firing Range's settings box at the top right ("Friendly Fire ON", "Full Combat Dummies OFF", then
+    "[HOLD] CUSTOMIZE RANGE" under it). It is drawn nowhere else. Read at 1440p, 16:9:
+    - its border: a light grey line (about 150 on 0..255, opaque, so the same on a dark or a bright scene) along the top
+      (y ~70), the bottom (y ~165) and the right side (x ~2495);
+    - two rows of white labels, right-aligned so they end at x ~2382 whatever the language, then an empty gap
+      (x 2388..2425) before the values (ON / OFF).
+    The lines alone also match a plain grey rock or the legend select screen (7 Nov 2026); the labels never do.
+    Checked on the region caches of 7 Nov 21.42 (1,631 reads in its 30 min of Firing Range, none elsewhere) and
+    15 Nov 17.09 (none)."""
+    GREY = (128, 180)            # border line: mean of the channels
+    SAT = 45                     # ... and grey (max - min of the channels)
+    LINE = 0.8                   # share of the line's pixels that must be border grey
+    WHITE = 170                  # label letters: every channel above this
+    END, GAP = 30, 20            # white pixels at the labels' right end (each row), at most in the gap
+    @staticmethod
+    def _line(band, axis):
+        g = band.mean(2); s = band.max(2) - band.min(2)
+        ok = (g >= RangePanel.GREY[0]) & (g <= RangePanel.GREY[1]) & (s <= RangePanel.SAT)
+        return float(ok.mean(axis=1 if axis == 0 else 0).max())
+    @classmethod
+    def read(cls, a):
+        """a: full 16:9 frame (uint8). -> True when the Firing Range box is on screen, else False."""
+        r = a[76:160, 2490:2502].astype(np.int16)
+        if cls._line(r, 1) < cls.LINE: return False                 # cheap first test: the right side's line
+        wh = a[85:153, 2360:2426].min(2) > cls.WHITE
+        if wh[:, 28:].sum() > cls.GAP: return False                  # something white between the labels and values
+        if wh[:28, :26].sum() < cls.END or wh[40:, :26].sum() < cls.END: return False   # rows 85..112 and 125..152
+        if cls._line(a[66:76, 2300:2486].astype(np.int16), 0) < cls.LINE: return False
+        return cls._line(a[160:172, 2300:2486].astype(np.int16), 0) >= cls.LINE
+
+
+RANGE_JOIN = 120        # s: Firing Range reads closer than this are one stretch (the box hides while a menu is open)
+RANGE_MIN_READS = 3     # a stretch needs this many reads (one stray read never makes one)
+RANGE_GAME_SHARE = 0.1  # in-game reads (ring clock, squads counter) inside a stretch above this share of its reads: not one
+
+def range_stretches(reads, game_reads=()):
+    """Firing Range reads (times) -> [{t0, t1, reads}] (t1 = the last read). A stretch holding in-game reads (the ring
+    clock, "N SQUADS LEFT": the Firing Range has neither) for more than RANGE_GAME_SHARE of its reads is dropped:
+    the box was mis-read in a game."""
+    out = []
+    for t in sorted(reads):
+        if out and t - out[-1]['t1'] <= RANGE_JOIN: out[-1]['t1'] = t; out[-1]['reads'] += 1
+        else: out.append({'t0': t, 't1': t, 'reads': 1})
+    G = sorted(game_reads); keep = []
+    for s in out:
+        if s['reads'] < RANGE_MIN_READS: continue
+        n = sum(1 for t in G if s['t0'] <= t <= s['t1'])
+        if n > RANGE_GAME_SHARE * s['reads']: continue
+        keep.append({'t0': round(float(s['t0']), 2), 't1': round(float(s['t1']), 2), 'reads': s['reads']})
+    return keep
+
+
 # ---------- "N SQUADS LEFT" (top right during a game) ----------
 class SquadsLeft:
     """The number in front of "SQUADS LEFT": white digits 22 px high, right-aligned just left of the words.
@@ -1041,7 +1249,12 @@ def _lin(n, m):
 
 class OwnStats:
     """The recording player's own numbers in the strip under "SQUADS LEFT": kills (skull), assists (handshake),
-    knocks (dark digits on a white plate, ranked) and damage (its own plate, right).
+    team assists (dark digits on a white plate, ranked; key 'knocks') and damage (its own plate, right).
+    'knocks' is a legacy name: this is team assists. The third number is not the player's knocks but "team assists",
+    the squad's kills the player did not take part in (no kill, no assist) that his team eliminated (coach, 15 Dec 2026;
+    by eye on the 17 / 18 Nov Ranked recordings it never moved on the player's own knocks, and rose with each teammate
+    kill that gave him neither a kill nor an assist). Real knocks show only on the end-of-game stat recap / credits.
+    The scan keeps 'knocks' (and 'participation', the 21 Nov name) and adds the same value as games[].own.teamAssists.
 
     Nothing is at a fixed place: the strip is built from the right (the damage plate's digits end at x = 2336, the
     plate grows to the left with the number), and the other plates come and go (kills + assists once one is not zero,
@@ -1051,7 +1264,7 @@ class OwnStats:
     found next to its icon: damage right of the damage icon (37 x 24, digits ending at 2330..2342), assists right of
     the handshake (38 x 27), kills ending 16..34 px before the handshake and right of the skull, knocks right of the
     dark knocks icon (36 x 26). Three digit sizes: 'B' 22 px white (ranked kills / assists), 'S' 17 px white (damage,
-    pubs kills / assists), 'K' 16 px dark (knocks).
+    pubs kills / assists), 'K' 16 px dark (team assists; 'K' and 'knocks' are the legacy names).
 
     Each digit is cut at its own contrast (ink between the plate behind it and the brightest stroke, so thin strokes
     survive a bright scene behind the translucent plate), squeezed to 12 x 18 grey cells and compared with the shapes in
@@ -1168,7 +1381,7 @@ class OwnStats:
             if b[1] > dic[0]: break
             if cls._icon(b, 33, 38, 24, 28, True) and j + 1 < len(Dl) and cls.kind(Dl[j + 1], True) == 'K' and Dl[j + 1][0] - b[1] <= 6:
                 ch = cls._chain(Dl, j + 1, 1, 'K', True, maxn=2)
-                if ch[-1][1] < dic[0]: out['knocks'] = ('K', ch)
+                if ch[-1][1] < dic[0]: out['knocks'] = ('K', ch)   # legacy name: this is team assists
         return out
     @classmethod
     def patch(cls, a, b, font):

@@ -47,7 +47,8 @@ def setup():
             "ring": [{"kind": "wait", "round": 1, "appearedAt": 196.0, "firstSeen": 197.0, "endsAt": 271.5, "lastSeen": 261.0}],
             "landing": {"exitAtExact": 180.2, "landedAtExact": 187.05},
             "samples": [[154.0, -1, None, False, 1.0, 2.0, 3.0, 0.0, False, False], [160.0, -1, None, False, None, None, None, 0, False, False]]}
-    (scan / (VIDEO.stem + ".scan.json")).write_text(json.dumps({"games": [game], "recStart": "2026-11-02T09:03:00", "perf": {"feedLines": 1}}))
+    (scan / (VIDEO.stem + ".scan.json")).write_text(json.dumps({"games": [game], "recStart": "2026-11-02T09:03:00", "perf": {"feedLines": 1},
+                                                            "firingRange": [{"t0": 10.0, "t1": 100.0, "reads": 80}]}))
     (scan / (VIDEO.stem + ".feed.json")).write_text(json.dumps({"lines": [{"t": 123.0, "y": 260, "jpg": "AAAA"}]}))
     (TMP / "vods" / "notes.txt").write_text("not a video")
 
@@ -102,6 +103,7 @@ def test_server():
         assert code == 200 and d["games"][0]["landing"]["landedAtExact"] == 187.05
         assert d["games"][0]["track"] == [[154.0, 1.0, 2.0, 3.0, 0.0]]          # rows without a position are dropped
         assert d["feed"] == [{"t": 123.0, "jpg": "AAAA"}]
+        assert d["firingRange"] == [[10.0, 100.0]] and lib[0]["scan"]["firingRange"] == [[10.0, 100.0]]   # shown, never a game
         assert call(srv, "/api/library/000000000000")[0] == 404
 
         # video: whole file, a range, an open range, the last bytes, an impossible range
@@ -250,6 +252,12 @@ def test_review_page_texts():
     assert "'banner picked up'" in js and "'banner crafted'" in js and "t('beacon') + at(r.beaconAt)" in js   # respawn steps
     assert "+ 480)" not in js and "r.gbPerHour + ' GB" not in js               # GB per hour: one formula (gbHour)
     assert "File missing" in js and "Video format not supported" in js
+    # the Ranked strip's third number: "Team assists" (coach, 15 Dec 2026), only when the scan has it (pubs and scrims
+    # show no such plate); older scans carry it as 'participation' or only as 'knocks' (legacy name)
+    assert "['teamAssists', 'participation', 'knocks'].find(k => own[k] != null)" in js
+    assert "t('Team assists')" in js and "t('Participation')" not in js and "t('Knocks')" not in js
+    # legends: the scanner's keys are internal names; the review shows the public ones (nova = Horizon, overdrive = Axle)
+    assert "nova: 'Horizon'" in js and "overdrive: 'Axle'" in js and "madmaggie: 'Mad Maggie'" in js
 
 
 class _S:            # recorder settings stand-in
@@ -1126,6 +1134,115 @@ def test_no_password_in_app_log():
     assert core.scrub_log(str(TMP / "missing.log")) == 0
 
 
+def test_app_log_tracebacks_redacted():
+    """A Python traceback (exc_info) and a stack (stack_info) are cleaned like the message: before, only the message
+    was, so an error text holding a key, an invite code, an address or a device name reached app.log as it was."""
+    import logging
+    from pcs_recorder import redaction
+    assert core.redact is not None and core.redact("x pcsi_" + "Ab3" * 14 + "c") == redaction.redact("x pcsi_" + "Ab3" * 14 + "c")
+    key, invite = "pcs_" + "Tb9" * 14 + "z", "pcsi_" + "Iv7" * 14 + "q"
+    try:
+        raise ConnectionError(f"HTTPSConnectionPool(host='hub.trace-example.gg', port=443) key={key} code {invite} "
+                              f"from 192.168.7.9 device 'Mic (Trace Yeti)'")
+    except ConnectionError:
+        logging.getLogger("recorder").exception("hub upload failed for %s", "http://100.99.1.2:8420/api/x")
+    logging.getLogger("recorder").warning("stack check 10.1.2.3", stack_info=True)
+    for h in logging.getLogger().handlers:
+        h.flush()
+    assert any(isinstance(h.formatter, core.RedactFormatter) and getattr(h, "baseFilename", "") == os.path.abspath(core.LOG_F)
+               for h in logging.getLogger().handlers)
+    text = Path(core.LOG_F).read_text(encoding="utf-8", errors="replace")
+    assert "Traceback (most recent call last)" in text and "ConnectionError: HTTPSConnectionPool" in text
+    assert "Stack (most recent call last)" in text and "stack check lan-ip#" in text
+    for bad in (key, invite, "trace-example", "192.168.7.9", "100.99.1.2", "10.1.2.3", "Trace Yeti"):
+        assert bad not in text, bad
+    assert "pcs_<key>" in text and "pcsi_<code>" in text and "ts-ip#" in text and "dev#" in text, text[-1500:]
+    # a record another handler sees is cleaned too (the filter cleans exc_text in place)
+    rec = logging.LogRecord("x", logging.ERROR, __file__, 1, "addr %s", ("192.168.7.9",), None)
+    try:
+        raise ValueError(f"key {key}")
+    except ValueError:
+        rec.exc_info = sys.exc_info()
+    core.RedactFilter().filter(rec)
+    assert "192.168.7.9" not in rec.getMessage() and key not in rec.exc_text and "pcs_<key>" in rec.exc_text
+
+
+def test_scrub_log_cleans_every_secret():
+    """An old app.log is cleaned of every secret the cleaner knows (not only lines with "password"): keys, invite
+    codes, addresses, hosts, device and Discord names; versions, times and sizes stay; once clean, it is not read
+    again at each start (a mark with the cleaner's version), but a newer cleaner cleans it once more."""
+    import json
+    from pcs_recorder import redaction
+    key, invite = "pcs_" + "Sc7" * 14 + "x", "pcsi_" + "Sv3" * 14 + "y"
+    keep = ["2026-11-15 18:00:01 INFO recorder: Recording started (1.15.0, 1234.5 MB, 59.94 fps, 12:00:00.000)\n",
+            "2026-11-15 18:00:03 INFO recorder: café → fine, OBS 30.2.3, 127.0.0.1:4466\n"]
+    dirty = [f"2026-11-15 18:00:02 INFO hub: invite {invite} used, key {key}\n",
+             "2026-11-15 18:00:04 WARNING hub: GET https://hub.scrub-example.gg/api/scans failed (192.168.1.50)\n",
+             "2026-11-15 18:00:05 INFO obs: WASAPI: Device 'Mic (Scrub Yeti)' [48000 Hz] initialized\n",
+             "2026-11-15 18:00:06 INFO obs: window: @scrubby - Discord:Chrome_WidgetWin_1:Discord.exe\n"]
+    old = TMP / "old-app-2.log"
+    old.write_text(keep[0] + "".join(dirty) + keep[1], encoding="utf-8")
+    assert core.scrub_log(str(old)) == len(dirty)
+    text = old.read_text(encoding="utf-8")
+    for bad in (key, invite, "scrub-example", "192.168.1.50", "Scrub Yeti", "scrubby"):
+        assert bad not in text, bad
+    assert text.startswith(keep[0]) and text.endswith(keep[1]) and text.count("\n") == 6, text
+    mark = Path(str(old) + ".redacted")
+    assert json.loads(mark.read_text(encoding="utf-8"))["v"] == redaction.VERSION
+    with open(old, "a", encoding="utf-8") as f:                  # lines written since: already clean on their way in
+        f.write("2026-11-15 18:01:00 INFO recorder: more\n")
+    assert core.scrub_log(str(old)) == 0
+    with open(old, "a", encoding="utf-8") as f:                  # (as if an older version had written this)
+        f.write(f"2026-11-15 18:02:00 INFO hub: key {key}\n")
+    mark.write_text(json.dumps({"v": redaction.VERSION - 1, "size": 1}), encoding="utf-8")
+    assert core.scrub_log(str(old)) == 1 and key not in old.read_text(encoding="utf-8")
+    old.write_text("short\n", encoding="utf-8")                  # a new, smaller log: read again
+    assert core.scrub_log(str(old)) == 0
+
+
+def test_scrub_log_keeps_every_line_crlf():
+    """(review 1) A CRLF log with a quote left open after a secret key: the secret goes, no other line is lost."""
+    old = TMP / "old-crlf.log"
+    lines = ["l1 start", "l3 auth: 'hello", "l4 keep me", "l5 Apex's thing", "l6 end"] * 300     # over one 400-line piece
+    raw = ("\r\n".join(lines) + "\r\n").encode("utf-8")
+    old.write_bytes(raw)
+    assert core.scrub_log(str(old)) == 300
+    out = old.read_bytes().decode("utf-8")
+    assert out.count("\r\n") == 1500 and out.count("l4 keep me") == 300 and out.count("l5 Apex's thing") == 300
+    assert "hello" not in out and out.count("l3 auth: ***\r\n") == 300
+
+
+def test_scrub_log_hides_hub_host_and_caps_size():
+    """(review 2) The hub's host from recorder.json is known before the old log is cleaned. (review 7) A log over
+    SCRUB_MAX is not read whole: its end is kept, cleaned, with a line saying older lines were removed."""
+    import json
+    folder = TMP / "scrub-hub"
+    folder.mkdir(exist_ok=True)
+    (folder / "recorder.json").write_text(json.dumps({"hub_url": "https://hub.scrubhost-example.gg"}), encoding="utf-8")
+    old_data = core.DATA
+    try:
+        core.DATA = str(folder)
+        core._remember_hub()
+    finally:
+        core.DATA = old_data
+    log = folder / "app.log"
+    log.write_text("2026-11-15 18:00:01 WARNING hub: hub.scrubhost-example.gg did not answer\n", encoding="utf-8")
+    assert core.scrub_log(str(log)) == 1 and log.read_text(encoding="utf-8").endswith("WARNING hub: <hub> did not answer\n")
+    big = folder / "big.log"
+    line = "2026-11-15 18:00:01 INFO recorder: line 192.168.1.9 ok\n"
+    big.write_text("FIRST " + line * 5000, encoding="utf-8")
+    old_max, old_keep = core.SCRUB_MAX, core.SCRUB_KEEP
+    try:
+        core.SCRUB_MAX, core.SCRUB_KEEP = 100_000, 20_000
+        assert core.scrub_log(str(big)) > 1
+    finally:
+        core.SCRUB_MAX, core.SCRUB_KEEP = old_max, old_keep
+    text = big.read_text(encoding="utf-8")
+    assert "older lines of this log removed" in text.splitlines()[0] and "FIRST" not in text and "192.168" not in text
+    assert len(text.encode()) <= 20_000 + 200 and text.splitlines()[1].startswith("2026-11-15 18:00:01 INFO recorder: line ")
+    assert core.scrub_log(str(big)) == 0                        # marked: not read again
+
+
 class Skipped(Exception):
     """A test that cannot run here: the runner reports it as skipped, not failed."""
 
@@ -1263,6 +1380,274 @@ def test_bring_to_front_ignores_bad_handles():
     assert pcs_app.bring_to_front(None) is False
     if os.name == "nt":
         assert pcs_app.bring_to_front(0x7FFFFF0) is False    # no such window
+
+
+def test_missing_streams_filled():
+    """The windowed exe's processes have no stdout / stderr: they get a stand-in (a worker writing its error there
+    must not fail and pop an error box); a real stream (the --scan process's progress pipe) is kept."""
+    import io
+    import pcs_app
+    real_out, real_err = sys.stdout, sys.stderr
+    try:
+        mine = io.StringIO()
+        sys.stdout, sys.stderr = mine, None
+        pcs_app.fill_missing_streams()
+        assert sys.stdout is mine
+        assert sys.stderr is not None
+        sys.stderr.write("Traceback ... BrokenPipeError\n"); sys.stderr.flush()
+        sys.stderr.close()
+        sys.stdout = sys.stderr = None
+        pcs_app.fill_missing_streams()
+        assert sys.stdout is not None and sys.stderr is not None and sys.stdout is not sys.stderr
+        print("worker output goes nowhere", file=sys.stdout)
+        sys.stdout.close(); sys.stderr.close()
+    finally:
+        sys.stdout, sys.stderr = real_out, real_err
+    src = (Path(__file__).resolve().parent.parent / "app" / "pcs_app.py").read_text(encoding="utf-8")
+    main = src[src.index("if __name__ == '__main__':"):]
+    assert main.index("fill_missing_streams()") < main.index("multiprocessing.freeze_support()")
+
+
+
+class FakeAppHub:
+    """A hub with app builds (hub 0.12+ `/api/app/latest`, `/api/app/download/<v>` with Range). `mode`: "builds",
+    "none" (404 no_build), "old" (404 Not Found, no such route), "405". `cut` = the first download stops after that
+    many bytes (a lost connection). Every request kept: (method, path, Authorization, Range)."""
+
+    def __init__(self, body, version="99.0.0", mode="builds", cut=0, sha=None):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import hashlib
+        self.body, self.version, self.mode, self.cut, self.seen = body, version, mode, cut, []
+        self.sha = sha if sha is not None else hashlib.sha256(body).hexdigest()
+        hub = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def _json(self, code, obj):
+                data = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                auth, rng = self.headers.get("Authorization", ""), self.headers.get("Range", "")
+                hub.seen.append(("GET", self.path, auth, rng))
+                if hub.mode == "old":
+                    return self._json(404, {"detail": "Not Found"})
+                if hub.mode == "405":
+                    return self._json(405, {"detail": "Method Not Allowed"})
+                if auth != "Bearer " + GOOD_KEY:
+                    return self._json(401, {"detail": "This key is not valid.", "error": "bad_key"})
+                if self.path == "/api/app/latest":
+                    if hub.mode == "none":
+                        return self._json(404, {"detail": "No app build on the hub yet.", "error": "no_build"})
+                    return self._json(200, {"version": hub.version, "size": len(hub.body), "sha256": hub.sha,
+                                            "notes": "", "uploaded_at": "2026-12-06T12:00:00Z"})
+                if self.path != f"/api/app/download/{hub.version}":
+                    return self._json(404, {"detail": "No such app build on the hub.", "error": "no_build"})
+                start = int(rng[6:-1]) if rng.startswith("bytes=") and rng.endswith("-") else 0
+                data = hub.body[start:]
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                if start:
+                    self.send_header("Content-Range", f"bytes {start}-{len(hub.body) - 1}/{len(hub.body)}")
+                self.end_headers()
+                if hub.cut:                                # a lost connection part way through
+                    self.wfile.write(data[:hub.cut])
+                    self.wfile.flush()
+                    hub.cut = 0
+                    self.close_connection = True
+                    import socket
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
+                self.wfile.write(data)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def _no_github():
+    """core.check_update's GitHub request, counted and answered with an older release (nothing to offer)."""
+    asked = []
+
+    class _R:
+        def read(self, *a):
+            return json.dumps({"tag_name": "v0.0.1", "assets": []}).encode()
+    real = core.urllib.request.urlopen
+    core.urllib.request.urlopen = lambda req, timeout=0: (asked.append(req.full_url), _R())[1]
+    return asked, real
+
+
+def test_update_check_asks_the_hub_first():
+    """With a hub address and a key, the hub's newest build is the update; an older hub, a hub without builds, no key
+    or no answer = GitHub releases as before. A dev build keeps its `base` rule."""
+    import hashlib
+    hub = _fresh_hub()
+    body = b"MZ" + b"hub build" * 50
+    real_build = dict(core.BUILD)
+    asked, real_open = _no_github()
+    fake = FakeAppHub(body)
+    try:
+        core.BUILD.update({"repo": "BLAKYY5/pcs-scanner", "version": "1.0.0"})
+        # no key: GitHub, the hub isn't asked
+        assert core.check_update(fake.url) is None and len(asked) == 1 and not fake.seen
+        hub.set_key(GOOD_KEY)
+        u = core.check_update(fake.url)
+        assert u == ("v99.0.0", fake.url + "/api/app/download/99.0.0", fake.url + "/", len(body),
+                     "sha256:" + hashlib.sha256(body).hexdigest(), fake.url), u
+        assert len(asked) == 1                                    # the hub answered: GitHub not asked
+        assert fake.seen[-1][:3] == ("GET", "/api/app/latest", "Bearer " + GOOD_KEY)
+        core.BUILD["version"] = "99.0.0"                          # already on the hub's build: nothing, no GitHub
+        assert core.check_update(fake.url) is None and len(asked) == 1
+        core.BUILD.update({"version": "dev-12", "base": "99.0.0"})   # a test build of the same code: offered it
+        assert core.check_update(fake.url)[0] == "v99.0.0"
+        core.BUILD.update({"version": "dev-12", "base": "99.0.1"})
+        assert core.check_update(fake.url) is None
+        core.BUILD.pop("base")                                   # a test build without base: nothing at all
+        assert core.check_update(fake.url) is None
+        core.BUILD["version"] = "1.0.0"
+        for mode in ("none", "old", "405"):                       # no build, older hub: GitHub as before
+            fake.mode, n = mode, len(asked)
+            assert core.check_update(fake.url) is None and len(asked) == n + 1, mode
+        fake.mode = "builds"
+        fake.sha = "not a digest"                                 # a build without a usable digest: GitHub
+        n = len(asked)
+        assert core.check_update(fake.url) is None and len(asked) == n + 1
+        n = len(asked)
+        assert core.check_update("http://127.0.0.1:9") is None and len(asked) == n + 1   # hub down: GitHub
+        assert core.check_update() is None and len(asked) == n + 2                     # no hub: GitHub
+    finally:
+        fake.stop()
+        core.urllib.request.urlopen = real_open
+        core.BUILD.clear()
+        core.BUILD.update(real_build)
+        _fresh_hub()
+
+
+def test_update_from_the_hub_downloads_resumes_and_checks():
+    """A hub update: only that hub's download address, the key in the header (never in the address or update.log),
+    a broken download goes on where it stopped (Range), the SHA-256 must match the hub's (none = refused), then the
+    same --finish-update command line as a GitHub update."""
+    import hashlib
+    hub = _fresh_hub()
+    hub.set_key(GOOD_KEY)
+    folder = TMP / "dl-hub"
+    folder.mkdir(exist_ok=True)
+    cur = folder / "PCS-Scanner.exe"
+    staged = Path(core.staged_path(str(cur)))
+    body = b"MZ" + bytes(range(256)) * 4000                       # ~1 MB: more than one chunk
+    sha = hashlib.sha256(body).hexdigest()
+    fake = FakeAppHub(body, cut=300_000)
+    real = (sys.executable, core.spawn_detached, getattr(sys, "frozen", None), dict(core.BUILD))
+    spawned, steps = [], []
+    sys.executable, core.spawn_detached, sys.frozen = str(cur), spawned.append, True
+    core.BUILD.update({"repo": "BLAKYY5/pcs-scanner", "version": "1.0.0"})
+    good = fake.url + "/api/app/download/99.0.0"
+    try:
+        # addresses: only the configured hub's download path (http is fine for a Tailscale / home hub)
+        assert core.hub_update_url_ok(good, fake.url)
+        port = fake.url.rsplit(":", 1)[1]
+        for bad in (f"http://127.0.0.2:{port}/api/app/download/99.0.0", f"https://127.0.0.1:{port}/api/app/download/99.0.0",
+                    f"http://127.0.0.1:1/api/app/download/99.0.0", fake.url + "/api/app/download/99.0.0?x=1",
+                    fake.url + "/api/app/download/../../x", fake.url + "/_blob/abc", f"http://u:p@127.0.0.1:{port}/api/app/download/99.0.0",
+                    "https://github.com/BLAKYY5/pcs-scanner/releases/download/v9.9.9/PCS-Scanner.exe", "", None):
+            assert not core.hub_update_url_ok(bad, fake.url), bad
+        try:
+            core.install_update("https://evil.example/api/app/download/99.0.0", lambda m: None, len(body),
+                                digest="sha256:" + sha, hub=fake.url)
+            raise AssertionError("foreign address accepted")
+        except RuntimeError as e:
+            assert "team hub" in str(e)
+        try:                                                      # no digest from the hub: refused, nothing fetched
+            core.install_update(good, lambda m: None, len(body), digest=None, hub=fake.url)
+            raise AssertionError("no digest accepted")
+        except RuntimeError as e:
+            assert "check the update" in str(e)
+        assert not fake.seen and not spawned
+        # the download breaks after 300 kB and goes on from there; the key only in the header
+        assert core.install_update(good, lambda m: None, len(body), show=True, digest="sha256:" + sha,
+                                   step=lambda name, done=0, total=0: steps.append((name, done, total)), hub=fake.url)
+        assert staged.read_bytes() == body
+        assert spawned == [[str(staged), "--finish-update", str(cur), str(os.getpid()), "--show"]], spawned
+        gets = [s for s in fake.seen if s[1].startswith("/api/app/download/")]
+        assert len(gets) == 2 and gets[0][3] == "" and gets[1][3].startswith("bytes=") and gets[1][3].endswith("-"), gets
+        assert 0 < int(gets[1][3][6:-1]) <= 300_000, gets          # went on from what had arrived
+        assert all(s[2] == "Bearer " + GOOD_KEY for s in gets) and all(GOOD_KEY not in s[1] for s in fake.seen)
+        assert ("check", len(body), len(body)) in steps and steps[-1][0] == "restart"
+        assert any(n == "download" and d == len(body) for n, d, t in steps)
+        log = Path(core.UPDATE_LOG).read_text(encoding="utf-8")
+        assert "matches the hub" in log and "going on" in log and GOOD_KEY not in log
+        assert not list(folder.glob("*.part"))
+        # wrong SHA-256 from the hub: refused, removed, nothing started
+        staged.unlink()
+        fake.sha = "0" * 64
+        spawned.clear()
+        try:
+            core.install_update(good, lambda m: None, len(body), digest="sha256:" + "0" * 64, hub=fake.url)
+            raise AssertionError("wrong digest accepted")
+        except RuntimeError as e:
+            assert "doesn't match" in str(e)
+        assert not spawned and not staged.exists() and not list(folder.glob("*.part"))
+        # a part left by an earlier try (same build) is carried on; one of another build is removed
+        other = Path(f"{staged}.{'1' * 16}.part")
+        other.write_bytes(b"MZold")
+        mine = Path(f"{staged}.{sha[:16]}.part")
+        mine.write_bytes(body[:500_000])
+        n = len(fake.seen)
+        assert core.install_update(good, lambda m: None, len(body), digest="sha256:" + sha, hub=fake.url)
+        assert [s[3] for s in fake.seen[n:]] == ["bytes=500000-"] and staged.read_bytes() == body
+        assert not other.exists() and not mine.exists()
+    finally:
+        fake.stop()
+        sys.executable, core.spawn_detached = real[:2]
+        core.BUILD.clear()
+        core.BUILD.update(real[3])
+        if real[2] is None:
+            del sys.frozen
+        else:
+            sys.frozen = real[2]
+        _fresh_hub()
+
+
+def test_backend_updates_from_the_hub():
+    """The Backend asks the hub when the recorder has a hub address, and passes the hub on to the download only for
+    a hub update (a GitHub update calls install_update exactly as before)."""
+    b = pcs_server.Backend(_Auto(str(TMP / "recs-hubupd")))
+    b.auto.s.hub_url = "http://127.0.0.1:1"
+    got, installs = [], []
+    real_check, real_install, real_blocked = core.check_update, core.install_update, b.update_blocked
+    core.check_update = lambda *a: (got.append(a), ("v9.9.9", "http://127.0.0.1:1/api/app/download/9.9.9",
+                                                    "http://127.0.0.1:1/", 5, "sha256:" + "a" * 64, "http://127.0.0.1:1"))[1]
+    core.install_update = lambda url, log, size=None, show=False, digest=None, step=None, **k: (
+        installs.append((url, size, digest, k)), False)[1]
+    b.update_blocked = lambda: None
+    try:
+        b.check_update()
+        assert got == [("http://127.0.0.1:1",)] and b.update[0] == "v9.9.9"
+        assert b.install_update() is None
+        assert installs == [("http://127.0.0.1:1/api/app/download/9.9.9", 5, "sha256:" + "a" * 64,
+                             {"hub": "http://127.0.0.1:1"})], installs
+        b.update = ("v9.9.8", "https://github.com/x", "https://github.com/x", 5, None)   # from GitHub: no hub argument
+        assert b.install_update() is None and installs[-1][3] == {}
+        b.auto.s.hub_url = ""
+        b.update_checked = 0
+        b.check_update()
+        assert got[-1] == ()                                      # no hub: asked as before (GitHub only)
+    finally:
+        core.check_update, core.install_update, b.update_blocked = real_check, real_install, real_blocked
 
 
 def test_update_button_and_checks():
@@ -1523,8 +1908,31 @@ def test_labels_queue_and_mics_api():
         assert call(srv, "/api/youtube/block", {"id": "nope", "action": "skip"})[0] == 500
         code, m, _ = call(srv, "/api/mics")
         assert code == 200 and m["current"] == "default" and m["devices"][0]["id"] == "default"
+        # a scanned recording labelled Wildcard by hand (or back): the hub is told later (hublabels, answer 101);
+        # other label changes and recordings without a scan: nothing; without a hub: nothing
+        from pcs_recorder import hublabels
+        hublabels.FILE.unlink(missing_ok=True)
+        auto.s.hub_url = "http://hub.test:8420"
+        call(srv, "/api/label", {"id": it["id"], "label": "wildcard"})
+        assert hublabels.pending()[v.stem]["label"] == "wildcard"
+        call(srv, "/api/label", {"id": it["id"], "label": "ranked"})
+        assert hublabels.pending()[v.stem]["label"] is None                     # back: the games come back
+        hublabels.FILE.unlink(missing_ok=True)
+        call(srv, "/api/label", {"id": it["id"], "label": "pubs"})
+        assert hublabels.pending() == {}
+        code, r, _ = call(srv, "/api/youtube/block", {"id": "k", "action": "label", "title": "wildcard"})
+        assert code == 200 and hublabels.pending()[v.stem]["label"] == "wildcard"
+        hublabels.FILE.unlink(missing_ok=True)
+        auto.s.hub_url = ""
+        call(srv, "/api/label", {"id": it["id"], "label": "ranked"})
+        assert hublabels.pending() == {}
     finally:
         srv.stop()
+        try:
+            from pcs_recorder import hublabels
+            hublabels.FILE.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 # ------------------------------------------------------------------ team hub: key, Test, uploads, Team window
@@ -2068,15 +2476,18 @@ def test_tailscale_state():
 
 
 def test_setup_card_page():
-    """Home's "Get set up" card: name, the choices (auto-record, mic sharing, transcripts: one screen, one line each),
-    hub; the join call; the choices go through /api/setup/choice. Done once both questions are answered."""
+    """Home's "Get set up" card: name, the choices (auto-record, mic sharing, voice call, transcripts: one screen, one
+    line each), hub; the join call; the choices go through /api/setup/choice. Done once the questions are answered."""
     js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
     setup = js[js.index("function setupHTML"):js.index("function wireSetup")]
-    order = [setup.index(t) for t in ("Your EEC name", "Your choices", "Record Apex by itself",
-                                      "Share mic tracks with my team", "Comms transcripts", "Join the team hub")]
+    full = setup[setup.index("if (setupHidden() || setupDone(st))"):]       # after the "One new question" card
+    order = [full.index(t) for t in ("Your EEC name", "Your choices", "Record Apex by itself",
+                                     "Share my mic with my team", "callChoiceHTML(st)", "Comms transcripts",
+                                     "Join the team hub")]
     assert order == sorted(order), order
     assert "/api/hub/join" in js and "/api/setup/choice" in js
-    assert "Only if your team agreed that comms are recorded" in setup and "TRANSCRIPT_HINT" in setup
+    share = js[js.index("const SHARE_HINT"):js.index("function setupHTML")]
+    assert "Only if your team agreed that comms are recorded" in share and "TRANSCRIPT_HINT" in setup
     hint = js[js.index("const TRANSCRIPT_HINT"):js.index("function transcriptState")]
     assert "own mic" in hint and "Coming later" not in js
     done = js[js.index("function setupDone"):js.index("function choiceHTML")]
@@ -3206,6 +3617,59 @@ def test_review_respawns_like_kills():
 
 
 
+def test_review_shows_firing_range():
+    """Firing Range time the scan left out (coach, 26 Nov 2026) shows in the review as a "Firing Range" band on the
+    Games lane (never as a game) and in the scanner box, at 1320 and 900 px wide without a sideways scroll; a
+    recording of the Firing Range only gets a "Firing Range" chip in the list."""
+    folder = TMP / "range-vods"
+    folder.mkdir(parents=True, exist_ok=True)
+    rec = folder / "Apex Legends_2026.11.26-20.10.mp4"
+    rec.write_bytes(b"x" * 1000)
+    only = folder / "Apex Legends_2026.11.26-19.00.mp4"
+    only.write_bytes(b"x" * 1000)
+    game = {"map": "WE", "mode": "ranked", "tStart": 1500.0, "tEnd": 1500.0, "tEndGame": 2400.0,
+            "drop": {"spots": [], "err": 0}, "samples": []}
+    for v, scan in ((rec, {"games": [game], "firingRange": [{"t0": 100.0, "t1": 900.0, "reads": 700}]}),
+                    (only, {"games": [], "firingRange": [{"t0": 20.0, "t1": 600.0, "reads": 500}]})):
+        (v.with_suffix(".scan")).mkdir(exist_ok=True)
+        (v.with_suffix(".scan") / (v.stem + ".scan.json")).write_text(json.dumps(scan))
+    before = list(core.SETTINGS.get("library", []))
+    core.SETTINGS["library"] = [str(rec), str(only)]
+    b = pcs_server.Backend()
+    srv = pcs_server.Server(b)
+    srv.start()
+    try:
+        lib = {Path(x["path"]).name: x for x in call(srv, "/api/library")[1]}
+        assert lib[only.name]["scan"]["firingRange"] == [[20.0, 600.0]] and lib[only.name]["scan"]["games"] == []
+        vid = lib[rec.name]["id"]
+        d = call(srv, f"/api/library/{vid}")[1]
+        assert d["firingRange"] == [[100.0, 900.0]] and len(d["games"]) == 1
+        page = _Page(srv.url + f"#review/{vid}")               # skipped without Edge
+        try:
+            for width in (1320, 900):
+                page.send("Emulation.setDeviceMetricsOverride", {"width": width, "height": 860, "deviceScaleFactor": 1, "mobile": False})
+                page.js("typeof drawTimeline === 'function' && window.RV && drawTimeline(); 1")
+                end = time.time() + 15
+                while time.time() < end and not page.js("!!document.querySelector('#laneG .segm.range')"):
+                    time.sleep(0.2)
+                bands = page.js("[...document.querySelectorAll('#laneG .segm')].map(x => [x.classList.contains('range'), x.textContent.trim(), +x.dataset.t])")
+                assert bands == [[True, "Firing Range", 100], [False, "World's Edge · ranked", 1500]] or \
+                       (bands[0] == [True, "Firing Range", 100] and len(bands) == 2 and not bands[1][0]), bands
+                box = page.js("(() => { const r = document.querySelector('#laneG .segm.range').getBoundingClientRect(), "
+                              "l = document.querySelector('#laneG').getBoundingClientRect(); return [r.left >= l.left - 1, r.right <= l.right + 1, r.width > 20]; })()")
+                assert box == [True, True, True], (width, box)
+                assert page.js("document.documentElement.scrollWidth <= window.innerWidth + 1"), width
+            seen = page.js("(() => { const o = document.querySelector('#seen'); if (!o) return null; o.hidden = false; drawSeen(500); "
+                           "const a = o.textContent; drawSeen(1200); return [a, o.textContent]; })()")
+            if seen is not None:
+                assert "Firing Range" in seen[0] and "Firing Range" not in seen[1], seen
+        finally:
+            page.close()
+    finally:
+        srv.stop()
+        core.SETTINGS["library"] = before
+
+
 HL_TAKEDOWNS = [{"t": 300.0, "kind": "knock", "sources": ["feed", "fight"]}, {"t": 303.0, "kind": "knock", "sources": ["feed", "fight"]},
                 {"t": 307.0, "kind": "kill", "sources": ["counter", "feed"]}, {"t": 308.0, "kind": "kill", "sources": ["counter", "feed"]},
                 {"t": 600.0, "kind": "kill", "sources": ["counter", "damage"]}, {"t": 601.0, "kind": "kill", "sources": ["counter", "damage"]},
@@ -3490,6 +3954,7 @@ class SquadHub:
              "samples": [[150, 0, None, False, 5, 5, 0, 0], [221, 0, None, False, 1000, -2000, 0, 0], [222, 0, None, False, 1010, -2010, 0, 0],
                       [223, 0, None, True, 0, 0, 0, 0], [240, 0, None, False, 1100, -2100, 0, 0], [500, 0, None, False, 9, 9, 0, 0]]}]}
         self.files = {"7": me_scan, "9": moe_scan}
+        self.replay = {}            # gameKey -> /api/replay answer (comms lines in game time)
         self.timings = [
             {"id": "tm-a", "data": {"gameKey": "g-1", "uploadedBy": "Blakey", "map": "SP", "recording": {"file": self.REC_ME, "jumpAt": 100.0}}},
             {"id": "tm-b", "data": {"gameKey": "g-1", "uploadedBy": "Moe", "map": "SP", "recording": {"file": self.REC_MOE, "jumpAt": 220.0}}},
@@ -3525,6 +3990,8 @@ class SquadHub:
                 parts = self.path.split("/")
                 if len(parts) == 5 and parts[:3] == ["", "api", "scans"] and parts[4] == "file" and parts[3] in hub.files:
                     return self._send(200, hub.files[parts[3]])
+                if len(parts) == 4 and parts[:3] == ["", "api", "replay"] and parts[3] in hub.replay:
+                    return self._send(200, hub.replay[parts[3]])
                 return self._send(404, {"detail": "Not Found"})
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -3608,6 +4075,36 @@ def test_squad_paths_from_a_scan():
     assert squadpaths.slug("Moe X!") == "moe-x" and squadpaths.slug("") == "unknown"
 
 
+def test_squad_paths_keep_to_the_roster():
+    """Two rosters of one team in the same lobby (hub with rosters, Dec 2026): a player's squad paths show his own
+    roster only; the coach (roster 0), an older hub (no /api/rosters) or an unknown uploader: everyone."""
+    from pcs_recorder import hub, squadpaths
+    docs = [{"data": {"gameKey": "g-1", "uploadedBy": "Moe", "recording": {"file": "a", "jumpAt": 1}, "roster": 1}},
+            {"data": {"gameKey": "g-1", "uploadedBy": "Zed", "recording": {"file": "b", "jumpAt": 1}}},
+            {"data": {"gameKey": "g-1", "uploadedBy": "Kai", "recording": {"file": "c", "jumpAt": 1}, "roster": 2}},
+            {"data": {"gameKey": "g-1", "uploadedBy": "Old", "recording": {"file": "d", "jumpAt": 1}}}]
+    games = squadpaths._games(docs)
+    assert games[0]["roster"] == 1 and "roster" not in games[1]
+    ro = squadpaths._roster_list({"me": {"roster": 1}, "members": [{"name": "Moe", "roster": 1}, {"name": "Zed", "roster": 2},
+                                                                    {"name": "Kai", "roster": 2}, {"name": "x", "roster": "?"}]})
+    assert ro == {"me": 1, "members": {"moe": 1, "zed": 2, "kai": 2, "x": 0}, "own_only": False}
+    keep = lambda lists: [g["player"] for g in games if squadpaths.same_squad(lists, g)]
+    assert keep({"rosters": ro}) == ["Moe", "Old"]                     # Zed by the member list, Kai by his document
+    assert keep({"rosters": {**ro, "me": 2}}) == ["Zed", "Kai", "Old"]
+    assert keep({"rosters": {**ro, "me": 0}}) == ["Moe", "Zed", "Kai", "Old"]      # the coach
+    assert keep({}) == keep({"rosters": {}}) == ["Moe", "Zed", "Kai", "Old"]       # an older hub, an old cache
+    assert squadpaths._roster_list(None) == {} and squadpaths._roster_list({"rosters": []}) == {}
+    # a player's list (hub: scope "roster"): his own roster's players only; an uploader not in it is another roster
+    own = squadpaths._roster_list({"me": {"roster": 1}, "members": [{"name": "Moe", "roster": 1}], "scope": "roster"})
+    assert keep({"rosters": own}) == ["Moe"]                          # Zed and Old unknown, Kai by his document
+    # the hub's /api/me: the key's roster for Settings and the Team tab; an older hub: nothing
+    assert hub.roster_of_me({"name": "Moe", "roster": 2, "roster_name": "PCS B", "rosters": [{}, {}]}) == \
+        {"roster": 2, "roster_name": "PCS B", "rosters": 2}
+    assert hub.roster_of_me({"name": "Moe"}) == {} and hub.roster_of_me({"roster": "x"}) == {}
+    web = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
+    assert "function rosterHTML" in web and "rosterHTML(l)" in web and "!(l.rosters > 1)" in web
+
+
 def test_minimap_layers_and_quiet_drawing():
     """Map panel: rings (when the scan has `ringCircles`), kill feed and coach notes placed on the path, teammates'
     paths, Watch together's map; drawn at most 4 times a second, nothing while the window is hidden, no loop."""
@@ -3631,6 +4128,61 @@ def test_minimap_layers_and_quiet_drawing():
     assert "document.hidden" in tick.split("wtMapTick")[0] and "wtMapTick(T)" in tick   # the map follows the hidden-safe tick
     css = (web / "minimap.css").read_text(encoding="utf-8")
     assert ".mm-k.note" in css and ".wt-map" in css and "@keyframes" not in css and "animation" not in css
+
+def test_minimap_revealed_ring():
+    """Map panel: the ring a ring console revealed (scan `games[].ringReveals`, map %) is drawn in green from the moment
+    the scanner first saw it, only the latest one (coach, 5 Dec 2026, question 98); older scans have none: nothing drawn.
+    Checked in the page itself: the parsed circles, which one shows at a moment, and the pixels painted on the canvas."""
+    web = Path(pcs_server.WEB)
+    js = (web / "minimap.js").read_text(encoding="utf-8")
+    assert "g.ringReveals" in js and "reveals: mmRevealAt(game.reveals, t)" in js and "t('Ring scanned')" in js
+    assert ".mm-k.reveal" in (web / "minimap.css").read_text(encoding="utf-8")
+    assert "ringReveals" in pcs_server.GAME_FIELDS                                   # passed to the page
+    b = pcs_server.Backend()
+    srv = pcs_server.Server(b)
+    srv.start()
+    try:
+        page = _Page(srv.url)                                  # skipped without Edge
+        try:
+            g = {"ringReveals": [
+                {"t": 900.0, "tLast": 930.0, "reads": 3, "cx": 40.0, "cy": 60.0, "r": 7.5, "mapX": 40.0, "mapY": 60.0,
+                 "mapR": 7.5, "ring": 3},
+                {"t": 500.0, "tLast": 520.0, "reads": 2, "cx": 45.0, "cy": 55.0, "r": 15.0, "mapX": 45.0, "mapY": 55.0,
+                 "mapR": 15.0, "rUnits": 6912, "ring": 2, "feedAt": 498.0},
+                {"t": 600.0, "mapX": None, "mapY": 1, "mapR": 1}, {"mapX": 1, "mapY": 1, "mapR": 1}, "junk", None]}
+            got = page.js(f"JSON.stringify(mmReveals({json.dumps(g)}))")
+            assert json.loads(got) == [{"t": 500, "fx": 0.45, "fy": 0.55, "fr": 0.15, "ring": 2},
+                                       {"t": 900, "fx": 0.4, "fy": 0.6, "fr": 0.075, "ring": 3}], got
+            assert page.js("mmReveals({}).length") == 0 and page.js("mmReveals({ringReveals: null}).length") == 0
+            at = lambda t: json.loads(page.js(f"JSON.stringify(mmRevealAt(mmReveals({json.dumps(g)}), {t}))"))
+            assert at(400) == [] and [c["ring"] for c in at(500)] == [2] and [c["ring"] for c in at(899)] == [2]
+            assert [c["ring"] for c in at(1500)] == [3]                                     # the latest one only
+            # painted: a 200 x 200 canvas, the whole map in view, a plain grey picture; the ring 2 circle at (90, 110)
+            # with radius 30 px: its edge green, its centre a light green over the grey, far outside unchanged
+            px = json.loads(page.js("""(() => {
+              const box = document.createElement('div'); box.style.cssText = 'position:fixed;left:0;top:0;width:200px;height:200px';
+              const cv = document.createElement('canvas'); box.appendChild(cv); document.body.appendChild(box);
+              const img = document.createElement('canvas'); img.width = img.height = 64;
+              const c2 = img.getContext('2d'); c2.fillStyle = '#808080'; c2.fillRect(0, 0, 64, 64);
+              const dpr = window.devicePixelRatio || 1;
+              const sc = {img, view: {cx: 0.5, cy: 0.5, z: 1}, t: 600, main: {pts: [], color: '#ffd60a'}, land: null, harv: [],
+                          rings: [], reveals: [{t: 500, fx: 0.45, fy: 0.55, fr: 0.15}], others: [], marks: [], hover: null};
+              mmPaint(cv, box, sc);
+              const ctx = cv.getContext('2d'), at = (x, y) => Array.from(ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data);
+              const out = {edge: at(120, 110), centre: at(90, 110), outside: at(190, 10)};
+              mmPaint(cv, box, Object.assign(sc, {reveals: []}));
+              out.none = at(90, 110); out.noneEdge = at(120, 110);
+              box.remove(); return JSON.stringify(out);
+            })()"""))
+            e, c, o = px["edge"], px["centre"], px["outside"]
+            assert e[1] > e[0] + 60 and e[1] > e[2] + 40, px                                 # green line on the edge
+            assert c[1] > c[0] and c[1] > c[2] and o[0] == o[1] == o[2], px                  # light green inside, grey out
+            assert px["none"] == px["noneEdge"] == o, px                                    # no reveal: nothing drawn
+        finally:
+            page.close()
+    finally:
+        srv.stop()
+
 
 def _edge():
     for base in (os.environ.get("ProgramFiles(x86)", ""), os.environ.get("ProgramFiles", ""), os.environ.get("LOCALAPPDATA", "")):
@@ -3994,7 +4546,7 @@ def test_review_talk_recording():
             raise AssertionError("started without consent")
         except RuntimeError:
             pass
-        s.comms_consent = True
+        s.comms_consent = s.record_call = True
         r.apex = True
         assert "Close Apex" in t.why_not() and not r.obs.obs.c.calls
         r.apex, r.current = False, "k"                                          # Apex being recorded
@@ -4203,7 +4755,7 @@ def test_hub_backup_folder_rules():
         assert hubbackup.check_folder("  ") == "" and hubbackup.check_folder("E:\\PCS Hub backups") == "E:\\PCS Hub backups"
         hubbackup.system_drive = lambda: "E:"                  # Windows on E: -> no default there either
         assert hubbackup.default_folder(lambda p: True) == ""
-        for k in (0, 366, "x"):
+        for k in (0, 15, 366, "x"):
             try:
                 hubbackup.validate(None, k)
             except ValueError:
@@ -4212,6 +4764,30 @@ def test_hub_backup_folder_rules():
                 raise AssertionError(k)
     finally:
         hubbackup.system_drive = real
+
+
+def test_hub_backup_copies_kept_14_days_at_most():
+    """Coach's decision 8 (15 Dec 2026): deleted data leaves backups within 14 days. At most 14 copies, none dated 14
+    or more days before the newest; a higher "keep" saved by an older version counts as 14. Only pcs-hub-<8>.zip."""
+    from pcs_recorder import hubbackup
+    import tempfile
+    folder = Path(tempfile.mkdtemp(prefix="hb14-", dir=TMP))
+    for d in range(1, 31):                                        # 1..30 Nov 2026, one a day
+        (folder / f"pcs-hub-202611{d:02d}.zip").write_text("copy")
+    (folder / "pcs-hub-20260101.zip.bak").write_text("mine")
+    hubbackup.prune(folder, 30)
+    left = sorted(p.name for p in hubbackup.own_zips(folder))
+    assert left == [f"pcs-hub-202611{d:02d}.zip" for d in range(17, 31)], left
+    assert (folder / "pcs-hub-20260101.zip.bak").exists()
+    for p in folder.glob("pcs-hub-2026*.zip"):                     # gaps: the PC was off for weeks
+        p.unlink()
+    for d in ("20261001", "20261020", "20261125", "20261130"):
+        (folder / f"pcs-hub-{d}.zip").write_text("copy")
+    hubbackup.prune(folder, 14)
+    assert sorted(p.name for p in hubbackup.own_zips(folder)) == ["pcs-hub-20261125.zip", "pcs-hub-20261130.zip"]
+    b = hubbackup.HubBackup.__new__(hubbackup.HubBackup)
+    b.st = {"keep": 60}
+    assert b.keep == 14
 
 
 def test_hub_backup_download_skip_and_keep():
@@ -4451,6 +5027,115 @@ def test_setup_choices():
     assert st.Settings().transcript_consent is False and st.Settings().share_tracks is False   # off until yes
 
 
+def test_setup_call_question():
+    """Coach's decision 2 (15 Dec 2026, "split"): sharing the mic and recording the voice call are two questions.
+    Mic yes no longer records the voice app; call yes records it (comms consent on, a mic not recorded before stays
+    off); call no stops it. Settings: the switch counts as an answer and turns the voice app's track back on. The
+    page: both questions in the setup step, the call question alone once the rest is done or hidden."""
+    from pcs_recorder import settings as st
+    st_save = st.save
+    st.save = lambda s: None
+    a = _Auto(str(TMP / "callrecs"))
+    a.s = st.Settings(folder=str(TMP / "callrecs"))
+    b = pcs_server.Backend(a)
+    b._sync_sharing = lambda: None
+    srv = pcs_server.Server(b)
+    srv.start()
+    try:
+        s = a.s
+        assert not s.record_call and not s.record_call_asked and "discord" not in s.tracks()
+        code, r, _ = call(srv, "/api/setup/choice", {"choice": "share", "on": True})
+        assert code == 200 and s.comms_consent and s.mic_audio and s.voice_asked
+        assert s.tracks() == ["game", "mic"] and not s.record_call_asked              # mic only: no voice call
+        code, r, _ = call(srv, "/api/setup/choice", {"choice": "call", "on": True})
+        assert code == 200 and s.record_call and s.record_call_asked and s.tracks() == ["game", "discord", "mic"]
+        assert r["recorder"]["settings"]["record_call_asked"] is True and r["recorder"]["settings"]["record_call"] is True
+        call(srv, "/api/setup/choice", {"choice": "call", "on": False})
+        assert not s.record_call and s.record_call_asked and s.tracks() == ["game", "mic"]
+        # call yes from a fresh start: comms consent on, but the mic isn't recorded by that yes
+        a.s = s2 = st.Settings(folder=str(TMP / "callrecs"))
+        call(srv, "/api/setup/choice", {"choice": "call", "on": True})
+        assert s2.comms_consent and s2.record_call and s2.tracks() == ["game", "discord"]
+        # Settings: switching the call off and on counts as an answer; on brings the voice app's track back
+        a.s = s3 = st.Settings(folder=str(TMP / "callrecs"), comms_consent=True, discord_audio=False)
+        b.save_settings({"record_call": True})
+        assert s3.record_call_asked and s3.discord_audio and "discord" in s3.tracks()
+        assert not s3.voice_asked                                                     # consent / send mic unchanged
+        b.save_settings({"comms_consent": False})
+        assert s3.voice_asked and s3.tracks() == ["game"]                             # a real no: told to the hub
+    finally:
+        srv.stop()
+        st.save = st_save
+    js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
+    assert "choiceHTML('call'" in js and "st.call !== null" in js and "(setupHidden() || rest) && st.call === null" in js
+    assert "'f-record_call'" in js and "'record_call', 'mic_audio'" in js and "'f-discord_audio'" not in js
+    assert js.count("t('Turning this off deletes your mic tracks from the team hub.')") == 2   # consent + send mic
+    assert "guests too" in js
+
+
+def test_voice_and_call_answers_to_hub():
+    """With the sharing answer the hub gets `voice` (his mic recorded and sent) and `record_call` (his yes to the
+    voice call). voice false deletes his mic tracks on the hub, so it goes only after a real no (`voice_asked`);
+    record_call only once answered. Each change is sent once."""
+    from pcs_recorder import settings as st, teamtracks
+    hub = _fresh_hub()
+    hub.set_key(GOOD_KEY)
+    real_up = hub.internet_up
+    hub.internet_up = lambda: True
+    fake = TeamHub("none")
+    s = st.Settings()
+    s.hub_url = fake.url
+    saved, real_save = [], st.save
+    st.save = lambda x: saved.append(x.voice_told_no)
+    tt = teamtracks.TeamTracks(lambda: s, lambda: {}, lambda: None)
+    try:
+        assert teamtracks.voice_answer(s) is None and teamtracks.call_answer(s) is None
+        tt.sync_sharing()
+        assert fake.bodies[-1] == {"share_tracks": False, "share_clips": False}           # never answered: nothing
+        s.comms_consent = True                                                          # mic recorded and sent
+        tt.sync_sharing()
+        assert fake.bodies[-1] == {"share_tracks": False, "share_clips": False, "voice": True}
+        n = len(fake.bodies)
+        tt.sync_sharing()
+        assert len(fake.bodies) == n                                                    # unchanged: not sent again
+        s.comms_consent = False                                                         # not a said no: no voice false
+        tt.sync_sharing()
+        assert "voice" not in fake.bodies[-1]
+        s.voice_asked = True                                                            # switched off by the player
+        tt.sync_sharing()
+        assert fake.bodies[-1]["voice"] is False
+        s.comms_consent, s.send_mic = True, False                                       # "Send my mic track" off: no
+        assert teamtracks.voice_answer(s) is False
+        s.send_mic = True
+        s.record_call_asked, s.record_call = True, True
+        tt.sync_sharing()
+        assert fake.bodies[-1]["record_call"] is True and fake.bodies[-1]["voice"] is True
+        s.record_call = False
+        tt.sync_sharing()
+        assert fake.bodies[-1]["record_call"] is False
+        s.record_call, s.comms_consent = True, False                                    # no team consent: a no
+        assert teamtracks.call_answer(s) is False
+        # a no goes once: kept as told only when the hub answers it back (an older hub ignores it: told again later)
+        assert not s.voice_told_no
+        fake.echo_voice = True
+        tt.sync_sharing()
+        assert fake.bodies[-1]["voice"] is False and s.voice_told_no and saved
+        tt.synced = None                                                                # next start
+        tt.sync_sharing()
+        assert "voice" not in fake.bodies[-1]                                           # not sent (and erased) again
+        s.comms_consent = True                                                          # yes again: told, and a later
+        tt.sync_sharing()                                                               # no goes again
+        assert fake.bodies[-1]["voice"] is True and not s.voice_told_no
+        s.comms_consent = False
+        tt.sync_sharing()
+        assert fake.bodies[-1]["voice"] is False and s.voice_told_no
+    finally:
+        st.save = real_save
+        fake.stop()
+        hub.internet_up = real_up
+        _fresh_hub()
+
+
 def test_new_install_autorecord_on():
     """Auto-record is on for a new install (no recorder.json yet); an existing install keeps its own choice."""
     from pcs_recorder import settings as st
@@ -4483,9 +5168,12 @@ class TeamHub:
         import threading
         self.calls, self.shared, self.rec = [], [], rec
         self.bodies = []                 # what PUT /api/me/sharing got
+        self.echo_voice = False          # answers `voice` back (hub #129); False = an older hub that ignores it
         self.clips = None                # share_clips per track: None = an older hub without the field
         self.features = ["comms"]        # GET /api/me features ("transcripts": takes PUT /api/me/transcripts)
         self.transcripts = []            # what PUT /api/me/transcripts got
+        self.withdrawn = False           # Zed stopped sharing: "not_shared" (or a reason like "no_track")
+        self.unlisted = False            # the hub lists none of the recording's games (e.g. scans re-imported)
         hub = self
 
         class H(BaseHTTPRequestHandler):
@@ -4508,7 +5196,8 @@ class TeamHub:
                     n = int(self.headers.get("Content-Length") or 0)
                     hub.bodies.append(json.loads(self.rfile.read(n)))
                     hub.shared.append(hub.bodies[-1]["share_tracks"])
-                    return self._json(200, {"share_tracks": hub.shared[-1]})
+                    echo = {"voice": hub.bodies[-1]["voice"]} if hub.echo_voice and "voice" in hub.bodies[-1] else {}
+                    return self._json(200, {"share_tracks": hub.shared[-1], **echo})
                 if self.path == "/api/me" and self.command == "GET":
                     return self._json(200, {"name": "Moe", "role": "player", "features": hub.features})
                 if self.path == "/api/me/transcripts" and self.command == "PUT":
@@ -4521,6 +5210,13 @@ class TeamHub:
                     q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     if q["recording"][0] != hub.rec:
                         return self._json(200, {"recording": q["recording"][0], "games": []})
+                    if hub.unlisted:
+                        return self._json(200, {"recording": hub.rec, "player": "Moe", "games": []})
+                    if hub.withdrawn:
+                        why = hub.withdrawn if isinstance(hub.withdrawn, str) else "not_shared"
+                        return self._json(200, {"recording": hub.rec, "player": "Moe", "games": [
+                            {"gameKey": "g-1", "jumpAt": 200.0, "start": 50.0, "end": None, "tracks": [],
+                             "skipped": [{"player": "Zed", "reason": why}]}]})
                     t = {"player": "Zed", "recording": "zed-rec", "scan_id": 7, "name": "zed-rec.mic.m4a",
                          "size": len(MIC_BYTES)}
                     if hub.clips is not None:
@@ -4663,7 +5359,7 @@ def test_team_tracks_download():
         assert tt.tick()
         _tt_wait(tt)
         assert fake.shared == [False, True]
-        assert fake.bodies[-1] == {"share_tracks": True, "share_clips": False}   # clips: a separate yes, off by default
+        assert fake.bodies[-1] == {"share_tracks": True, "share_clips": False, "voice": True}   # clips: a separate yes
         asked = [c[1] for c in fake.calls if c[1].startswith("/api/team-tracks")]
         assert asked == ["/api/team-tracks?recording=" + rec.stem], asked   # not the old one, not the missing one
         got = teamtracks.base_dir() / rec.stem / "Zed-7.mic.m4a"
@@ -4683,7 +5379,7 @@ def test_team_tracks_download():
         assert len([c for c in fake.calls if c[1] == "/api/scans/7/file"]) == 1
         # "Allow my voice in teammates' clips" on: the hub is told again, with the clips answer
         s.share_clips = True
-        assert tt.sync_sharing() is True and fake.bodies[-1] == {"share_tracks": True, "share_clips": True}
+        assert tt.sync_sharing() is True and fake.bodies[-1] == {"share_tracks": True, "share_clips": True, "voice": True}
         n = len(fake.bodies)
         assert tt.sync_sharing() is True and len(fake.bodies) == n             # unchanged: not sent again
         s.share_clips = False
@@ -4713,6 +5409,141 @@ def test_team_tracks_download():
         _fresh_hub()
 
 
+def test_team_tracks_withdrawn_copy_removed():
+    """A teammate who stops sharing his mic track: the copy downloaded here is removed at the next daily look, only
+    when the hub names him as not sharing ("not_shared") or without a track ("no_track") in a game the copy covers;
+    a game the hub doesn't list leaves it alone. Also after the 3 days of new-track checks, whatever the recording's
+    status, and when this player stopped sharing (privacy audit, 15 Dec 2026). A copy in use is tried again at the
+    next look. No hub for 7 days: every copy goes. Without copies here and without sharing, nothing is asked."""
+    from pcs_recorder import retention, teamtracks
+    hub = _fresh_hub()
+    hub.set_key(GOOD_KEY)
+    shutil.rmtree(teamtracks.base_dir(), ignore_errors=True)
+    teamtracks.state_file().unlink(missing_ok=True)
+    folder = TMP / "ttwithdrawn"
+    folder.mkdir(exist_ok=True)
+    rec = folder / "Apex Legends_2026.11.08-21.42.mp4"
+    rec.write_bytes(b"video")
+    fake = TeamHub(rec.stem)
+    s = _S(str(folder))
+    s.hub_url = fake.url
+    s.share_asked = s.share_tracks = s.comms_consent = s.mic_audio = s.send_mic = True
+    now = time.time()
+    idx = {"a": retention.Entry(str(rec), now - 3600, "uploaded")}
+    clock = {"t": now}
+    tt = teamtracks.TeamTracks(lambda: s, lambda: idx, lambda: None, now=lambda: clock["t"])
+
+    def look(days):
+        clock["t"] += days * 86400
+        assert tt.tick()
+        _tt_wait(tt)
+    try:
+        assert tt.tick()
+        _tt_wait(tt)
+        got = teamtracks.base_dir() / rec.stem / "Zed-7.mic.m4a"
+        assert got.is_file() and tt.for_recording(str(rec))
+        # the hub lists none of its games: kept
+        fake.unlisted = True
+        look(1)
+        assert got.is_file()
+        fake.unlisted = False
+        # 5 days later, recording no longer "uploaded" (re-scanned), this player stopped sharing, Zed withdrew
+        idx["a"].status = "scanned"
+        s.share_tracks = False
+        fake.withdrawn = True
+        real_delete = teamtracks.TeamTracks._delete_copy
+        teamtracks.TeamTracks._delete_copy = staticmethod(lambda folder, t: False)   # in use: the review is open
+        try:
+            look(5)
+        finally:
+            teamtracks.TeamTracks._delete_copy = staticmethod(real_delete)
+        assert got.is_file()
+        clock["t"] += 60                                                 # next look, not a day later
+        assert tt.tick()
+        _tt_wait(tt)
+        assert not got.exists() and tt.for_recording(str(rec)) == [] and tt.file(str(rec), "7") is None
+        assert not [c for c in fake.calls if c[1] == "/api/scans/7/file"][1:]       # nothing downloaded again
+        # nothing held, not sharing: not asked any more
+        n = len(fake.calls)
+        clock["t"] += 2 * 86400
+        assert not tt.tick() and not any(c[1].startswith("/api/team-tracks") for c in fake.calls[n:])
+        # "no_track" (the hub's retention removed it) removes a copy too
+        s.share_tracks = True
+        idx["a"].status = "uploaded"
+        fake.withdrawn = False
+        tt.st["recs"][rec.stem]["checked"] = 0
+        idx["a"].started = clock["t"] - 3600
+        assert tt.tick()
+        _tt_wait(tt)
+        assert got.is_file()
+        fake.withdrawn = "no_track"
+        look(1)
+        assert not got.exists()
+        # no hub for 7 days: every teammate's copy here goes
+        fake.withdrawn = False
+        tt.st["recs"][rec.stem]["checked"] = 0
+        idx["a"].started = clock["t"] - 3600
+        assert tt.tick()
+        _tt_wait(tt)
+        assert got.is_file()
+        s.hub_url = ""
+        assert not tt.tick() and got.is_file()
+        clock["t"] += 6 * 86400
+        assert not tt.tick() and got.is_file()
+        clock["t"] += 2 * 86400
+        assert not tt.tick() and not got.exists() and tt.for_recording(str(rec)) == []
+    finally:
+        fake.stop()
+        _fresh_hub()
+
+
+def test_team_tracks_refused_key_and_safe_delete():
+    """A key the hub keeps refusing (revoked) for NO_HUB_DAYS counts as no key: teammates' copies here are removed.
+    A state entry whose file name isn't one this module writes is dropped, never followed outside its folder."""
+    from pcs_recorder import retention, teamtracks
+    hub = _fresh_hub()
+    hub.set_key(GOOD_KEY)
+    shutil.rmtree(teamtracks.base_dir(), ignore_errors=True)
+    teamtracks.state_file().unlink(missing_ok=True)
+    folder = TMP / "ttrefused"
+    folder.mkdir(exist_ok=True)
+    rec = folder / "Apex Legends_2026.11.09-21.42.mp4"
+    rec.write_bytes(b"video")
+    fake = TeamHub(rec.stem)
+    s = _S(str(folder))
+    s.hub_url = fake.url
+    s.share_asked = s.share_tracks = s.comms_consent = s.mic_audio = s.send_mic = True
+    now = time.time()
+    idx = {"a": retention.Entry(str(rec), now - 3600, "uploaded")}
+    clock = {"t": now}
+    tt = teamtracks.TeamTracks(lambda: s, lambda: idx, lambda: None, now=lambda: clock["t"])
+    try:
+        assert tt.tick()
+        _tt_wait(tt)
+        got = teamtracks.base_dir() / rec.stem / "Zed-7.mic.m4a"
+        assert got.is_file()
+        # a crafted entry pointing outside: dropped, the outside file untouched
+        outside = TMP / "Zed-9.mic.m4a"
+        outside.write_bytes(b"mine")
+        assert tt._delete_copy(got.parent, {"file": "../../Zed-9.mic.m4a"}) and outside.read_bytes() == b"mine"
+        hub.set_key(BAD_KEY)                                              # the coach revoked the key
+        clock["t"] += 86400
+        assert tt.tick()
+        _tt_wait(tt)
+        assert got.is_file() and tt.st.get("refused_since")              # refused once: kept for now
+        clock["t"] += 5 * 86400
+        tt.tick()
+        _tt_wait(tt)
+        assert got.is_file()
+        clock["t"] += 3 * 86400                                           # refused for more than 7 days
+        tt.tick()
+        _tt_wait(tt)
+        assert not got.exists() and tt.for_recording(str(rec)) == []
+    finally:
+        fake.stop()
+        _fresh_hub()
+
+
 def test_team_tracks_in_review_page():
     """The review player plays teammates' tracks (from /teamtrack/) next to the recording's own, in their game only."""
     js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
@@ -4722,6 +5553,123 @@ def test_team_tracks_in_review_page():
     assert '"/teamtrack/"' in srv_py and 'it["teamAudio"]' in srv_py
     build = (Path(pcs_server.WEB).parent.parent / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
     assert "pcs_recorder.teamtracks" in build
+
+
+def test_ring_calls_rules():
+    """pcs_recorder.ringcalls: a ring console scan is 'called out' when the one who scanned said a ring / zone word (EN or
+    FR) from 10 s before the feed line to 30 s after; 'not called out' only when that player's transcript is there;
+    a teammate's scan needs every teammate's transcript to say no; "You" on a spectated teammate's feed is theirs."""
+    from pcs_recorder import ringcalls as R
+    assert R.RING_WORDS.search("next Ring is north") and R.RING_WORDS.search("la zone est à l'est")
+    assert R.RING_WORDS.search("le cercle se ferme") and R.RING_WORDS.search("end zone Lotus")
+    assert not R.RING_WORDS.search("bring the shields") and not R.RING_WORDS.search("ringing") and not R.RING_WORDS.search("ozone")
+    sq3 = {"squad": [{"slot": 1}, {"slot": 2}, {"slot": 3}]}
+    g = {"select": sq3, "ringIntel": [
+        {"t": 100.0, "by": "self", "mapCheck": "opened", "mapOpenAt": 104.0},
+        {"t": 300.0, "by": "self", "mapCheck": "notOpened", "mapOpenAt": None},
+        {"t": 500.0, "by": "mate"}, {"t": 700.0}, {"t": 900.0, "by": "self", "spectatedYou": True}]}
+    own = [{"start": 95.0, "end": 97.0, "text": "I scan the ring"},            # said while scanning: 5 s before
+           {"start": 340.0, "end": 342.0, "text": "zone north"},               # 40 s after: too late
+           {"start": 705.0, "end": 707.0, "text": "nothing"}]
+    mates = [{"start": 520.0, "end": 522.0, "text": "La zone est au sud", "player": "Moe"},
+             {"start": 905.0, "end": 906.0, "text": "go go", "player": "Ana"}]
+    c = R.check(g, own, mates, 0, 2000)
+    assert [(x["t"], x["called"]) for x in c] == [(100.0, True), (300.0, False), (500.0, True), (700.0, False), (900.0, False)], c
+    assert c[0]["who"] == "self" and c[0]["text"] == "I scan the ring" and c[2]["player"] == "Moe"
+    assert c[4]["by"] == "mate" and c[1]["mapCheck"] == "notOpened"
+    # a teammate's scan with only one teammate's text (squad of 3): can't say no
+    c = R.check(g, own, [mates[0] | {"text": "go"}], 0, 2000)
+    assert [x["called"] for x in c][2:] == [None, None, None], c
+    # no transcripts at all: nothing known, nothing marked
+    assert [x["called"] for x in R.check(g, None, None, 0, 2000)] == [None] * 5
+    # lines of another game are not this game's
+    assert R.check(g, own, mates, 1000, 2000)[0]["called"] is False
+    games = [{"tStart": 50.0, **g}, {"tStart": 3000.0, "ringIntel": []}]
+    r = R.check_recording(games, own, {0: mates})
+    assert [x["g"] for x in r] == [0] and len(r[0]["calls"]) == 5
+    assert R.jump_of({"landing": {"exitAtExact": 12.5, "exitAt": 12}}) == 12.5 and R.jump_of({}) is None
+
+
+def test_ring_calls_from_the_hub():
+    """/api/ringcalls: the scan's ring console scans with the callout check: own transcript from this PC, teammates'
+    lines from the hub's replay of the same game (game time -> our recording's time), our own hub lines left out;
+    the review page shows the misses (map not opened, not called out) in Events and on the rings lane."""
+    from pcs_recorder import comms
+    hub = _fresh_hub()
+    fake = SquadHub()
+    # game time = our recording time - 100 (our jump); Blakey's own lines on the hub are ours: never a teammate's
+    fake.replay["g-1"] = {"comms": [{"t": 52.0, "end": 54.0, "player": "Moe", "text": "ring is north"},
+                                    {"t": 205.0, "end": 206.0, "player": "Blakey", "text": "zone zone"},
+                                    {"t": 210.0, "end": 211.0, "player": "Ana", "text": "rotate"}]}
+    folder = TMP / "ringcalls"
+    sd = folder / (SquadHub.REC_ME + ".scan")
+    sd.mkdir(parents=True, exist_ok=True)
+    rec = folder / (SquadHub.REC_ME + ".mp4")
+    rec.write_bytes(b"x" * 10)
+    (sd / (SquadHub.REC_ME + ".scan.json")).write_text(json.dumps({"games": [
+        {"tStart": 40.0, "landing": {"exitAtExact": 100.0}, "select": {"squad": [{}, {}, {}]},
+         "ringIntel": [{"t": 150.0, "by": "mate", "mapCheck": "opened", "mapOpenAt": 151.0},
+                       {"t": 305.0, "by": "mate", "mapCheck": "notOpened", "mapOpenAt": 340.0},
+                       {"t": 400.0, "by": "self", "mapCheck": "notOpened", "mapOpenAt": None}]}]}), encoding="utf-8")
+    comms.comms_path(rec).write_text(json.dumps({"kind": "comms", "speaker": "Blakey", "segments": [
+        {"start": 380.0, "end": 382.0, "text": "loot here"}]}), encoding="utf-8")
+    auto = _Auto(str(TMP / "ringcallrecs"))
+    auto.s.hub_url = fake.url
+    auto.s.player = "Blakey"
+    b = pcs_server.Backend(auto)
+    b._game_running = lambda: ""
+    b.add_paths([str(rec)])
+    vid = next(x["id"] for x in b.library() if os.path.normpath(x["path"]) == os.path.normpath(str(rec)))
+    srv = pcs_server.Server(b)
+    srv.start()
+    data = Path(os.environ["PCS_DATA_DIR"]) / "squad-cache"
+    try:
+        r = call(srv, f"/api/ringcalls?id={vid}")[1]               # no key yet: own transcript only
+        calls = r["games"][0]["calls"]
+        assert [x["called"] for x in calls] == [None, None, False] and not fake.calls, r
+        hub.set_key(GOOD_KEY)
+        calls = call(srv, f"/api/ringcalls?id={vid}")[1]["games"][0]["calls"]
+        # 150: Moe said "ring" 2 s after; 305: Ana and Moe have text (both teammates), no ring word -> no;
+        # 400: our own scan, our transcript has no ring word -> no (Blakey's hub line "zone zone" at 305 is ours)
+        assert [x["called"] for x in calls] == [True, False, False], calls
+        assert calls[0]["player"] == "Moe" and calls[0]["at"] == 152.0 and calls[1]["mapCheck"] == "notOpened"
+        assert "/api/replay/g-1" in fake.calls and not any(GOOD_KEY in c for c in fake.calls)
+        n = len(fake.calls)
+        call(srv, f"/api/ringcalls?id={vid}")                       # kept: not asked again at once
+        assert len(fake.calls) == n
+        # the coach reviewing Moe's recording (imported by hand, no transcript on this PC): Moe's own words come from
+        # the hub (Moe sent that recording's scan); Moe jumped at 220 s, his line at game time 52 = 272 s there
+        moe_rec = folder / (SquadHub.REC_MOE + ".mp4")
+        moe_rec.write_bytes(b"x" * 10)
+        msd = folder / (SquadHub.REC_MOE + ".scan")
+        msd.mkdir(exist_ok=True)
+        (msd / (SquadHub.REC_MOE + ".scan.json")).write_text(json.dumps({"games": [
+            {"tStart": 160.0, "landing": {"exitAtExact": 220.0}, "select": {"squad": [{}, {}, {}]},
+             "ringIntel": [{"t": 270.0, "by": "self", "mapCheck": "opened", "mapOpenAt": 271.0}]}]}), encoding="utf-8")
+        b.add_paths([str(moe_rec)])
+        mid = next(x["id"] for x in b.library() if os.path.normpath(x["path"]) == os.path.normpath(str(moe_rec)))
+        c = call(srv, f"/api/ringcalls?id={mid}")[1]["games"][0]["calls"]
+        assert c[0]["called"] is True and c[0]["who"] == "self" and c[0]["at"] == 272.0, c
+        b._game_running = lambda: "Apex"                            # a game runs: the hub is not asked
+        assert [x["called"] for x in call(srv, f"/api/ringcalls?id={vid}")[1]["games"][0]["calls"]] == [None, None, False]
+        assert call(srv, "/api/ringcalls?id=nope")[0] >= 400
+        assert call(srv, f"/api/ringcalls?id={vid}", token=False)[0] == 403
+    finally:
+        srv.stop()
+        fake.stop()
+        _fresh_hub()
+        shutil.rmtree(data, ignore_errors=True)
+    assert "ringIntel" in pcs_server.GAME_FIELDS and "ringReveals" in pcs_server.GAME_FIELDS
+    js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
+    assert "function ringScanEvents" in js and "/api/ringcalls?id=" in js and "ringCalls(d);" in js
+    # question 96: 15 s; older scans judged with 20 s are judged again from mapOpenAt
+    assert "const RING_MAP_OPEN_S = 15;" in js and "opened > RING_MAP_OPEN_S ? 'notOpened' : x.mapCheck" in js
+    assert "t('Ring scanned · map not opened')" in js and "t('Ring scanned · not called out')" in js
+    css = (Path(pcs_server.WEB) / "app.css").read_text(encoding="utf-8")
+    assert ".tick.ringmiss" in css and ".tick.ringscan" in css
+    build = (Path(pcs_server.WEB).parent.parent / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    app_py = (Path(pcs_server.WEB).parent / "pcs_app.py").read_text(encoding="utf-8")
+    assert "pcs_recorder.ringcalls" in build and "pcs_recorder.ringcalls" in app_py
 
 
 def test_comms_in_review_page():
@@ -5364,6 +6312,150 @@ def test_clip_in_review_page():
     assert "pcs_recorder.clips" in (root / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
     assert "import pcs_recorder.clips" in (root / "app" / "pcs_app.py").read_text(encoding="utf-8")
 
+
+# ------------------------------------------------------------------ my data (Settings → Download my data)
+
+class MyDataHub:
+    """A hub with GET /api/me/export (GOOD_KEY and PLAYER_KEY): `answer` = (status, headers, body) to give, else the
+    zip `data`. Every request is kept (method, path, Authorization)."""
+
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.data, self.answer, self.calls = _zip_bytes("mine", 2 << 20), None, []
+        hub = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, code, headers, body):
+                self.send_response(code)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                hub.calls.append((self.command, self.path, self.headers.get("Authorization", "")))
+                if self.headers.get("Authorization", "") not in ("Bearer " + GOOD_KEY, "Bearer " + PLAYER_KEY):
+                    return self._send(401, {"Content-Type": "application/json"}, b'{"error": "bad_key"}')
+                if self.path == "/api/me":
+                    return self._send(200, {"Content-Type": "application/json"}, b'{"name": "Moe", "role": "player"}')
+                if self.path != "/api/me/export":
+                    return self._send(404, {"Content-Type": "application/json"}, b'{"detail": "Not Found"}')
+                if hub.answer:
+                    return self._send(*hub.answer)
+                return self._send(200, {"Content-Type": "application/zip", "Cache-Control": "no-store"}, hub.data)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def _my_data_wait(srv, s=10):
+    end = time.time() + s
+    while time.time() < end:
+        st = call(srv, "/api/mydata")[1]
+        if st["state"] != "running":
+            return st
+        time.sleep(0.05)
+    raise AssertionError("my data download still running")
+
+
+def test_my_data_download():
+    """Settings → "Download my data": the app gets the hub's zip with the hub key (never given to the page) and saves
+    it as Downloads\\pcs-my-data-<date>.zip (a second one beside it, never over it); the hub's 429 says when to try
+    again without holding back the app's other hub calls; an old hub, a refused key and a broken download are said
+    plainly; nothing without a hub address. The button is at the very bottom of Settings, only with a hub."""
+    hub = _fresh_hub()
+    hub.set_key(PLAYER_KEY)
+    fake = MyDataHub()
+    downloads = TMP / "my-downloads" / "Downloads"
+    shutil.rmtree(downloads.parent, ignore_errors=True)
+    real_dl = pcs_server.downloads_folder
+    pcs_server.downloads_folder = lambda: downloads
+    auto = _Auto(str(TMP / "mydatarecs"))
+    b = pcs_server.Backend(auto)
+    shown = []
+    b.reveal_file = shown.append                                   # never Explorer on the test PC
+    srv = pcs_server.Server(b)
+    srv.start()
+    try:
+        auto.s.hub_url = ""
+        code, r, _ = call(srv, "/api/mydata/download", {})
+        assert code == 500 and "No team hub" in r["error"] and not fake.calls, r
+        assert call(srv, "/api/mydata")[1] == {"state": "idle"}
+        auto.s.hub_url = fake.url
+        code, r, _ = call(srv, "/api/mydata/download", {})
+        assert code == 200 and r["state"] in ("running", "done"), r
+        st = _my_data_wait(srv)
+        day = time.strftime("%Y-%m-%d")
+        f = downloads / f"pcs-my-data-{day}.zip"
+        assert st["state"] == "done" and st["file"] == f.name and st["shown"] == f"Downloads\\{f.name}", st
+        assert st["got"] == len(fake.data) and f.read_bytes() == fake.data and not list(downloads.glob("*.partial"))
+        assert fake.calls == [("GET", "/api/me/export", "Bearer " + PLAYER_KEY)]
+        assert PLAYER_KEY not in json.dumps(st) and PLAYER_KEY not in json.dumps(call(srv, "/api/state")[1])
+        assert "path" not in st                                    # the page gets the short name only
+        assert call(srv, "/api/mydata/show", {})[0] == 200 and shown == [f]
+        # again: beside the first one, never over it
+        fake.data = _zip_bytes("second")
+        call(srv, "/api/mydata/download", {})
+        st = _my_data_wait(srv)
+        assert st["state"] == "done" and st["file"] == f"pcs-my-data-{day} (2).zip", st
+        assert f.read_bytes() != fake.data and (downloads / st["file"]).read_bytes() == fake.data
+        # the hub's "one every 10 minutes": the wait is said, the app's other hub calls go on
+        fake.answer = (429, {"Content-Type": "application/json", "Retry-After": "540"},
+                       b'{"detail": "One download every 10 minutes.", "error": "too_many_exports"}')
+        call(srv, "/api/mydata/download", {})
+        st = _my_data_wait(srv)
+        assert st["state"] == "failed" and st["why"] == "too_soon" and st["wait_min"] == 9, st
+        assert hub.request(fake.url, "GET", "/api/me").status_code == 200       # not taken for the wrong-key limit
+        for answer, why in (((404, {"Content-Type": "application/json"}, b'{"detail": "Not Found"}'), "old_hub"),
+                            ((500, {"Content-Type": "application/json"}, b'{"error": "export_failed"}'), "hub_error"),
+                            ((200, {"Content-Type": "application/zip"}, b"not a zip at all"), "broke")):
+            fake.answer = answer
+            call(srv, "/api/mydata/download", {})
+            st = _my_data_wait(srv)
+            assert st["state"] == "failed" and st["why"] == why, (why, st)
+        assert sorted(p.name for p in downloads.iterdir()) == sorted([f.name, f"pcs-my-data-{day} (2).zip"])   # no leftovers
+        fake.answer = None
+        hub.set_key(BAD_KEY)
+        call(srv, "/api/mydata/download", {})
+        st = _my_data_wait(srv)
+        assert st["state"] == "failed" and st["why"] == "refused", st
+        # the page: the section at the very bottom of Settings, only with a hub; every reason worded
+        js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
+        settings = js[js.index("function renderSettings()"):]
+        settings = settings[:settings.index("const q = $('#f-bitrate_mbps')")]
+        assert settings.rstrip().endswith("${hubSet() ? myDataHTML() : ''}`;"), settings[-200:]
+        assert settings.index("t('About')") < settings.index("myDataHTML()")
+        for why in ("refused", "network", "wait", "too_soon", "old_hub", "hub_error", "broke", "disk"):
+            assert why + ":" in js[js.index("function myDataLine"):js.index("function myDataHTML")], why
+        assert "/api/mydata/download" in js and "Download my data" in js
+    finally:
+        pcs_server.downloads_folder = real_dl
+        srv.stop()
+        fake.stop()
+        _fresh_hub()
+
+
+def test_my_data_file_names():
+    """A free name in the folder: the date name, then (2), (3)...; a .partial left by a broken download counts."""
+    d = TMP / "freename"
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir()
+    assert pcs_server.free_name(d, "pcs-my-data-2026-12-15.zip").name == "pcs-my-data-2026-12-15.zip"
+    (d / "pcs-my-data-2026-12-15.zip").write_bytes(b"x")
+    (d / "pcs-my-data-2026-12-15 (2).zip.partial").write_bytes(b"x")
+    assert pcs_server.free_name(d, "pcs-my-data-2026-12-15.zip").name == "pcs-my-data-2026-12-15 (3).zip"
+    assert isinstance(pcs_server.downloads_folder(), Path)
+
 # ------------------------------------------------------------------ languages (app/web/i18n, pcs_i18n)
 
 GAME_WORDS = ("knock", "third party", "ring", "care package", "harvester", "banner", "beacon", "Ranked", "Pubs", "Wildcard",
@@ -5633,6 +6725,21 @@ def test_settings_page_has_games_section():
               "t('Paused while a game runs ({game})'"):
         assert k in js, k
     assert "gaming()" in js and "S.game" in js
+
+
+def test_settings_hotkey_sound_volume():
+    """Settings -> Hotkeys: one "Hotkey sound" choice Off / Quiet / Normal (coach, 6 Dec 2026), Quiet by default, saved
+    as hk_sounds + hk_sound_volume (Off keeps the volume chosen before)."""
+    from pcs_recorder import settings as st
+    js = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
+    for k in ("id=\"f-hk_sound\"", "t('Hotkey sound')", "['off', t('Off')]", "['quiet', t('Quiet')]",
+              "['normal', t('Normal')]", "body.hk_sounds = hks.value !== 'off'", "body.hk_sound_volume = hks.value"):
+        assert k in js, k
+    assert "f-hk_sounds" not in js and "Beep on hotkeys" not in js
+    assert "hk_sounds" in pcs_server.REC_FIELDS and "hk_sound_volume" in pcs_server.REC_FIELDS
+    assert st.Settings().hk_sound_volume == "quiet" and st.Settings().hk_sounds is True
+    fr = _i18n_tables()["fr"]
+    assert fr["Hotkey sound"] and fr["Quiet"] and fr["Normal"]
 
 
 if __name__ == "__main__":

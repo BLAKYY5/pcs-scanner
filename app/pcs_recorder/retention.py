@@ -1,25 +1,35 @@
 """Keeps the auto-record folder within the player's limits.
 
-Only files the recorder made itself (listed in recordings.json) are ever deleted,
+Only files the recorder made itself (listed in recordings.json) are ever removed,
 so pointing the folder at an existing Videos folder can't wipe the player's own clips.
+Removed = the video and its side files moved to the Windows Recycle Bin (the player can restore them). Side files =
+only the exact names the app writes for that recording (`OWN_SIDE`), never a player's file with a similar name. The
+`<recording>.scan` results folder stays on disk on purpose (coach, 29 Nov 2026: reference data), as does the `Clips`
+folder. The Recycle Bin is on the same drive: Windows empties its oldest items itself once the bin's size limit (per
+drive, ~5 % by default) is reached, and a single file bigger than that limit is deleted for good straight away (the
+Recycle Bin can't hold it; no question is asked).
 
 Rules, applied after every session and at start-up:
 1. Never touch the recording in progress.
 2. Delete recordings older than `keep_days`.
-3. While the recorder's files take more than `max_gb`, delete the oldest:
+3. While the recorder's files take more than `max_gb`, remove the oldest:
    first those already uploaded (or skipped), then the rest.
 """
 from __future__ import annotations
 
 import json
+import logging
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from .settings import APP_DIR
 
 INDEX_FILE = APP_DIR / "recordings.json"
 DONE = ("uploaded", "skipped", "no-scanner")
+log = logging.getLogger("recorder.retention")
 
 
 @dataclass
@@ -85,21 +95,49 @@ def save_sent(sent: dict[str, dict], idx: dict[str, Entry]) -> None:
     SENT_FILE.write_text(json.dumps(sent, indent=1), encoding="utf-8")
 
 
+# What the app itself writes next to a recording `<name>.<ext>`, after `<name>` (CLAUDE.md rule 6: only delete what
+# the app made). Exact names only: a player's own `<name> edit.mp4`, `<name>_clip.mp4`, `<name>.mp4.txt` or OBS's
+# `<name> (2).mp4` (another recording) share the start of the name but are not ours.
+#   .mkv / .mp4            OBS's recording and its remux (core._final_file, drop_original)
+#   .events.json           the recorder's events (core), also after a join
+#   .trackN.m4a            review audio tracks (tracks.track_path), .trackN.part.m4a while being cut (tracks.part_of)
+#   .levels.json           review loudness cache (pcs_server.Backend.levels)
+#   .rangeclips.json       Firing Range clips done (rangeclips.done_file)
+# Not here on purpose: the `<name>.scan` folder (kept, coach 29 Nov 2026) and the `Clips` folder (never touched).
+OWN_SIDE = re.compile(r"\.(?:mkv|mp4|events\.json|track\d+\.m4a|track\d+\.part\.m4a|levels\.json|rangeclips\.json)",
+                      re.IGNORECASE)
+
+
+def is_own_file(video: Path, f: Path) -> bool:
+    """True for the recording `video` itself and the side files the app writes for it (OWN_SIDE), nothing else."""
+    n = len(video.stem)
+    return f.name.casefold() == video.name.casefold() or (
+        f.name[:n].casefold() == video.stem.casefold() and OWN_SIDE.fullmatch(f.name[n:]) is not None)
+
+
 def files_of(entry: Entry) -> list[Path]:
-    """The video plus anything the scanner wrote next to it (same name, other extension).
+    """The video plus the side files the app wrote next to it (`OWN_SIDE`, exact names), never a file the player
+    made with a similar name.
     A recording without a file (OBS gave none: path "") has no files. Path("") is the working folder and its stem
-    is "", so the glob below would match every file there: retention then deleted the whole folder the app was
-    started from (the exe's folder) once that failed recording was older than the keep limit."""
+    is "": a name match would take every file there (retention once deleted the whole folder the app was started
+    from, the exe's folder, once that failed recording was older than the keep limit)."""
     if not entry.path or not entry.path.strip():
         return []
     p = Path(entry.path)
     if not p.stem or not p.is_absolute() or not p.parent.exists():
         return []
-    return [f for f in p.parent.glob(p.stem + "*") if f.is_file()]
+    try:
+        return [f for f in p.parent.iterdir() if is_own_file(p, f) and f.is_file()]
+    except OSError:
+        return []
 
 
 def to_recycle_bin(path: str) -> None:
-    """Windows Recycle Bin (can be restored); elsewhere a normal delete. Raises OSError when it didn't happen."""
+    """Windows Recycle Bin (can be restored); elsewhere a normal delete. Raises OSError when it didn't happen.
+    FOF_NOCONFIRMATION also answers "yes" to Windows'
+    "too big for the Recycle Bin, delete permanently?": such a file (bigger than the bin's limit on that drive), or
+    one on a drive without a Recycle Bin (network share), is deleted for good, silently. Asking instead
+    (FOF_WANTNUKEWARNING) would show a dialog, possibly over the game."""
     import os
     if os.name != "nt":
         os.remove(path)
@@ -125,17 +163,25 @@ def size_of(entry: Entry) -> int:
 
 
 def enforce(idx: dict[str, Entry], keep_days: int, max_gb: float, protect: set[str] | None = None,
-            now: float | None = None, nogame_keep_h: float = 24) -> list[tuple[str, str]]:
-    """Delete what the rules say. Returns [(file name, reason)] for what was removed."""
+            now: float | None = None, nogame_keep_h: float = 24,
+            delete: Callable[[str], None] | None = None) -> list[tuple[str, str]]:
+    """Remove what the rules say. Returns [(file name, reason)] for what was removed.
+    `delete` takes one path (file or folder) and raises OSError when it didn't happen; None = to_recycle_bin
+    (looked up at call time, so tests can swap it and leave the real Recycle Bin alone)."""
     now = now or time.time()
     protect = protect or set()
+    delete = delete or to_recycle_bin
     removed: list[tuple[str, str]] = []
 
     def drop(key: str, reason: str) -> None:
-        for f in files_of(idx[key]):
+        # the video first: it's the one that can be open in a player, and then none of its files is touched.
+        # files_of gives files only, so the <recording>.scan results folder stays (kept on purpose).
+        video = Path(idx[key].path)
+        for f in sorted(files_of(idx[key]), key=lambda f: f != video):
             try:
-                f.unlink()
-            except OSError:
+                delete(str(f))
+            except OSError as ex:
+                log.info("recording not removed yet (%s): %s", f.name, ex)
                 return              # file in use (opened in a player); try again next time
         removed.append((Path(idx[key].path).name, reason))
         del idx[key]

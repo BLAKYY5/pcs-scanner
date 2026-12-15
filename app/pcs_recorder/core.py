@@ -15,13 +15,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 from glob import escape as glob_escape
 import threading
 import time
 from pathlib import Path
 
-from . import crash, games, labels, retention, stitch
+from . import crash, games, labels, rangeclips, retention, stitch
 from .settings import Settings
 
 log = logging.getLogger("recorder")
@@ -63,16 +64,25 @@ def stop_tree(proc, wait_s: float = 10) -> None:
         root.suspend()                                   # the top first, then its children: the list is complete
     except psutil.Error:
         pass
-    try:
-        kids = root.children(recursive=True)
-    except psutil.Error:
-        kids = []
-    for p in kids:
+    # A process not yet paused may start another (the scanner starting a worker, a worker its ffmpeg) between the
+    # list and the pause: list again until a list brings nobody new. Such a worker, missed and left running, outlived
+    # the scan, found its parent gone and showed an error box (6 Dec 2026).
+    kids, seen = [], set()
+    for _ in range(5):
         try:
-            p.suspend()
+            new = [p for p in root.children(recursive=True) if p.pid not in seen]
         except psutil.Error:
-            pass
-    for p in kids:
+            new = []
+        if not new:
+            break
+        for p in new:
+            seen.add(p.pid)
+            kids.append(p)
+            try:
+                p.suspend()
+            except psutil.Error:
+                pass
+    for p in reversed(kids):                             # the workers and their ffmpeg before the scanner itself
         try:
             p.kill()
         except psutil.Error:
@@ -156,6 +166,7 @@ class Recorder:
         self.track_db = None                     # loudness of one audio track (tests); default pcs_levels.track_db
         self.silence_thread: threading.Thread | None = None
         self.cutter = None                       # audio tracks for the review (tests); default tracks.CUTTER
+        self.range_worker = None                 # Firing Range clips around marks (tests); default rangeclips.Worker
         # short recordings and Apex crashes (stitch.py); the probes are replaced by fakes in tests
         self.crash_probe = stitch.crash_signal       # (since, until) -> why Apex looks crashed, or ""
         self.duration_probe = stitch.media_duration  # path -> seconds or None
@@ -270,6 +281,11 @@ class Recorder:
         self.idx[key] = retention.Entry(path="", started=self.clock(), status="recording")
         self.current = key
         self.events, self.muted = [], {}
+        # the audio tracks of this file are the ones OBS was set up with when it started, not the settings at stop:
+        # a change in Settings during the game would shift the indices (the voice app sent as the mic)
+        layout = getattr(self.obs, "tracks", None)
+        self.layout = list(layout) if isinstance(layout, (list, tuple)) and layout else self.s.tracks()
+        self.layout_voice = self.s.voice_name()
         retention.save_index(self.idx)
         self.status = "Recording Apex"
         self.rec_check_at = self.clock() + RECORDING_CHECK_S
@@ -787,13 +803,17 @@ class Recorder:
                 return "muted" if now else "unmuted"
             return None
 
+    def rec_tracks(self) -> list[str]:
+        """The audio tracks of the recording being made (or just stopped), in file order: OBS's layout at the start."""
+        return list(getattr(self, "layout", None) or self.s.tracks())
+
     def _write_events(self, key: str) -> None:
         """Marks, mutes and the track layout, next to the recording (and sent with the scan results)."""
         import json
         e = self.idx[key]
-        data = {"tracks": self.s.tracks(), "events": self.events, "player": self.s.player}
+        data = {"tracks": self.rec_tracks(), "events": self.events, "player": self.s.player}
         if "discord" in data["tracks"]:
-            data["voice"] = self.s.voice_name()          # the voice app on that track: Discord, TeamSpeak…
+            data["voice"] = getattr(self, "layout_voice", None) or self.s.voice_name()   # Discord, TeamSpeak…
         try:
             Path(e.path).with_suffix(".events.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
         except OSError as ex:
@@ -884,9 +904,16 @@ class Recorder:
                 self._add_extras(e)
                 e.nogame = no_game(e)
                 retention.save_index(self.idx)
-                if e.nogame:
+                sj = _scan_json(e)
+                if not e.nogame and rangeclips.wanted(sj, e.path):
+                    lobby = rangeclips.kind(sj) == "lobby"
+                    self.ui.notify("No game in this recording" if lobby else "Firing Range only",
+                                   "A short clip of each moment you marked is saved in the Clips "
+                                   "folder. Then this recording is deleted like one with no game.")
+                    self._queue_range_clips(e.path)
+                elif e.nogame:
                     when = ("now" if self.s.nogame_keep_h == 0 else f"in {self.s.nogame_keep_h} h")
-                    self.ui.notify("No game in this recording", "Only menus or lobby were recorded: it's deleted "
+                    self.ui.notify("No game in this recording", "Only menus, lobby or Firing Range were recorded: it's deleted "
                                    f"{when} (and first, if space is needed).")
                     if self.s.nogame_keep_h == 0:
                         self.cleanup()
@@ -966,6 +993,11 @@ class Recorder:
             self._retry_hub()
         except Exception:
             log.exception("upload round failed")
+        try:                                     # Wildcard labels set by hand after a scan (hublabels.py)
+            from . import hublabels
+            hublabels.tick(self.s.hub_url, self.s.player)
+        except Exception:
+            log.exception("hub labels failed")
 
     def wait_uploads(self, timeout: float = 30) -> None:
         """Tests: wait for the upload thread started by tick()."""
@@ -1126,7 +1158,7 @@ class Recorder:
     def _start_silence_check(self, path: str, seconds: float) -> None:
         """After a recording: was the voice app's or the mic's track silent from start to end? Runs beside the
         scan prompt (reads the audio track only, never the video)."""
-        tracks = self.s.tracks()
+        tracks = self.rec_tracks()
         check = [t for t in ("discord", "mic") if t in tracks
                  and not any(ev.get("kind") == "mute" and ev.get("track") == t for ev in self.events)]
         if not check or seconds < self.SILENT_MIN_S or not self.s.comms_consent:
@@ -1212,6 +1244,52 @@ class Recorder:
                     and not fresh(track_path(e.path, 0), e.path):
                 c.add(e.path)
 
+    # ---------------------------------------------------------- Firing Range clips around marks (rangeclips.py)
+    def _range_worker(self):
+        if self.range_worker is None:
+            self.range_worker = rangeclips.Worker(self._range_busy, self._range_done)
+        return self.range_worker
+
+    def _range_busy(self) -> str:
+        """Why the Firing Range clips wait: a game runs, Apex records, or a scan runs."""
+        if self.current is not None:
+            return "recording"
+        if self.scan_proc is not None:
+            return "scanning"
+        return self.holding()
+
+    def _queue_range_clips(self, path: str) -> None:
+        try:
+            self._range_worker().add(path)
+        except Exception:
+            log.exception("Firing Range clips not queued")
+
+    def _range_done(self, path: str, clips: list[str]) -> None:
+        """The clips are saved and checked: the recording now counts as one with no game (deleted first)."""
+        with self.lock:
+            e = next((x for x in self.idx.values() if x.path and os.path.normcase(x.path) == os.path.normcase(path)), None)
+            if e is None:
+                return
+            e.nogame = no_game(e)
+            retention.save_index(self.idx)
+        where = "Lobby" if rangeclips.kind(_scan_json(e)) == "lobby" else "Firing Range"
+        self._activity(f"{where}: {len(clips)} clip(s) of your marked moments saved in the Clips folder.")
+        if e.nogame and self.s.nogame_keep_h == 0:
+            self.cleanup()
+
+    def resume_range_clips(self) -> None:
+        """At start: remove unfinished Firing Range clips, then queue the recordings whose clips aren't saved yet."""
+        with self.lock:
+            entries = [e for e in self.idx.values() if e.path and e.status not in ("recording", "scanning", "waiting", "failed")
+                       and not e.nogame]
+        try:
+            rangeclips.clean_parts({str(Path(e.path).parent) for e in entries} | {self.s.folder})
+        except Exception:
+            log.exception("Firing Range clip clean-up failed")
+        for e in sorted(entries, key=lambda e: e.started):
+            if Path(e.path).exists() and rangeclips.wanted(_scan_json(e), e.path):
+                self._queue_range_clips(e.path)
+
     # ---------------------------------------------------------- housekeeping
     def cleanup(self) -> list[tuple[str, str]]:
         with self.lock:
@@ -1222,7 +1300,7 @@ class Recorder:
             if self.youtube:
                 protect |= self.youtube.protected()       # blocks still going to YouTube
             removed = retention.enforce(self.idx, self.s.keep_days, self.s.max_gb, protect,
-                                        nogame_keep_h=self.s.nogame_keep_h)
+                                        nogame_keep_h=self.s.nogame_keep_h, delete=self.recycle)   # Recycle Bin
             retention.save_index(self.idx)
         if removed:
             self.ui.notify("PCS Recorder", f"Removed {len(removed)} old recording(s) to stay within your limits.")
@@ -1261,22 +1339,44 @@ def _scan_json(e) -> dict | None:
 
 
 def read_nothing(e) -> bool:
-    """The scanner wrote a result but never looked at a frame (unreadable or half-written file)."""
+    """The scanner wrote a result but never looked at a frame (unreadable or half-written file). Firing Range stretches
+    are a read too: without the debug overlay (players) nothing else votes there, and a Firing Range-only recording
+    was taken for a failed scan (no clips around its marks, a scan-failed report)."""
     d = _scan_json(e)
     if d is None:
         return False
     votes = sum(((d.get("perf") or {}).get("layoutVotes") or {}).values())
-    return not d.get("games") and votes == 0
+    return not d.get("games") and votes == 0 and not d.get("firingRange")
 
 
 def no_game(e) -> bool:
     """True only when the scan is sure nothing was played: it read the video (frames were looked at), found
     no game (no drop map, no ring, no HUD) and not a single kill-feed line. Anything doubtful counts as a game,
-    so a real game is never deleted early."""
+    so a real game is never deleted early.
+    Firing Range (coach, 26 Nov 2026: a training ground): its feed lines don't count, so a recording of the Firing
+    Range only is a recording with no game. A moment the player marked by hand (mark hotkey) keeps a recording
+    out of this rule (kept like one with a game) until a short clip of each marked moment is saved (rangeclips.py:
+    Firing Range only, coach, 29 Nov 2026; lobby only, coach, 5 Dec 2026): then it is a no-game recording again."""
     d = _scan_json(e)
     if d is None or read_nothing(e):
         return False
-    return not d.get("games") and int((d.get("perf") or {}).get("feedLines") or 0) == 0
+    perf = d.get("perf") or {}
+    lines = int(perf.get("feedLines") or 0) - int(perf.get("feedLinesFiringRange") or 0)
+    if d.get("games") or lines > 0:
+        return False
+    if not hand_marks(e):
+        return True
+    return rangeclips.kind(d) is not None and rangeclips.done(e.path)
+
+
+def hand_marks(e) -> bool:
+    """The player marked a moment of this recording by hand (the mark hotkey: events.json, kind "mark")."""
+    import json
+    try:
+        ev = json.loads(Path(e.path).with_suffix(".events.json").read_text(encoding="utf-8"))
+        return any(isinstance(x, dict) and x.get("kind") == "mark" for x in ev.get("events") or [])
+    except Exception:
+        return False
 
 
 def extract_track(video: str, index: int, out: Path) -> Path:

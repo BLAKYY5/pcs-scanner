@@ -520,6 +520,15 @@ def launch() -> None:
                      cwd=OBS_EXE.parent, creationflags=0x08000000)
 
 
+def canvas_transform(width: int, height: int) -> dict:
+    """obs-websocket scene item transform: top left at (0, 0), stretched to exactly width x height (OBS_BOUNDS_STRETCH:
+    no black bars, no cut; a 4:3 picture is stretched to 16:9 like the player's screen does), nothing cropped."""
+    return {"positionX": 0.0, "positionY": 0.0, "rotation": 0.0, "alignment": 5,      # 5 = top left
+            "boundsType": "OBS_BOUNDS_STRETCH", "boundsAlignment": 0,
+            "boundsWidth": float(width), "boundsHeight": float(height),
+            "cropLeft": 0, "cropRight": 0, "cropTop": 0, "cropBottom": 0}
+
+
 class OBS:
     """Thin wrapper around the remote control client."""
 
@@ -573,6 +582,8 @@ class OBS:
             "display": ("monitor_capture", {"capture_cursor": False}),
         }[s.capture]
         c.create_input(SCENE, SOURCE, kind, settings, True)
+        self.canvas = (width, height)
+        self.fit_capture()
         # sound: one source per track, each recorded on its own track only
         #   game    = Apex's sound only (application audio capture), never the rest of the PC
         #   discord = the voice app's sound only (Discord, TeamSpeak or the program picked; key kept from when
@@ -602,6 +613,25 @@ class OBS:
                     pass
         c.set_profile_parameter("AdvOut", "RecTracks", str(rec_tracks(s)))
         self.tracks = tracks
+
+    def fit_capture(self) -> bool:
+        """Stretch the picture source over the whole canvas, whatever size the game's picture has. Without this OBS
+        puts the source at its own size at the canvas's top left: a game drawing at another size than the canvas
+        (Apex 4:3 stretched, 1440 x 1080 or 1728 x 1080 on a 16:9 screen) came out cut off or in a corner instead of
+        filling the picture the way the player's screen shows it. OBS keeps the bounds and re-fits the source itself
+        whenever its size changes (window found later, resolution changed in game). A source already at the canvas's
+        size (16:9 players) is drawn at scale 1, pixel for pixel as before. Never stops a recording: False if OBS
+        refused (logged)."""
+        w, h = getattr(self, "canvas", (0, 0))
+        if not w or not h:
+            return False
+        try:
+            item = self.c.get_scene_item_id(SCENE, SOURCE).scene_item_id
+            self.c.set_scene_item_transform(SCENE, item, canvas_transform(w, h))
+            return True
+        except Exception as e:
+            log.warning("couldn't fit the capture to the %dx%d canvas: %s", w, h, e)
+            return False
 
     def version(self) -> tuple[int, ...]:
         """The running OBS's version (e.g. (33, 0, 1)); () if it can't be read."""
@@ -637,6 +667,24 @@ class OBS:
 
     def recording(self) -> bool:
         return bool(self.c.get_record_status().output_active)
+
+
+def remove_test_recording(path: str | None) -> None:
+    """Delete the encoder test's own recording: the file OBS named and, for an mkv, the .mp4 OBS remuxes it to
+    (AutoRemux, same name). Nothing else: no side files are made for a test recording, and a file that only starts
+    with the same name (a player's own "<name> edit.mp4", another recording of that minute, "<name> (2).mp4") is
+    not the app's and stays (rule: only delete what the app made)."""
+    if not path:
+        return
+    p = Path(path)
+    if not p.stem:
+        return
+    own = [p] + ([p.with_suffix(".mp4")] if p.suffix.lower() == ".mkv" else [])
+    for f in own:
+        try:
+            f.unlink(missing_ok=True)
+        except OSError as e:
+            log.info("encoder test file not removed: %s (%s)", f.name, e)
 
 
 def pick_encoder(s: Settings, width: int, height: int, progress=print) -> str:
@@ -683,8 +731,7 @@ def pick_encoder(s: Settings, width: int, height: int, progress=print) -> str:
             if obs.recording():
                 path = obs.stop()
                 time.sleep(2)
-                for f in Path(path or "").parent.glob(Path(path or "x").stem + "*") if path else []:
-                    f.unlink(missing_ok=True)
+                remove_test_recording(path)
                 bad = wrong_chip(read_log(at, mark)) if at is not None and at == newest_log() else ""
                 if bad:
                     log.info("encoder %s runs on another chip than OBS draws on: %s", enc, bad)
