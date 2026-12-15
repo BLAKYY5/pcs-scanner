@@ -302,6 +302,32 @@ def vtuple(v):
     try: return tuple(int(x) for x in v.lstrip('v').split('.'))
     except Exception: return (0,)
 
+# Experimental updates (coach, 15 Dec 2026): a version can go out as a GitHub *prerelease* first (VERSION with a suffix,
+# like 1.16.0-beta.1): the coach and the players who turned on Settings → "Experimental updates" get it; everyone else
+# keeps getting only normal releases, as before. Turning the switch off never goes back to an older version: the app
+# waits for the next normal release that is newer than what it runs.
+_VERSION_RE = _re.compile(r'v?(\d{1,4}(?:\.\d{1,4}){0,3})(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?')
+
+def vkey(v):
+    """Sort key of a version or release tag, prerelease suffix included (semver order): 1.15.0 < 1.16.0-beta.1 <
+    1.16.0-beta.2 < 1.16.0-rc.1 < 1.16.0 < 1.16.1. Anything else (dev-12, transcripts-1, '') sorts below every version."""
+    m = _VERSION_RE.fullmatch(str(v or '').strip())
+    if not m: return ((0,), 0, ())
+    nums = tuple(int(x) for x in m.group(1).split('.'))
+    if not m.group(2): return (nums, 1, ())                          # a normal release: above its own prereleases
+    return (nums, 0, tuple((0, int(p), '') if p.isdigit() else (1, 0, p) for p in m.group(2).split('.')))
+
+def is_version_tag(tag):
+    """A release tag the updater may take: v<version>[-<prerelease>] (not transcripts-1 and the like)."""
+    return bool(str(tag or '').startswith('v') and _VERSION_RE.fullmatch(str(tag)))
+
+def is_prerelease(tag):
+    return bool(is_version_tag(tag) and _VERSION_RE.fullmatch(str(tag)).group(2))
+
+def experimental_updates():
+    """Settings → Experimental updates (off unless the player turned it on)."""
+    return SETTINGS.get('experimental_updates') is True
+
 def _older_or_same():
     """-> f(tag): True when that version is not newer than this app; None when this build is offered nothing (a test
     build without its `base`). A test build is offered a real release made from the same code or newer."""
@@ -309,8 +335,8 @@ def _older_or_same():
     if current.startswith('dev'):
         current = BUILD.get('base')
         if not current: return None
-        return lambda tag: vtuple(tag) < vtuple(current)
-    return lambda tag: vtuple(tag) <= vtuple(current)
+        return lambda tag: vkey(tag) < vkey(current)
+    return lambda tag: vkey(tag) <= vkey(current)
 
 # Updates from the team hub (Dec 2026): the scanner repo is going private, players then get the app only from the
 # hub. With a hub address and a key, the hub's GET /api/app/latest decides: a newer build = the update (downloaded
@@ -342,14 +368,22 @@ def check_update_hub(hub_url):
     if older_or_same is None or older_or_same(version): return None
     return f'v{version}', f'{hub_url}/api/app/download/{version}', hub_url + '/', size, 'sha256:' + sha, hub_url
 
-def check_update(hub_url=''):
+def check_update(hub_url='', experimental=None):
     """The newest version: from the team hub when it has builds (check_update_hub), else the latest GitHub release of
-    the app repo. -> (tag, exe_url, page, size, digest[, hub_url]) or None."""
+    the app repo. -> (tag, exe_url, page, size, digest[, hub_url]) or None. experimental (default: the Settings switch)
+    = GitHub prereleases count too (check_update_experimental); the newer of that and the hub's build wins."""
+    if experimental is None: experimental = experimental_updates()
+    hub_u = HUB_UPDATE
     if hub_url:
-        u = check_update_hub(hub_url)
-        if u is not HUB_UPDATE: return u
+        hub_u = check_update_hub(hub_url)
+        if hub_u is not HUB_UPDATE and not experimental: return hub_u
     repo = BUILD.get('repo')
     older_or_same = _older_or_same()
+    if experimental:
+        g = check_update_experimental(repo, older_or_same) if repo and older_or_same else None
+        if hub_u is HUB_UPDATE: return g
+        if g and (not hub_u or vkey(g[0]) > vkey(hub_u[0])): return g
+        return hub_u
     if not repo or older_or_same is None: return None
     try:
         req = urllib.request.Request(f'https://api.github.com/repos/{repo}/releases/latest', headers={'Accept': 'application/vnd.github+json', 'User-Agent': APP})
@@ -359,6 +393,26 @@ def check_update(hub_url=''):
         asset = next((a for a in rel.get('assets', []) if a['name'].lower().endswith('.exe')), None)
         if not asset or not update_url_ok(asset.get('browser_download_url')): return None
         return tag, asset['browser_download_url'], rel.get('html_url'), asset.get('size'), asset.get('digest')
+    except Exception:
+        return None
+
+def check_update_experimental(repo, older_or_same):
+    """Experimental updates on: the newest of the repo's recent releases, prereleases included (drafts never), that is
+    newer than this app. Only v<version> tags with the app's .exe at an https release address of this repo (the same
+    download, digest and --finish-update path as a normal release). -> as check_update, or None."""
+    try:
+        req = urllib.request.Request(f'https://api.github.com/repos/{repo}/releases?per_page=30',
+                                     headers={'Accept': 'application/vnd.github+json', 'User-Agent': APP})
+        rels = json.load(urllib.request.urlopen(req, timeout=8))
+        best = None
+        for rel in rels if isinstance(rels, list) else []:
+            tag = rel.get('tag_name', '')
+            if rel.get('draft') or not is_version_tag(tag) or older_or_same(tag): continue
+            asset = next((a for a in rel.get('assets', []) if a.get('name', '').lower().endswith('.exe')), None)
+            if not asset or not update_url_ok(asset.get('browser_download_url')): continue
+            if best is None or vkey(tag) > vkey(best[0]):
+                best = (tag, asset['browser_download_url'], rel.get('html_url'), asset.get('size'), asset.get('digest'))
+        return best
     except Exception:
         return None
 

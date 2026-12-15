@@ -85,7 +85,8 @@ BtbN deletes daily builds after about two weeks, month-end ones stay. To bump:
 gives the zip name and its `sha256:`; put all three in `build.yml`, and before merging scan a recording with the test
 build and compare it with a scan from the previous build (same games and values).
 
-Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is released).
+Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is released). A suffix like
+`1.16.0-beta.1` publishes a prerelease for the coach and opted-in players only (Experimental updates, below).
 
 ## How the pieces work (things that bit us)
 
@@ -278,6 +279,24 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   press; parts of other builds removed). Then the same `--finish-update` command line and `updateState` screen. A
   GitHub update calls `install_update` without `hub` (unchanged). The coach puts each release on the hub with
   `tools/publish_to_hub.py` (below); the hub's health page says who already updates from the hub.
+- **Experimental updates** (coach, 15 Dec 2026: "only to me first", plus a switch for players who want newer
+  versions early). Settings → "Experimental updates", the last switch on the page, off by default
+  (`SETTINGS["experimental_updates"]`, `experimentalUpdates` in `/api/state`). Off = exactly as before: GitHub's
+  `releases/latest` (never a prerelease) or the hub's build. On = `check_update_experimental` also reads
+  `releases?per_page=30` and takes the newest non-draft `v<version>[-<suffix>]` release with the app's .exe, newer than
+  the installed version, prereleases included (newer of that and the hub's build). Versions compare as semver
+  (`vkey`: 1.16.0-beta.1 < 1.16.0-beta.2 < 1.16.0-rc.1 < 1.16.0); other tags (`transcripts-1`) are never taken. Same
+  https / this-repo / SHA-256 checks and `--finish-update` as a normal release. Switching it off never goes back: a test
+  version on offer leaves the Update button, an installed one stays until a newer normal release. Hub builds stay
+  normal releases only (`publish_to_hub.py` and the app's hub check accept `x.y.z` only).
+  **How a version becomes experimental, and who decides** (the coach's "push the update" flow, two steps, both only on
+  his word; a test build, a PR build or a push never makes a release or a prerelease):
+  1. Test ring: a release PR sets `VERSION` with a suffix, e.g. `1.16.0-beta.1`, merged when the coach says so.
+     `build.yml` publishes it as a GitHub **prerelease** (`prerelease: contains(VERSION, '-')`): only the coach (his
+     app with the switch on) and the players who turned the switch on get it. Fixes = `-beta.2`, ….
+  2. Everyone: when the coach says the test version is good, a PR sets `VERSION` to `1.16.0` (no code change), merged
+     on his word: a normal release as today (then `publish_to_hub.py` as usual). The test ring moves up to it too.
+  A `VERSION` without a suffix skips step 1 and releases to everyone, exactly as before.
 - **Quiet window** (a slower Apex session, 17 Nov 2026): WebView2 does not stop drawing when its window goes to the
   tray. A hidden window with the old pulsing dots drew 358 frames/s on a 360 Hz screen (~70 % of a CPU core plus GPU)
   for whole sessions. Now: no endless CSS animation (a test checks `app.css`), the web view is set invisible and

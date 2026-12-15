@@ -3,6 +3,9 @@ name: Build PCS Scanner
 # Every push to main builds the app. The version comes from VERSION in scanner/pcs_scan.py:
 # if no release exists yet for that version, the build publishes one (tag v<version>),
 # and players' apps offer it as an update. Same version again = test build only (see the run's "Artifacts").
+# A VERSION with a suffix (like 1.16.0-beta.1) is published the same way, as a GitHub *prerelease*: only the coach and
+# players with Settings -> "Experimental updates" on are offered it. Test builds (any branch, PRs, same version) never
+# make a release or a prerelease: they stay run artifacts.
 on:
   push:
     branches: [main]
@@ -126,3 +129,4 @@ jobs:
           name: PCS Scanner ${{ env.VERSION }}
           files: dist/PCS-Scanner.exe
           generate_release_notes: true
+          prerelease: ${{ contains(env.VERSION, '-') }}   # 1.16.0-beta.1: experimental; 1.16.0: normal, as before

@@ -1300,5 +1300,8 @@
  "comms: everyone agreed": "comms : tout le monde est d'accord",
  "your mic only: {why}": "ton micro seulement : {why}",
  "The call goes on YouTube only when the team hub says every player of the games agreed to it being recorded, and you too. Guests in the call the hub can't know about must agree too. Otherwise: game + your mic.": "L'appel va sur YouTube seulement si le hub de l'équipe dit que chaque joueur des parties a accepté qu'il soit enregistré, et toi aussi. Les invités de l'appel que le hub ne peut pas connaître doivent aussi être d'accord. Sinon : jeu + ton micro.",
- "a recording without a known game": "un enregistrement sans partie connue"
+ "a recording without a known game": "un enregistrement sans partie connue",
+ "Updates": "Mises à jour",
+ "Experimental updates": "Mises à jour expérimentales",
+ "Get test versions early. They can be unstable.": "Reçois les versions de test en avance. Elles peuvent être instables."
 }

@@ -1537,6 +1537,198 @@ def test_backend_updates_from_the_hub():
         core.check_update, core.install_update, b.update_blocked = real_check, real_install, real_blocked
 
 
+def test_update_version_order_with_prereleases():
+    """Release tags with a prerelease suffix sort as semver: 1.15.0 < 1.16.0-beta.1 < -beta.2 < -beta.10 < -rc.1 <
+    1.16.0 < 1.16.1; other tags (dev-12, transcripts-1) below every version and never taken as an app release."""
+    seq = ["dev-12", "v1.15.0", "1.16.0-beta.1", "v1.16.0-beta.2", "1.16.0-beta.10", "v1.16.0-rc.1", "v1.16.0", "1.16.1"]
+    for a, b in zip(seq, seq[1:]):
+        assert core.vkey(a) < core.vkey(b), (a, b)
+    assert core.vkey("v1.16.0") == core.vkey("1.16.0") and core.vkey("1.10") < core.vkey("1.10.0")
+    assert core.is_version_tag("v1.16.0-beta.1") and core.is_version_tag("v1.16.0")
+    for bad in ("transcripts-1", "1.16.0", "vnext", "v1.16.0-", "v1.16.0-beta..1", "", None):
+        assert not core.is_version_tag(bad), bad
+    assert core.is_prerelease("v1.16.0-beta.1") and not core.is_prerelease("v1.16.0") and not core.is_prerelease("transcripts-1")
+    real = dict(core.BUILD)
+    try:                                                        # the "not newer" rule with prereleases
+        core.BUILD.clear()
+        core.BUILD.update(version="1.16.0-beta.2")
+        older = core._older_or_same()
+        assert older("v1.15.0") and older("v1.16.0-beta.1") and older("v1.16.0-beta.2")
+        assert not older("v1.16.0-beta.3") and not older("v1.16.0")
+        core.BUILD.update(version="dev-5", base="1.16.0-beta.2")  # a test build is offered releases >= its base
+        older = core._older_or_same()
+        assert not older("v1.16.0-beta.2") and older("v1.16.0-beta.1")
+    finally:
+        core.BUILD.clear()
+        core.BUILD.update(real)
+
+
+def _fake_releases(latest, listed):
+    """core.check_update's GitHub requests answered from `latest` (/releases/latest) and `listed` (/releases)."""
+    asked = []
+
+    class _R:
+        def __init__(self, d):
+            self.d = json.dumps(d).encode()
+
+        def read(self, *a):
+            return self.d
+    real = core.urllib.request.urlopen
+
+    def fake(req, timeout=0):
+        asked.append(req.full_url)
+        return _R(latest if req.full_url.endswith("/releases/latest") else listed)
+    core.urllib.request.urlopen = fake
+    return asked, real
+
+
+def _rel(tag, pre=False, draft=False, url=None, name="PCS-Scanner.exe", digest="sha256:" + "b" * 64):
+    url = url or f"https://github.com/BLAKYY5/pcs-scanner/releases/download/{tag}/{name}"
+    return {"tag_name": tag, "prerelease": pre, "draft": draft, "html_url": f"https://github.com/BLAKYY5/pcs-scanner/releases/tag/{tag}",
+            "assets": [{"name": name, "browser_download_url": url, "size": 7, "digest": digest}]}
+
+
+def test_experimental_updates_offer_prereleases():
+    """Experimental updates off = only GitHub's latest normal release, exactly as before (the release list isn't even
+    asked). On = the newest release of the list, prereleases included: never a draft, a non-version tag
+    (transcripts-1), a release without the .exe or one whose file isn't on this repo's https releases. Off after a
+    test version never goes back: it waits for a normal release newer than what runs. The test version's download
+    goes through the same address and SHA-256 checks as a normal release."""
+    real_build, real_settings = dict(core.BUILD), dict(core.SETTINGS)
+    latest = _rel("v1.15.0")
+    listed = [_rel("transcripts-1", pre=True, name="PCS-Transcripts.zip"), _rel("v1.17.0", draft=True),
+              _rel("v1.16.0-beta.3", pre=True, url="https://evil.example/BLAKYY5/pcs-scanner/releases/download/v1.16.0-beta.3/PCS-Scanner.exe"),
+              _rel("v1.16.0-beta.2", pre=True), _rel("v1.16.0-beta.1", pre=True), latest]
+    asked, real_open = _fake_releases(latest, listed)
+    try:
+        core.BUILD.clear()
+        core.BUILD.update(repo="BLAKYY5/pcs-scanner", version="1.14.0")
+        core.SETTINGS.pop("experimental_updates", None)
+        assert not core.experimental_updates()                  # off by default
+        assert core.check_update()[0] == "v1.15.0"
+        assert all(u.endswith("/releases/latest") for u in asked), asked
+        core.SETTINGS["experimental_updates"] = True
+        u = core.check_update()
+        assert u == ("v1.16.0-beta.2", listed[3]["assets"][0]["browser_download_url"], listed[3]["html_url"], 7,
+                     "sha256:" + "b" * 64), u
+        assert asked[-1].endswith("/repos/BLAKYY5/pcs-scanner/releases?per_page=30")
+        core.BUILD["version"] = "1.16.0-beta.2"                 # on the newest test version: nothing
+        assert core.check_update() is None
+        core.SETTINGS["experimental_updates"] = False           # switched off: no going back to 1.15.0
+        assert core.check_update() is None
+        latest = _rel("v1.16.0")                                # the normal release arrives: offered either way
+        listed.insert(0, latest)
+        core.urllib.request.urlopen = real_open
+        asked, _ = _fake_releases(latest, listed)
+        assert core.check_update()[0] == "v1.16.0"
+        core.SETTINGS["experimental_updates"] = True
+        assert core.check_update()[0] == "v1.16.0"
+        core.BUILD.update(version="dev-9", base="1.16.0-beta.2")   # a test build: releases >= its base
+        assert core.check_update(experimental=True)[0] == "v1.16.0"
+        listed.remove(latest)
+        assert core.check_update(experimental=True)[0] == "v1.16.0-beta.2"
+        core.BUILD.pop("base")                                  # a test build without base: nothing, even switched on
+        assert core.check_update(experimental=True) is None
+        # the team hub's build and a GitHub test version: the newer one; switched off, the hub alone as before
+        core.BUILD.update(version="1.15.0")
+        hub_u = ("v1.15.5", "http://127.0.0.1:1/api/app/download/1.15.5", "http://127.0.0.1:1/", 5, "sha256:" + "a" * 64,
+                 "http://127.0.0.1:1")
+        real_hub = core.check_update_hub
+        try:
+            core.check_update_hub = lambda url: hub_u
+            assert core.check_update("http://127.0.0.1:1", experimental=True)[0] == "v1.16.0-beta.2"
+            n = len(asked)
+            assert core.check_update("http://127.0.0.1:1", experimental=False) == hub_u and len(asked) == n
+            hub_u = ("v1.18.0",) + hub_u[1:]
+            assert core.check_update("http://127.0.0.1:1", experimental=True)[0] == "v1.18.0"
+            core.check_update_hub = lambda url: None             # the hub has nothing newer: the test version
+            assert core.check_update("http://127.0.0.1:1", experimental=True)[0] == "v1.16.0-beta.2"
+        finally:
+            core.check_update_hub = real_hub
+        # GitHub unreachable: nothing, no error
+        core.urllib.request.urlopen = lambda req, timeout=0: (_ for _ in ()).throw(OSError("offline"))
+        assert core.check_update(experimental=True) is None
+    finally:
+        core.urllib.request.urlopen = real_open
+        core.BUILD.clear()
+        core.BUILD.update(real_build)
+        core.SETTINGS.clear()
+        core.SETTINGS.update(real_settings)
+    # a test version is downloaded with the same checks: a foreign address or a wrong SHA-256 is refused
+    real = (sys.executable, core.spawn_detached, core.download, getattr(sys, "frozen", None), dict(core.BUILD))
+    folder = TMP / "dl-exp"
+    folder.mkdir(exist_ok=True)
+    spawned = []
+    sys.executable, core.spawn_detached, sys.frozen = str(folder / "PCS-Scanner.exe"), spawned.append, True
+    core.BUILD["repo"] = "BLAKYY5/pcs-scanner"
+    core.download = lambda url, p, **k: (Path(p).write_bytes(b"MZbeta"), "c" * 64)[1]
+    good = "https://github.com/BLAKYY5/pcs-scanner/releases/download/v1.16.0-beta.2/PCS-Scanner.exe"
+    try:
+        assert core.update_url_ok(good)
+        assert not core.update_url_ok(good.replace("https://", "http://"))
+        for url, digest in ((good.replace("github.com", "evil.example"), "sha256:" + "c" * 64), (good, "sha256:" + "0" * 64)):
+            try:
+                core.install_update(url, lambda m: None, 6, digest=digest)
+                raise AssertionError("accepted: " + url)
+            except RuntimeError:
+                pass
+        assert not spawned
+    finally:
+        sys.executable, core.spawn_detached, core.download = real[:3]
+        core.BUILD.clear()
+        core.BUILD.update(real[4])
+        if real[3] is None:
+            del sys.frozen
+        else:
+            sys.frozen = real[3]
+
+
+def test_experimental_updates_switch():
+    """Settings → Experimental updates: off by default, saved in settings.json, in /api/state; switching it asks
+    again at once; switching it off takes a test version off the Update button (nothing is uninstalled), a normal
+    release on offer stays. The switch is the last thing on the Settings page, EN + FR words."""
+    real_check, real_settings = core.check_update, dict(core.SETTINGS)
+    checks = []
+    core.check_update = lambda *a, **k: (checks.append(core.experimental_updates()), None)[1]
+    core.SETTINGS.pop("experimental_updates", None)
+    b = pcs_server.Backend(None)
+    srv = pcs_server.Server(b)
+    srv.start()
+    try:
+        assert call(srv, "/api/state")[1]["experimentalUpdates"] is False
+        code, st, _ = call(srv, "/api/settings", {"player": "P", "role": "", "experimental_updates": True})
+        assert code == 200 and st["experimentalUpdates"] is True, st
+        assert json.loads(Path(core.SETTINGS_F).read_text())["experimental_updates"] is True
+        for _ in range(50):
+            if checks:
+                break
+            time.sleep(0.05)
+        assert checks == [True], checks                         # asked again at once, with the switch on
+        b.update = ("v1.16.0-beta.2", "https://github.com/x", "https://github.com/x", 5, None)
+        code, st, _ = call(srv, "/api/settings", {"player": "P", "role": "", "experimental_updates": False})
+        assert st["experimentalUpdates"] is False and st["update"] is None and b.update is None
+        b.update = ("v1.16.0", "https://github.com/x", "https://github.com/x", 5, None)
+        call(srv, "/api/settings", {"player": "P", "role": "", "experimental_updates": True})
+        call(srv, "/api/settings", {"player": "P", "role": "", "experimental_updates": False})
+        assert b.update[0] == "v1.16.0"                         # a normal release stays on offer
+        call(srv, "/api/settings", {"player": "P", "role": "", "experimental_updates": "yes"})   # only true turns it on
+        assert core.experimental_updates() is False
+    finally:
+        core.check_update = real_check
+        core.SETTINGS.clear()
+        core.SETTINGS.update(real_settings)
+        core.save_settings()
+        srv.stop()
+    js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
+    page = js[js.index("function renderSettings()"):js.index("const q = $('#f-bitrate_mbps');")]
+    assert page.index("f-experimental_updates") > page.index("myDataHTML()"), "the switch is the last section"
+    assert "body.experimental_updates = xu.checked" in js
+    for lang in ("en", "fr"):
+        words = json.loads((Path(pcs_server.WEB) / "i18n" / f"{lang}.json").read_text(encoding="utf-8"))
+        for k in ("Updates", "Experimental updates", "Get test versions early. They can be unstable."):
+            assert words.get(k), (lang, k)
+
+
 def test_update_button_and_checks():
     """The Update button appears once a newer release is found; installing waits while Apex/recording/scan runs."""
     from pcs_recorder import core as rcore
