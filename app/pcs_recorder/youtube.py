@@ -340,6 +340,23 @@ def describe(s: Settings, idx, keys: list[str], offsets: list[float], links: lis
     return title, "\n".join(lines), len(games)
 
 
+SILENCE = ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+
+
+def game_sound_maps(tr: list[str], audio: str) -> list[str]:
+    """ffmpeg arguments after the recording's own `-i`: the picture and the one sound track of the video.
+    "game" = the game track only. A recording made with "Game sound" off has no game track: then the sound is
+    silence, never another track (track 1 would be the voice app: teammates' voices on YouTube under "game only").
+    "mix" = every track mixed (only offered with the team's comms consent)."""
+    n = max(1, len(tr))
+    if audio == "mix" and n > 1:
+        return ["-map", "0:v:0", "-filter_complex", "".join(f"[0:a:{k}]" for k in range(n)) +
+                f"amix=inputs={n}:duration=longest:normalize=0[a]", "-map", "[a]"]
+    if tr and "game" not in tr:
+        return SILENCE + ["-map", "0:v:0", "-map", "1:a:0", "-shortest"]
+    return ["-map", "0:v:0", "-map", f"0:a:{tr.index('game') if 'game' in tr else 0}?"]
+
+
 def build_video(paths: list[str], tracks: list[list[str]], audio: str, out: Path,
                 pieces: list | None = None) -> list | None:
     """Join the block's recordings into one file with a single sound track (game, or the mix).
@@ -358,14 +375,8 @@ def build_video(paths: list[str], tracks: list[list[str]], audio: str, out: Path
             cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y"]
             if cut:                                    # a is a keyframe (plan_cuts): stream copy starts right there
                 cmd += (["-ss", f"{a:.3f}"] if a > 0 else []) + (["-to", f"{b:.3f}"] if b is not None else [])
-            cmd += ["-i", p, "-map", "0:v:0"]
-            n = max(1, len(tr))
-            game = tr.index("game") if "game" in tr else 0
-            if audio == "mix" and n > 1:
-                cmd += ["-filter_complex", "".join(f"[0:a:{k}]" for k in range(n)) +
-                        f"amix=inputs={n}:duration=longest:normalize=0[a]", "-map", "[a]"]
-            else:
-                cmd += ["-map", f"0:a:{game}?"]
+            cmd += ["-i", p]
+            cmd += game_sound_maps(tr, audio)
             cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(part)]
             subprocess.run(cmd, check=True, capture_output=True, timeout=3600, creationflags=_quiet())
             parts.append(part)

@@ -8428,5 +8428,55 @@ def test_corner_messages_hidden_during_other_game():
         games.DETECTOR.last = real
 
 
+def test_no_voice_track_on_youtube_or_server_copy_without_game_sound():
+    """"Game sound" off: the recording's first track is the voice app (teammates' voices). The YouTube video with
+    "Game only" gets silence, and the light copy for the team server gets no sound, never that track."""
+    import json
+    import shutil
+    import subprocess
+    from pcs_recorder import serverscan, youtube
+    # the arguments alone (no ffmpeg needed)
+    assert youtube.game_sound_maps(["game", "discord", "mic"], "game")[-1] == "0:a:0?"
+    assert youtube.game_sound_maps(["discord", "mic", "game"], "game")[-1] == "0:a:2?"
+    no_game = youtube.game_sound_maps(["discord", "mic"], "game")
+    assert "anullsrc" in " ".join(no_game) and not any(a.startswith("0:a") for a in no_game), no_game
+    assert "amix=inputs=3" in " ".join(youtube.game_sound_maps(["game", "discord", "mic"], "mix"))
+    folder = TMP / f"novoice-{_uniq()}"
+    folder.mkdir()
+    v = folder / "Apex Legends_v.mp4"
+    assert serverscan.game_track(str(v)) == 0                                  # no events file: as before
+    v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["discord", "mic"]}), encoding="utf-8")
+    assert serverscan.game_track(str(v)) is None
+    assert not any(a.startswith("0:a") for a in serverscan.light_cmd(str(v), folder / "l.mp4", None))
+    v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "mic"]}), encoding="utf-8")
+    assert serverscan.game_track(str(v)) == 0
+    if shutil.which("ffmpeg") is None:
+        print("  (no ffmpeg: files not built)")
+        return
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:d=4",
+                    "-f", "lavfi", "-i", "sine=440:d=4", "-f", "lavfi", "-i", "sine=880:d=4",
+                    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "mpeg4", "-g", "30", "-c:a", "aac",
+                    "-shortest", str(v)], check=True)
+
+    def loud(f):
+        out = subprocess.run(["ffmpeg", "-nostdin", "-i", str(f), "-map", "0:a:0", "-af", "volumedetect", "-f", "null",
+                              "-"], capture_output=True, text=True).stderr
+        return float(out.split("max_volume:")[1].split("dB")[0])
+
+    def streams(f):
+        return [x["codec_type"] for x in json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "json", str(f)],
+            capture_output=True, text=True).stdout)["streams"]]
+    out = folder / "yt.mp4"
+    youtube.build_video([str(v)], [["discord", "mic"]], "game", out)
+    assert streams(out) == ["video", "audio"] and loud(out) < -80, loud(out)   # silence, not the voice app
+    youtube.build_video([str(v)], [["game", "mic"]], "game", out)
+    assert loud(out) > -30                                                     # the game track as before
+    light = folder / "light" / v.name
+    light.parent.mkdir()
+    subprocess.run(serverscan.light_cmd(str(v), light, None), check=True)
+    assert streams(light) == ["video"]
+
+
 if __name__ == "__main__":
     sys.exit(run_all([(n, f) for n, f in list(globals().items()) if n.startswith("test_")]))
