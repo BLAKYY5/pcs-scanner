@@ -597,7 +597,8 @@ function voiceName(s) {          /* the voice app recorded on track 2, as the pl
 }
 /* ---- one game's header: mode, map, squad, the player's own numbers, squads left (scanner 1.10.8+; older scans show less) */
 const MODES = {ranked: 'Ranked', pubs: 'Pubs', wildcard: 'Wildcard', scrim: 'Scrim'};
-const LEGENDS = {madmaggie: 'Mad Maggie'};
+// scanner keys are the game's internal names: shown by their public names (others: key capitalised). Keys stay in data.
+const LEGENDS = {nova: 'Horizon', madmaggie: 'Mad Maggie', overdrive: 'Axle', dummie: 'Dummy (Firing Range)'};
 const legendName = l => l ? (LEGENDS[l] || l[0].toUpperCase() + l.slice(1)) : '?';
 function squadText(g) {
   const sq = ((g.select && g.select.squad) || []).slice().sort((a, b) => a.slot - b.slot);

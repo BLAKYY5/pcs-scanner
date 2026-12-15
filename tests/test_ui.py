@@ -256,6 +256,8 @@ def test_review_page_texts():
     # show no such plate); older scans carry it as 'participation' or only as 'knocks' (legacy name)
     assert "['teamAssists', 'participation', 'knocks'].find(k => own[k] != null)" in js
     assert "t('Team assists')" in js and "t('Participation')" not in js and "t('Knocks')" not in js
+    # legends: the scanner's keys are internal names; the review shows the public ones (nova = Horizon, overdrive = Axle)
+    assert "nova: 'Horizon'" in js and "overdrive: 'Axle'" in js and "madmaggie: 'Mad Maggie'" in js
 
 
 class _S:            # recorder settings stand-in

@@ -881,7 +881,8 @@ def ring_intel(lines, t0, t1, same_s=20.0):
 
 
 # ---------- legend select screen: start of a game + each squad member's legend ----------
-LEGEND_NAMES = {'madmaggie': 'Mad Maggie', 'dummie': 'DUMMIE'}
+# legend keys are the game's internal names; public names where they differ (others: the key capitalised)
+LEGEND_NAMES = {'nova': 'Horizon', 'madmaggie': 'Mad Maggie', 'overdrive': 'Axle', 'dummie': 'Dummy (Firing Range)'}
 class Legends:
     """The legend select screen before a game: the squad roster at the top left has one slot per player (a portrait
     in a coloured frame, numbered in pick order). Seeing it marks the start of a game; the portrait in each slot is
