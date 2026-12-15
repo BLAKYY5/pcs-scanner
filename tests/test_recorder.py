@@ -8751,7 +8751,7 @@ def test_events_tracks_are_obs_layout_at_start():
         retention.INDEX_FILE.unlink(missing_ok=True)
         s = settings.load()
         s.folder = str(TMP / f"vids-{_uniq()}")
-        s.enabled, s.mic_audio = True, True
+        s.enabled, s.mic_audio, s.record_call = True, True, True     # the call needs its own yes (#167)
         for k, v in before.items():
             setattr(s, k, v)
         apex = {"on": False}
@@ -8777,6 +8777,7 @@ def test_events_tracks_are_obs_layout_at_start():
     s = settings.load()
     s.folder = str(TMP / f"vids-{_uniq()}")
     s.enabled, s.game_audio, s.comms_consent, s.discord_audio, s.mic_audio = True, True, True, True, True
+    s.record_call = True                                  # the call needs its own yes (#167)
     fake = FakeOBS(s.folder_path)
     adapter = runtime.ObsAdapter.__new__(runtime.ObsAdapter)
     adapter.s, adapter.obs, adapter.ready = s, types.SimpleNamespace(), False
@@ -8799,6 +8800,7 @@ def test_events_tracks_are_obs_layout_at_start():
     s = settings.load()
     s.folder = str(TMP / f"vids-{_uniq()}")
     s.enabled, s.game_audio, s.comms_consent, s.discord_audio, s.mic_audio = True, True, True, True, True
+    s.record_call = True                                  # the call needs its own yes (#167)
     apex = {"on": False}
     r = Recorder(s, FakeOBS(s.folder_path), FakeHub(), FakeUI(False), fake_scan, is_apex_running=lambda: apex["on"])
     r._final_file = lambda p, wait_s=0: p
