@@ -24,7 +24,10 @@ the same games, so the review player can play them next to the player's own soun
   recorded and sent: comms consent + "Send my mic track") and `record_call` (his yes to the voice call being recorded).
   `voice: false` makes the hub delete every mic track and transcript he sent, so it is sent only after the player
   changed one of those two switches or answered the mic question (`voice_asked`); before that only a yes goes.
-  `record_call` goes only once answered (`record_call_asked`). An older hub ignores both.
+  `record_call` goes only once answered (`record_call_asked`). An older hub ignores both. A no the hub took is
+  not sent again (`voice_told_no`). Players whose comms consent was already off before this version get
+  `voice_asked` at their first start with it (settings.load): the hub is told no once (decision 4 applies to tracks
+  sent before; coach's OK, 15 Dec 2026). Never for a player whose consent is on.
 - Transcripts withdrawn (decision 21, 20 Nov 2026): a player who switches comms transcripts from yes to no has the
   hub told (`PUT /api/me/transcripts {"transcripts": false}`, his own key), and the hub deletes his transcripts. Only
   when `GET /api/me` lists the feature "transcripts" (an older hub gets nothing; asked again every OLD_HUB_RETRY_S);
@@ -167,7 +170,10 @@ class TeamTracks:
             return None
         clips = clips_answer(s)
         body = {"share_tracks": ans, "share_clips": clips}
-        body.update({k: v for k, v in (("voice", voice_answer(s)), ("record_call", call_answer(s))) if v is not None})
+        voice = voice_answer(s)
+        if voice is False and getattr(s, "voice_told_no", False):
+            voice = None                                 # the hub already took this no: not sent (and erased) again
+        body.update({k: v for k, v in (("voice", voice), ("record_call", call_answer(s))) if v is not None})
         who = (s.hub_url, hub._fp(key), tuple(sorted(body.items())))
         if self.synced == who and not force:
             return ans
@@ -184,6 +190,14 @@ class TeamTracks:
             log.info("sharing answer refused: %s", r.status_code)
             return None
         self.synced = who
+        try:
+            took = (r.json() or {}).get("voice")         # an older hub takes the PUT but not `voice`: told again later
+        except (ValueError, AttributeError):
+            took = None
+        if voice is not None and took is voice and getattr(s, "voice_told_no", False) != (voice is False):
+            from . import settings as st
+            s.voice_told_no = voice is False             # a no goes once; a yes again makes a later no go again
+            st.save(s)
         return ans
 
     def sync_transcripts(self) -> bool | None:

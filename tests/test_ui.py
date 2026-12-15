@@ -4948,6 +4948,8 @@ def test_voice_and_call_answers_to_hub():
     fake = TeamHub("none")
     s = st.Settings()
     s.hub_url = fake.url
+    saved, real_save = [], st.save
+    st.save = lambda x: saved.append(x.voice_told_no)
     tt = teamtracks.TeamTracks(lambda: s, lambda: {}, lambda: None)
     try:
         assert teamtracks.voice_answer(s) is None and teamtracks.call_answer(s) is None
@@ -4976,7 +4978,22 @@ def test_voice_and_call_answers_to_hub():
         assert fake.bodies[-1]["record_call"] is False
         s.record_call, s.comms_consent = True, False                                    # no team consent: a no
         assert teamtracks.call_answer(s) is False
+        # a no goes once: kept as told only when the hub answers it back (an older hub ignores it: told again later)
+        assert not s.voice_told_no
+        fake.echo_voice = True
+        tt.sync_sharing()
+        assert fake.bodies[-1]["voice"] is False and s.voice_told_no and saved
+        tt.synced = None                                                                # next start
+        tt.sync_sharing()
+        assert "voice" not in fake.bodies[-1]                                           # not sent (and erased) again
+        s.comms_consent = True                                                          # yes again: told, and a later
+        tt.sync_sharing()                                                               # no goes again
+        assert fake.bodies[-1]["voice"] is True and not s.voice_told_no
+        s.comms_consent = False
+        tt.sync_sharing()
+        assert fake.bodies[-1]["voice"] is False and s.voice_told_no
     finally:
+        st.save = real_save
         fake.stop()
         hub.internet_up = real_up
         _fresh_hub()
@@ -5014,6 +5031,7 @@ class TeamHub:
         import threading
         self.calls, self.shared, self.rec = [], [], rec
         self.bodies = []                 # what PUT /api/me/sharing got
+        self.echo_voice = False          # answers `voice` back (hub #129); False = an older hub that ignores it
         self.clips = None                # share_clips per track: None = an older hub without the field
         self.features = ["comms"]        # GET /api/me features ("transcripts": takes PUT /api/me/transcripts)
         self.transcripts = []            # what PUT /api/me/transcripts got
@@ -5041,7 +5059,8 @@ class TeamHub:
                     n = int(self.headers.get("Content-Length") or 0)
                     hub.bodies.append(json.loads(self.rfile.read(n)))
                     hub.shared.append(hub.bodies[-1]["share_tracks"])
-                    return self._json(200, {"share_tracks": hub.shared[-1]})
+                    echo = {"voice": hub.bodies[-1]["voice"]} if hub.echo_voice and "voice" in hub.bodies[-1] else {}
+                    return self._json(200, {"share_tracks": hub.shared[-1], **echo})
                 if self.path == "/api/me" and self.command == "GET":
                     return self._json(200, {"name": "Moe", "role": "player", "features": hub.features})
                 if self.path == "/api/me/transcripts" and self.command == "PUT":

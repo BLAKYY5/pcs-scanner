@@ -82,6 +82,7 @@ class Settings:
     share_asked: bool = False                          # the player answered the mic sharing question (setup step)
     share_clips: bool = False                          # my voice may go into teammates' clips (a separate yes, 20 Nov 2026)
     voice_asked: bool = False                          # comms consent / "Send my mic" answered or changed: a no may go to the hub
+    voice_told_no: bool = False                        # the hub took his voice no (it deleted his mic tracks): not sent again
     transcript_consent: bool = False                   # comms transcripts (not built yet): each player says yes
     transcript_asked: bool = False                     # the player answered the transcripts question (setup step)
     transcripts_withdraw: bool = False                 # said no after yes: the hub must still be told (decision 21)
@@ -279,6 +280,8 @@ def load() -> Settings:
             for k, v in saved.items():
                 if hasattr(s, k):
                     setattr(s, k, v)
+            if "voice_asked" not in saved and not s.comms_consent:   # consent already off before this version:
+                s.voice_asked = True                       # the hub is told no once (decision 4 applies to old tracks too)
             if "record_call_asked" not in saved:          # saved before the call question: keep recording the voice
                 s.record_call = bool(s.comms_consent and s.discord_audio)   # app as before, until he answers it
             if "bitrate_auto" not in saved:                # saved before the per-encoder default:

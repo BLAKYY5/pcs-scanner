@@ -1891,14 +1891,16 @@ def test_voice_call_needs_its_own_yes():
         s.discord_audio = False
         assert s.tracks() == ["game", "mic"]
         assert settings.Settings(comms_consent=False, record_call=True).tracks() == ["game"]   # team consent first
-        # new install: never answered = not recorded
+        # new install: never answered = not recorded, nothing said to the hub about his voice
         s = settings.load()
-        assert not s.record_call and not s.record_call_asked
+        assert not s.record_call and not s.record_call_asked and not s.voice_asked
         # saved by an older version, voice app recorded: kept until he answers; the question is still asked
         old = {"comms_consent": True, "discord_audio": True, "mic_audio": True, "player": "x"}
         settings.SETTINGS_FILE.write_text(json.dumps(old), encoding="utf-8")
         s = settings.load()
         assert s.record_call and not s.record_call_asked and s.tracks() == ["game", "discord", "mic"]
+        from pcs_recorder import teamtracks
+        assert not s.voice_asked and teamtracks.voice_answer(s) is True        # consent on: never a no by updating
         # migrated once: his answer (no) stays after the next start
         s.record_call, s.record_call_asked = False, True
         settings.save(s)
@@ -1908,6 +1910,12 @@ def test_voice_call_needs_its_own_yes():
             settings.SETTINGS_FILE.write_text(json.dumps(o), encoding="utf-8")
             s = settings.load()
             assert not s.record_call and "discord" not in s.tracks(), o
+        # consent already off before this version: the hub is told no once (decision 4, retroactive); after the
+        # first start the flag is saved, a later yes / no works as usual
+        assert s.voice_asked and teamtracks.voice_answer(s) is False
+        assert settings.load().voice_asked
+        settings.SETTINGS_FILE.write_text(json.dumps({**old, "discord_audio": False}), encoding="utf-8")
+        assert not settings.load().voice_asked                                  # consent on, voice app off: no
     finally:
         settings.SETTINGS_FILE = real
 
