@@ -4,6 +4,7 @@
  "truths": [
   {"recording": "Apex Legends_2000.01.01-20.00.mp4", "t": 1200, "squadsLeft": 9, "kills": 2, "assists": 1, "knocks": 3, "damage": 640, "source": "example"},
   {"recording": "Apex Legends_2000.01.01-20.00.mp4", "t": 300, "legends": ["lifeline", "wraith", "bloodhound"], "self": 2, "ranked": true, "source": "example"},
-  {"recording": "Apex Legends_2000.01.01-20.00.mp4", "t": 270, "mode": "ranked", "map": "SP", "source": "example"}
+  {"recording": "Apex Legends_2000.01.01-20.00.mp4", "t": 270, "mode": "ranked", "map": "SP", "source": "example"},
+  {"recording": "Apex Legends_2000.01.01-20.00.mp4", "t": 1500, "recapKills": 3, "recapAssists": 0, "recapKnocks": 3, "recapDamage": 461, "recapSurvival": 283, "recapRevives": 1, "recapRespawns": 0, "recapPlacement": 14, "recapSquadKills": 4, "recapLeft": {"kills": 0, "assists": 1, "knocks": 1, "damage": 449, "survival": 283, "revives": 1, "respawns": 0}, "source": "example", "split": "dev"}
  ]
 }

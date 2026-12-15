@@ -49,6 +49,9 @@ BOXES = {
     'minimap':  (56, 396, 56, 396),       # pcs_minimap: the HUD minimap a[66:386, 66:388] with a margin
     'rank':     (0, 232, 2360, 2560),     # RankPanel: own rank badge, division and the game's RP (top right corner)
 }
+EXTRA = {   # kept only when asked for (--boxes): big boxes, worth it for a few minutes of a recording only
+    'recap':    (180, 1000, 260, 2460),   # pcs_recap: the end-of-game summary (title band, the three cards' numbers)
+}
 CODEC = 'webp-lossless'
 
 def _enc(arr):
@@ -98,6 +101,7 @@ READERS = {
     'ownbar':  (('squad',), lambda a: __import__('pcs_bars').read_own(a)),    # own card: shield, health, knocked
     'heal':    (('heal',), lambda a: __import__('pcs_usage').read_heal(a)),   # heal panel: item, bar colour, progress
     'abil':    (('abil',), lambda a: {k: v for k, v in __import__('pcs_usage').read_abilities(a).items() if 'Mask' not in k and v} or None),
+    'recap':   (('recap',), lambda a: __import__('pcs_recap').read(a)),   # end-of-game summary: k / a / knocks, damage...
 }
 VERIFY = ('legends', 'banner', 'squads', 'own', 'ranked', 'ring', 'dbg')   # stored by build --verify
 
@@ -158,7 +162,7 @@ def build(path, root=None, start=0.0, end=None, verify=False, workers=0, boxes=N
     """boxes: names of the boxes to keep (default all: about 1.5 GB per hour; 'counters,dbg' alone about 0.2 GB)."""
     import multiprocessing as mp
     import pcs_scan as S
-    boxes = {b: BOXES[b] for b in (boxes or BOXES)}
+    boxes = {b: {**BOXES, **EXTRA}[b] for b in (boxes or BOXES)}
     d = cache_dir(path, root); os.makedirs(d, exist_ok=True)
     for f in os.listdir(d):                 # a rebuild replaces the whole cache of this recording
         if f.endswith('.npz') or f in ('index.json', 'reads.json'): os.remove(os.path.join(d, f))
@@ -325,7 +329,8 @@ def main():
     ap.add_argument('--start', type=float, default=0.0); ap.add_argument('--end', type=float)
     ap.add_argument('--verify', action='store_true', help='build: also store the reads on the real frames')
     ap.add_argument('--workers', type=int, default=0)
-    ap.add_argument('--boxes', help='build: only these boxes (' + ','.join(BOXES) + '); default all')
+    ap.add_argument('--boxes', help='build: only these boxes (' + ','.join(list(BOXES) + list(EXTRA)) + '); default all but '
+                    + ', '.join(EXTRA))
     ap.add_argument('--readers', default='squads,own,legends,banner', help='run: ' + ','.join(list(READERS) + ['feed']))
     ap.add_argument('--per', default='minute', choices=('minute', 'game'))
     a = ap.parse_args()

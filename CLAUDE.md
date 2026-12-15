@@ -757,7 +757,7 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   ('knocks', Ranked only: pubs and scrims show no such plate) is not the player's knocks: it is Ranked **team
   assists**, the kills the player's squad made that he did not take part in (no kill, no assist from him) (coach,
   15 Dec 2026, while labelling; it never moved on his own knocks on the 17 / 18 Nov Ranked recordings). The player's
-  real knocks show only at the very end of a game, on the "stat recap" / credits screen (not read yet: backlog).
+  real knocks show only at the very end of a game, on the end-of-game summary screen (`games[].recap`, pcs_recap below).
   `own.teamAssists` (+ `teamAssistsAt`, `teamAssistsLastRead`) has the value; `own.knocks` (legacy name: this is team
   assists) and `own.participation` (the name used 21 Nov - 15 Dec 2026) keep the same value for the contract. The
   review shows it as "Team assists" ("Assists d'équipe"); never use `own.knocks` as knocks. `games[].own` (+ `damageReads` = [[t, value], ...]: the damage reads as change points plus the last read, for the
@@ -771,6 +771,26 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   totals right in 15 of 15 games (5 rest on a single read). A misread units or tens digit that comes out higher
   would still pass the single-read rule: it relies on the digit test (no misread seen in ~9,000 reads).
   The previous "damage misreads" at game endings (355/375, 262/297, 1123/1151) were real: the number grew 1 s later.
+- **End-of-game summary** (`pcs_recap.py`, 16:9 only, ~0.1-0.3 ms per keyframe): after the squad is out (or wins) the
+  game shows a title band ("SQUAD ELIMINATED" red, "MATCH SUMMARY" green after the champions' podium, "CHAMPIONS" gold)
+  with "SQUAD PLACED #n" / "TOTAL KILLS WITH SQUAD n" (big yellow, slides in ~1 s late), and one card per squad
+  member, **the recording player in the middle**: Kills / Assists / Knocks (orange "k / a / n": the player's real
+  knocks), Damage Dealt ("1,910"), Survival Time (m:ss), Revive Given, Respawn Given. Seen in Ranked and in scrims
+  (custom lobby, before GAME OVER) on the Oct - Dec 2026 recordings; players often switch between it and spectating,
+  and it can be on screen for a single keyframe. Numbers sit at fixed places on the finished screen (cards' numbers at
+  x 310 / 1017 / 1724, rows 552 / 646 / 739 / 833 / 926 at 1440p); while it slides in nothing is read (a number must
+  start at its card's x with clear rows above and below; a comma reaches 4 rows under its row). Characters: 12 x 18
+  grey cells at their own contrast against `pcs_banner.json` `recap` (sizes 'S' numbers, 'B' title band; built from dev
+  truths by `tools/recap_signs.py`); comma and colon by place; a doubtful character = no number. Per game (`attach`,
+  reads from the game's start to the next game's start): `games[].recap` = {t, reads, fields {kills, assists, knocks,
+  damage, survival (s), revives, respawns, placement, squadKills}, mates [left card, right card], banner}; a value
+  needs two keyframes that agree and no other value read twice; no screen read = no `recap` key. Check set
+  `pcs-handoff\checkset\checkset-recap.json` (split by date before tuning: dev 2 Oct, 25 Nov, 4 Dec, 6 Dec 16.51;
+  held 5 Oct, 6 Dec 21.31, 7 Dec; footage from split 2, after 15 Dec 19:00, is a separate group), scored on the
+  recordings (`check_set.py score ... --video <folder>`) and per game on every keyframe of the 10 VODs: no wrong
+  value anywhere (dev 108 / 108 fields, held 97 / 113, the rest unread: two games whose screen showed on one keyframe,
+  big '5' / '9' never seen in dev), no recap on a game without one. Not seen yet: duos (two cards), 4:3 stretched,
+  split 2's screen.
 - **Ranked RP and rank badges** (`pcs_ranked.py`, table `pcs_ranked.json`, 16:9 only). What Ranked shows (checked on
   the 17 / 18 Nov Ranked recordings): our kills that give RP are kill lines `[killer badge] killer [weapon | Bleed Out |
   ability] [victim badge] victim +N RP` with `+N RP` in green at the feed's right edge; two other green lines are

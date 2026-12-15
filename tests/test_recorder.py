@@ -3924,6 +3924,81 @@ def test_legend_bans_reader():
     assert sorted(e['legend'] for e in g[0]['bans']) == ['alpha', 'beta'], g[0]['bans']
 
 
+def _recap_frame(cards, placement=None, squad_kills=None, banner=(200, 20, 30)):
+    """A 1440p end-of-game summary drawn from the reader's own character shapes (pcs_banner.json 'recap'): three cards
+    of numbers ('k/a/n' orange, then damage, m:ss, revives, respawns white) at the reader's places, the title band
+    colour, and '#n' / squad kills big and yellow at its right. cards: [(k, a, n, damage, seconds, revives, respawns)
+    or None] x 3."""
+    import numpy as np
+    from PIL import Image
+    import pcs_recap as R
+    a = np.full((1440, 2560, 3), 22, np.uint8)
+    a[238:276, 300:520] = banner
+    labels, S, Rt, sizes = R.T
+    def put(ch, x, y, h, ink, size='S'):
+        """One character from its shape (or a comma / colon drawn by hand), left edge x, top row y. -> right edge."""
+        if ch == ',':
+            a[y + h - 5:y + h + 3, x + 1:x + 5] = ink; return x + 7
+        if ch == ':':
+            a[y + 8:y + 13, x + 1:x + 6] = ink; a[y + h - 5:y + h, x + 1:x + 6] = ink; return x + 9
+        i = next(k for k, l in enumerate(labels) if l == ch and sizes[k] == size)
+        w = max(4, int(round(Rt[i] * h)))
+        g = np.asarray(Image.fromarray((S[i].reshape(18, 12) * 255).astype(np.uint8)).resize((w, h), Image.BILINEAR)) / 255.0
+        a[y:y + h, x:x + w] = (22 + g[..., None] * (np.array(ink, float) - 22)).astype(np.uint8)
+        return x + w + 4
+    def text(s, x, y, h, ink, size='S'):
+        for ch in s:
+            if ch == ' ': x += 8; continue
+            x = put(ch, x, y, h, ink, size)
+    for x0, c in zip(R.CARDS, cards):
+        if c is None: continue
+        k, as_, n, dmg, sec, rv, rs = c
+        text(f'{k} / {as_} / {n}', x0 + 2, 552, 28, (255, 143, 55))
+        text(f'{dmg:,}', x0, 646, 28, (245, 245, 245))
+        text(f'{sec // 60}:{sec % 60:02d}', x0, 739, 28, (245, 245, 245))
+        text(str(rv), x0, 833, 28, (245, 245, 245)); text(str(rs), x0, 926, 28, (245, 245, 245))
+    if placement is not None: text(f'#{placement}', 1960, 228, 55, (255, 200, 20), 'B')
+    if squad_kills is not None: text(str(squad_kills), 2360, 228, 55, (255, 200, 20), 'B')
+    return a
+
+
+def test_recap_reader_and_games():
+    """End-of-game summary (pcs_recap): the player's card (middle) and his teammates' cards are read (k / a / knocks,
+    damage with its comma, survival m:ss, revives, respawns), with '#n' placement and the squad's kills; nothing on
+    an empty frame, on a frame where the screen is still sliding in (numbers off their place) or with a doubtful
+    character. Per game: a value counts when read on two keyframes, never once, and two values read twice each = none."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import numpy as np
+    import pcs_recap as R
+    assert R.T is not None and {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '/', '#'} <= set(R.T[0]), R.T and set(R.T[0])
+    assert R.read(np.zeros((1440, 2560, 3), np.uint8)) is None
+    cards = [(0, 1, 1, 449, 283, 1, 0), (3, 0, 3, 1910, 1059, 2, 0), (11, 2, 11, 2239, 663, 0, 1)]
+    a = _recap_frame(cards, 14, 4)
+    r = R.read(a)
+    want = [dict(zip(R.FIELDS, c)) for c in cards]
+    assert r and r['cards'] == want, r
+    assert r.get('placement') == 14 and r.get('squadKills') == 4 and r['banner'] == 'red', r
+    assert R.read(np.roll(a, 14, axis=1)) is None                           # sliding in: nothing where it should be
+    b = a.copy(); b[646:675, R.CARDS[1] + 21:R.CARDS[1] + 38] = 22           # a digit missing: that number not read
+    rb = R.read(b)
+    assert rb and 'damage' not in rb['cards'][1] and rb['cards'][1]['kills'] == 3, rb
+    # per game: two reads agree -> the value; a single read never counts; conflicting pairs -> no value
+    me = lambda **kw: {'cards': [{}, dict(want[1], **kw), {}], 'banner': 'red', 'placement': 14}
+    reads = [(100.0, me()), (101.0, me()),                                       # game 1: twice the same
+             (900.0, me(knocks=5)),                                               # game 2: one read only
+             (1500.0, me()), (1501.0, me()), (1502.0, me(damage=1911)), (1503.0, me(damage=1911))]   # game 3: two pairs
+    games = [{'tStart': 0.0}, {'tStart': 600.0}, {'tStart': 1200.0}, {'tStart': 2000.0}]
+    R.attach(games, reads)
+    g = games[0]['recap']
+    assert g['t'] == 100.0 and g['reads'] == 2 and g['banner'] == 'red', g
+    assert g['fields'] == dict(want[1], placement=14) and g['mates'] == [{}, {}], g
+    assert 'recap' not in games[1] and 'recap' not in games[3], games
+    assert 'damage' not in games[2]['recap']['fields'] and games[2]['recap']['fields']['knocks'] == 3, games[2]['recap']
+    g = [{'tStart': 0.0}]
+    R.attach(g, [(t, r) for t in (10.0, 11.0)])                               # teammates' cards too
+    assert g[0]['recap']['mates'] == [want[0], want[2]] and g[0]['recap']['fields']['squadKills'] == 4, g
+
+
 def test_ammo_reader_and_events():
     """Ammo panel and heal slot (pcs_ammo): magazine, reserve (dim leading zeros), heal count and item; an empty heal
     slot only with the key hint and the ammo read; nothing on an empty frame. Per game: a fight that starts with less
@@ -4508,6 +4583,14 @@ def test_check_set_scoring():
     ta = CS.score([{"recording": "r.mp4", "t": 500, "knocks": 2, "teamAssists": 2}],
                   lambda rec, t0, t1, readers: [(500.0, {"own": {"knocks": 2}})])
     assert ta["knocks"]["nearOk"] == ta["teamAssists"]["nearOk"] == 1, ta
+    # the end-of-game summary: the player's own card (middle) field by field, a teammate's card as a whole
+    rc = {"cards": [{"kills": 1, "damage": 40}, {"kills": 3, "knocks": 3, "damage": 461}, {}], "placement": 14}
+    sc = CS.score([{"recording": "r.mp4", "t": 600, "recapKnocks": 3, "recapDamage": 461, "recapPlacement": 14,
+                    "recapSquadKills": 4, "recapLeft": {"kills": 1, "damage": 40}, "recapRight": {"kills": 0}}],
+                  lambda rec, t0, t1, readers: [(600.0, {"recap": rc})])
+    got = {f: (r["nearRead"], r["nearOk"]) for f, r in sc.items()}
+    assert got == {"recapKnocks": (1, 1), "recapDamage": (1, 1), "recapPlacement": (1, 1), "recapSquadKills": (0, 0),
+                   "recapLeft": (1, 1), "recapRight": (0, 0)}, got
 
 
 def test_landing_place_broken_moon():
