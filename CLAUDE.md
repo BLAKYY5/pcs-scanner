@@ -483,6 +483,8 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   coach reads "Talk not recorded: <name> hasn't agreed"; goes on when he leaves or agrees. A hub that doesn't send
   `recordOk` = not recorded. OBS can't pause = talk stops (what was said before is kept). Guests in the call who
   are not in the session aren't known.
+  The coach's websocket to the hub dropping pauses talk too ("Talk paused: connection to the hub lost", `Watch.on_lost`
+  -> `Talk.link_lost`): only the first whole session state after the reconnect (websocket back) can let it go on.
 - **Clips for Discord** (`pcs_recorder/clips.py`, `web/clip.js` + `clip.css`, idea #8, 19 Nov 2026): review player →
   Clip (key C): start / end (Here buttons, keys I / O, or a typed time) or a moment from the list (events, own marks,
   coach notes, session bookmarks) with 3-30 s before / after; the range shows on the timeline. Sound: the recording's

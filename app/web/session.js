@@ -679,6 +679,7 @@ function paint() {
 /* Coach's decision 7 (15 Dec 2026): talk is recorded only while every player in the session said yes to the voice
    call being recorded (the hub's recordOk / recordMissing, pushed at once when someone joins, leaves or answers). */
 function talkHold(st) {
+  if (WT.snap && !WT.snap.connected) return t('Talk paused: connection to the hub lost');   // can't know who joins
   if (!st || !('recordOk' in st)) return t("Talk not recorded: the team hub doesn't say who agreed (update the hub)");
   if (st.recordOk) return '';
   const names = (st.recordMissing || []).map(String);

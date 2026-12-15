@@ -1372,6 +1372,7 @@ class Backend:
             from pcs_recorder import watch
             self._watch = watch.Watch(lambda: self.auto.s.hub_url if self.auto else "")
             self._watch.on_state = self._talk_event
+            self._watch.on_lost = self._talk_link_lost
             self._watch.is_apex_running = self._apex_running
             self._watch.on_apex_left = lambda: self.talk_stop("Apex started")
         return self._watch
@@ -1396,12 +1397,19 @@ class Backend:
         """pcs_recorder.talk.Talk of the auto-recorder (review talk, coach's app), or None."""
         return getattr(getattr(self.auto, "rec", None), "talk", None) if self.auto else None
 
-    def _talk_event(self, st: dict, offset: float) -> None:
+    def _talk_event(self, st: dict, offset: float, kind: str = "state") -> None:
         t = self.talk
         if t is not None and t.active and st.get("id") == t.sid:
             t.offset = offset
-            t.consent(st)                            # someone without a yes to being recorded: pause (decision 7)
+            # someone without a yes to being recorded: pause (decision 7). After the hub link was lost, only a whole
+            # state while the websocket is back counts (an HTTP answer meanwhile can't tell who joins later)
+            t.consent(st, kind == "state" and bool(self.watch.connected))
             t.event(st)
+
+    def _talk_link_lost(self) -> None:
+        t = self.talk
+        if t is not None and t.active:
+            t.link_lost()
 
     def talk_state(self) -> dict:
         from pcs_recorder import talk as talkmod
@@ -1445,6 +1453,8 @@ class Backend:
                 if self.talk is None:
                     raise RuntimeError("Review talk needs auto-record (Settings → Recording)")
                 self.talk.start(w.sid, w.state)
+                if not w.connected:                  # not linked to the hub now: waits for its next whole state
+                    self.talk.link_lost()
             else:
                 self.talk_stop("by the coach")
             return self.talk_state()

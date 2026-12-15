@@ -19,7 +19,9 @@ being recorded (the hub's `recordOk`, from each one's `record_call` answer; hub 
 someone without that yes joins, or takes his yes back, OBS's recording is paused (nothing is written meanwhile) and
 the coach sees "Talk not recorded: <name> hasn't agreed"; it goes on when he leaves or agrees. Pressing Record while
 someone hasn't agreed waits: OBS starts when everyone has. A hub that doesn't say (older) = not recorded. The
-coach's own mic still needs his `comms_consent`. People in the call who are not in the session are not known.
+coach's own mic still needs his `comms_consent`. The coach's app losing its websocket to the hub pauses talk too (it
+can't know who joins meanwhile): it goes on only with the first whole session state after reconnecting that says
+everyone agreed. People in the call who are not in the session are not known.
 
 Lining the talk up with game time: a session is paused and seeked while people talk, so the clock time of the
 recording is kept with a timeline of the session's state (playing, game time t at hub time at, speed, game);
@@ -93,6 +95,7 @@ def segments(timeline: list[dict], t0: float, t1: float, offset: float, gaps=())
 
 
 OLD_HUB = "Talk not recorded: the team hub doesn't say who agreed (update the hub)"
+LINK_LOST = "Talk paused: connection to the hub lost"
 
 
 def hold_reason(st: dict | None) -> str:
@@ -119,7 +122,8 @@ class Talk:
         self.recording = False                    # OBS's output started
         self.paused = False                       # OBS paused: someone in the session hasn't agreed
         self.gaps: list[list] = []                # [paused from, to (None = still)] in this PC's clock
-        self.held = ""                            # hold_reason of the session now
+        self.held = ""                            # hold_reason of the session now (or LINK_LOST)
+        self.lost = False                         # hub link lost: wait for a whole state with recordOk
         self.sid: str | None = None
         self.t0 = 0.0
         self.timeline: list[dict] = []
@@ -160,7 +164,7 @@ class Talk:
             held = hold_reason(st)
             if not held:
                 self._begin()
-            self.sid, self.active, self.timeline, self.gaps, self.paused = sid, True, [], [], False
+            self.sid, self.active, self.timeline, self.gaps, self.paused, self.lost = sid, True, [], [], False, False
             self.held, self.status = held, held or "Recording talk"
             if st:
                 self.event(st)
@@ -180,12 +184,28 @@ class Talk:
         c.start_record()
         self.t0, self.recording = self.clock(), True
 
-    def consent(self, st: dict | None) -> None:
+    def link_lost(self) -> None:
+        """The coach's app lost its websocket to the hub: it can no longer know who joins, so talk pauses until the
+        first whole session state after reconnecting says everyone agreed (`consent(st, whole=True)`)."""
+        if not self.active:
+            return
+        self.lost = True
+        self._hold(LINK_LOST)
+
+    def consent(self, st: dict | None, whole: bool = True) -> None:
         """Who is in the session changed, or someone's answer (from watch.Watch, with each state and members push):
-        pause while a player there hasn't agreed to the call being recorded, go on (or start) once everyone has."""
+        pause while a player there hasn't agreed to the call being recorded, go on (or start) once everyone has.
+        whole: a whole session state (not a members push); after the hub link was lost only such a state counts."""
         if not self.active or not isinstance(st, dict) or st.get("id") != self.sid:
             return
-        held = hold_reason(st)
+        if self.lost:
+            if not whole:
+                return
+            self.lost = False
+        self._hold(hold_reason(st))
+
+    def _hold(self, held: str) -> None:
+        """Pause (held = why) or go on / start (held = "")."""
         give_up = ""
         with self.lock, self.rec.lock:
             if not self.active or held == self.held:
@@ -199,7 +219,8 @@ class Talk:
                         c.pause_record()
                         self.paused = True
                         self.gaps.append([self.clock(), None])
-                        log.info("review talk paused: someone in the session hasn't agreed")
+                        log.info("review talk paused: %s", "hub link lost" if held == LINK_LOST else
+                                 "someone in the session hasn't agreed")
                     except Exception as e:                 # can't pause: stop (keeps what was said with consent)
                         log.warning("review talk can't pause (%s): stopped", e)
                         give_up = held
