@@ -41,9 +41,11 @@ Who sees it: your coach sees what you send. Players of your own roster can see y
 YouTube links, and your mic track and transcripts only if you share them. Players of the other roster or another
 team see none of it, unless your coach gives one of them access to your roster by hand (never to your voice).
 
-How long: your mic tracks and transcripts are deleted from the hub 90 days after they were sent. If you take back
-your yes to your mic being recorded, or you leave the team (your key is removed), the hub deletes your mic tracks
-and transcripts at once, and teammates' apps delete their copies within a day.
+How long: your mic tracks and transcripts are deleted from the hub 90 days after they were sent. If you turn off
+"My team agreed that our voice comms are recorded" or "Send my mic track to the team" in Settings, or you leave the
+team (your key is removed), the hub deletes your mic tracks and transcripts at once, and teammates' apps delete their
+copies within a day. Answering "No" to "Share my mic with my team" only stops sharing: your teammates no longer get
+your mic tracks (their copies are deleted within a day), but the hub keeps them for your coach.
 
 Your data: Settings → "Download my data" (at the very bottom) gives you a zip of everything the hub holds about
 you. Ask your coach to delete anything else.
@@ -77,7 +79,8 @@ Voice is only recorded after you said yes in the app, and only sent to your team
 Two separate questions, each with its own switch in Settings:
 
 - **Share my mic with my team**: your microphone is recorded on its own track, sent to the team hub and shared
-  with your roster. Taking it back deletes your mic tracks from the hub.
+  with your roster. "No" stops the sharing (the hub keeps your tracks for your coach); to have them deleted, turn
+  off "Send my mic track to the team" or the team-agreement switch (see "How long" above).
 - **Record the voice call** (Discord / TeamSpeak): records everyone in your call, so say yes only once everyone in
   your calls agreed (in Switzerland and many other countries, recording a private conversation needs everyone's
   consent). The voice-call track of your game recordings stays on your PC: it is never sent to the hub, never put
