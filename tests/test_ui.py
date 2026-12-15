@@ -6437,11 +6437,13 @@ def test_my_data_download():
         call(srv, "/api/mydata/download", {})
         st = _my_data_wait(srv)
         assert st["state"] == "failed" and st["why"] == "refused", st
-        # the page: the section at the very bottom of Settings, only with a hub; every reason worded
+        # the page: the section at the very bottom of Settings (only Updates, 15 Dec 2026, comes after it), only with a
+        # hub; every reason worded
         js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
         settings = js[js.index("function renderSettings()"):]
         settings = settings[:settings.index("const q = $('#f-bitrate_mbps')")]
-        assert settings.rstrip().endswith("${hubSet() ? myDataHTML() : ''}`;"), settings[-200:]
+        tail = settings[settings.index("${hubSet() ? myDataHTML() : ''}"):]
+        assert "<section" not in tail.replace("<section class=\"card section\"><h2>${t('Updates')}</h2>", "", 1), tail
         assert settings.index("t('About')") < settings.index("myDataHTML()")
         for why in ("refused", "network", "wait", "too_soon", "old_hub", "hub_error", "broke", "disk"):
             assert why + ":" in js[js.index("function myDataLine"):js.index("function myDataHTML")], why
