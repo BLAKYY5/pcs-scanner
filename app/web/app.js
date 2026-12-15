@@ -1953,7 +1953,7 @@ function hubBackupHTML(b) {
     <div class="form">
       <label class="field wide"><span>${t('Folder')}</span><input id="f-hub_backup_dir" type="text" value="${esc(b.folder)}" placeholder="E:\\PCS Hub backups" spellcheck="false">
         <small>${t('Empty = off. Not on C:. Only files named pcs-hub-&lt;date&gt;.zip are ever deleted here.')}</small></label>
-      <label class="field"><span>${t('Keep (copies)')}</span><input id="f-hub_backup_keep" type="number" min="1" max="365" value="${b.keep}"></label>
+      <label class="field"><span>${t('Keep (copies)')}</span><input id="f-hub_backup_keep" type="number" min="1" max="14" value="${b.keep}"></label>
       <div class="field wide hubfield"><span>${t('Last copy')}</span><div class="row"><span id="hb-last">${hubBackupLast(b)}</span>
         <button class="btn small" id="hb-copy" ${b.running || !b.folder ? 'disabled' : ''}>${t('Copy now')}</button></div></div>
     </div>`;
