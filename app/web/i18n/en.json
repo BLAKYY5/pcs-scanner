@@ -1284,5 +1284,14 @@
  "one download every 10 minutes: try again in {n} min": "one download every 10 minutes: try again in {n} min",
  "your team hub doesn't have this yet (it needs an update)": "your team hub doesn't have this yet (it needs an update)",
  "can't save in your Downloads folder": "can't save in your Downloads folder",
- "something went wrong": "something went wrong"
+ "something went wrong": "something went wrong",
+ "Share my mic with my team": "Share my mic with my team",
+ "Only if your team agreed that comms are recorded. Records your mic, sends it to your teammates, and gets theirs by itself while Apex is closed.": "Only if your team agreed that comms are recorded. Records your mic, sends it to your teammates, and gets theirs by itself while Apex is closed.",
+ "Record the voice call (Discord / TeamSpeak)": "Record the voice call (Discord / TeamSpeak)",
+ "Records everyone in the call. Yes only if everyone in your calls agreed, guests too: the team hub can't know about them.": "Records everyone in the call. Yes only if everyone in your calls agreed, guests too: the team hub can't know about them.",
+ "One new question": "One new question",
+ "Recording the voice call is now its own choice, apart from sharing your mic. Until you answer, nothing changes.": "Recording the voice call is now its own choice, apart from sharing your mic. Until you answer, nothing changes.",
+ "Record the voice call": "Record the voice call",
+ "{app}'s sound: everyone in the call. Everyone must agree, guests too: the team hub can't know about them.": "{app}'s sound: everyone in the call. Everyone must agree, guests too: the team hub can't know about them.",
+ "Turning this off deletes your mic tracks from the team hub.": "Turning this off deletes your mic tracks from the team hub."
 }

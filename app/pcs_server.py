@@ -37,7 +37,7 @@ REC_FIELDS = ("folder", "keep_days", "max_gb", "bitrate_mbps", "game_audio", "au
               "capture", "hub_url", "start_with_windows", "comms_consent", "discord_audio", "voice_app", "voice_exe",
               "crash_reports", "server_scan",
               "mic_audio", "mic_device", "send_mic", "share_tracks", "share_clips", "transcript_consent", "share_asked",
-              "transcript_asked",
+              "transcript_asked", "record_call", "record_call_asked",
               "hk_mute_game", "hk_mute_discord", "hk_mute_mic", "hk_mark", "hk_sounds", "hk_sound_volume",
               "yt_enabled", "yt_privacy", "yt_audio", "yt_scrims_only", "yt_gap_min",
               "yt_when", "night_from", "night_to", "night_idle_min", "night_shutdown",
@@ -1588,6 +1588,7 @@ class Backend:
             yt_before = getattr(a.s, "yt_enabled", False)
             hub_before = a.s.hub_url
             share_before = (a.s.share_tracks, a.s.transcript_consent)
+            voice_before = (a.s.comms_consent, a.s.send_mic, getattr(a.s, "record_call", False))
             from pcs_recorder import settings as st
             for k in REC_FIELDS:
                 if k in body:
@@ -1601,6 +1602,12 @@ class Backend:
                         setattr(a.s, k, body[k])
             if "share_tracks" in body and a.s.share_tracks != share_before[0]:
                 a.s.share_asked = True                       # answered in Settings: the setup step stops asking
+            if (a.s.comms_consent, a.s.send_mic) != voice_before[:2]:
+                a.s.voice_asked = True                       # a no now goes to the hub (it deletes his mic tracks)
+            if "record_call" in body and a.s.record_call != voice_before[2]:
+                a.s.record_call_asked = True                 # answered in Settings: the setup step stops asking
+                if a.s.record_call:
+                    a.s.discord_audio = True
             if "transcript_consent" in body and a.s.transcript_consent != share_before[1]:
                 a.s.transcript_asked = True
                 if share_before[1] and not a.s.transcript_consent:
@@ -1634,6 +1641,9 @@ class Backend:
         """Home → Get set up → Your choices. Each one is applied at once and can be changed later in Settings.
         share: yes = the team agreed that comms are recorded, the mic is recorded and sent ("Send my mic track" on),
         shared with the team, and the teammates' tracks come by themselves; no = nothing changes but the answer.
+        call: the voice call (Discord, TeamSpeak... track 2) recorded or not, a separate question (coach's decision 2,
+        15 Dec 2026: "split"); yes = the voice app's track is recorded (needs the comms consent: switched on, but a
+        mic not recorded before stays off). Both answers go to the hub with the sharing answer.
         transcripts: yes = the own mic track is turned into text after sessions (pcs_recorder.comms; also needs the
         comms consent and the mic on). autorecord: on / off."""
         a = self.auto
@@ -1643,9 +1653,15 @@ class Backend:
         if choice == "autorecord":
             return self.set_autorecord(on)
         if choice == "share":
-            a.s.share_asked, a.s.share_tracks = True, on
+            a.s.share_asked, a.s.share_tracks, a.s.voice_asked = True, on, True
             if on:
                 a.s.comms_consent = a.s.mic_audio = a.s.send_mic = True
+        elif choice == "call":
+            a.s.record_call_asked, a.s.record_call = True, on
+            if on:
+                if not a.s.comms_consent and not a.s.share_tracks:
+                    a.s.mic_audio = False                    # a yes to the call doesn't start recording his mic
+                a.s.comms_consent = a.s.discord_audio = True
         elif choice == "transcripts":
             if a.s.transcript_consent and not on:
                 a.s.transcripts_withdraw = True

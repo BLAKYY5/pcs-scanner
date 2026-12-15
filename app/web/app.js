@@ -215,10 +215,11 @@ function setupSteps() {
     hub: hubOk, hubName: last.ok && last.name ? last.name : '',
     // the choices: auto-record has a default (on for new installs); the two consent questions need an answer
     share: s.share_asked ? !!(s.share_tracks && s.comms_consent && s.send_mic && s.mic_audio) : null,
+    call: s.record_call_asked ? !!(s.record_call && s.comms_consent) : null,
     transcripts: s.transcript_asked ? !!s.transcript_consent : null,
   };
 }
-function choicesDone(st) { return st.share !== null && st.transcripts !== null; }
+function choicesDone(st) { return st.share !== null && st.call !== null && st.transcripts !== null; }
 function setupDone(st) { return st.name && st.hub && choicesDone(st); }
 /* a hub address is set: results go to the hub. Without one they stay on this PC (no Google Drive any more) */
 function hubSet() { const r = S && S.recorder; return !!(r && r.settings && r.settings.hub_url); }
@@ -257,9 +258,24 @@ function tailscaleHelp(ts) {
   if (ts === 'on') return t('Tailscale is on, but the hub doesn\'t answer. Ask your coach to share the hub with you in Tailscale.');
   return '';
 }
+const SHARE_HINT = t('Only if your team agreed that comms are recorded. Records your mic, sends it to your teammates, and gets theirs by itself while Apex is closed.');
+const CALL_HINT = t('Records everyone in the call. Yes only if everyone in your calls agreed, guests too: the team hub can\'t know about them.');
+function callChoiceHTML(st) {
+  return choiceHTML('call', t('Record the voice call (Discord / TeamSpeak)'), CALL_HINT, st.call, t('Yes'), t('No'));
+}
 function setupHTML() {
   const st = setupSteps(), r = S.recorder;
-  if (!r || setupHidden() || setupDone(st)) return '';
+  if (!r) return '';
+  // the voice call question is new (coach's decision 2, 15 Dec 2026: "split"): asked once, also when the setup was
+  // done or hidden before; until then the voice app is recorded as before
+  const rest = st.name && st.hub && st.share !== null && st.transcripts !== null;
+  if ((setupHidden() || rest) && st.call === null) {
+    return `<section class="card setup" id="setup"><div class="row between"><h2>${t('One new question')}</h2></div>
+      <ol class="steps"><li class="choices-step"><span class="num">1</span>
+        <div><b>${t('Your choices')}</b><small>${t('Recording the voice call is now its own choice, apart from sharing your mic. Until you answer, nothing changes.')}</small></div>
+        <div class="choices">${callChoiceHTML(st)}</div></li></ol></section>`;
+  }
+  if (setupHidden() || setupDone(st)) return '';
   const total = 3;
   const n = [st.name, st.hub, choicesDone(st)].filter(Boolean).length;
   const li = (done, busy, i, title, hint, act, msg) => `<li class="${done ? 'done' : busy ? 'busy' : ''}"><span class="num">${done ? '✓' : i}</span>
@@ -275,7 +291,8 @@ function setupHTML() {
         <div class="choices">
           ${langChoiceHTML()}
           ${choiceHTML('autorecord', t('Record Apex by itself'), t('On: every Apex session is recorded and scanned. Off: nothing is recorded.'), st.rec, t('On'), t('Off'), recPill)}
-          ${choiceHTML('share', t('Share mic tracks with my team'), t('Only if your team agreed that comms are recorded. Records your voice app and mic, sends your mic track to your teammates, and gets theirs by itself while Apex is closed.'), st.share, t('Yes'), t('No'))}
+          ${choiceHTML('share', t('Share my mic with my team'), SHARE_HINT, st.share, t('Yes'), t('No'))}
+          ${callChoiceHTML(st)}
           ${choiceHTML('transcripts', t('Comms transcripts'), TRANSCRIPT_HINT, st.transcripts, t('Yes'), t('No'))}
         </div></li>
       ${li(st.hub, false, 3, t('Join the team hub'), st.hub && S.iconsFromHub ? t('Weapon icons come from the hub: no team link needed.') : st.hub ? t('Your results go to the team hub.') : t('Paste the link your coach sent you. Until you join, your results stay on this PC.'),
@@ -572,6 +589,8 @@ const HEALN = {cell: 'Shield cell', battery: 'Shield battery', syringe: 'Syringe
 const KIND = {select: ['S', t('Legend select')], drop: ['D', t('Drop map')], start: ['G', t('Game start')], jump: ['J', t('Jumped')], land: ['L', t('Landed')], ring: ['R', t('Ring')], ringclose: ['R', t('Ring')], feed: ['', t('Kill feed')], respawn: ['', t('Respawn')], knock: ['', t('Knocked')], mark: ['★', t('Your mark')], mute: ['', t('Mute')], fight: ['', t('Fight')], call: ['!', t('Loud call')], scanfight: ['', t('Fight')], ringout: ['', t('Outside the ring')], heal: ['', t('Heal')], ult: ['', t('Ultimate')], tac: ['', t('Tactical')], lowammo: ['', t('Low on ammo')], noheals: ['', t('Out of heals')], ringscan: ['', t('Ring scanned')], ringmiss: ['', t('Ring scanned')]};
 const TRACKN = {game: t('Game sound'), discord: t('Voice app'), mic: t('Microphone')};
 const VOICE_NAMES = {discord: 'Discord', teamspeak: 'TeamSpeak'};
+/* Settings → the voice call switch's hint: everyone in the call must agree, guests the hub can't know about too */
+function callHint(app) { return t('{app}\'s sound: everyone in the call. Everyone must agree, guests too: the team hub can\'t know about them.', {app}); }
 function voiceName(s) {          /* the voice app recorded on track 2, as the player calls it */
   if (s.voice_app === 'other') return (s.voice_exe || '').trim().replace(/\.exe$/i, '') || t('Voice app');
   return VOICE_NAMES[s.voice_app] || 'Discord';
@@ -1701,10 +1720,10 @@ function renderSettings() {
       ${switchHTML('f-game_audio', s.game_audio, t('Game sound'), t('Apex only, never other programs'))}
       <div class="notice ${s.comms_consent ? 'info' : ''}">
         ${switchHTML('f-comms_consent', s.comms_consent, t('My team agreed that our voice comms are recorded'),
-          t('Recording the voice app records your teammates too. Turn this on only once everyone in your calls agreed (in Switzerland and many other countries, recording a private conversation needs everyone\'s consent).'))}
+          t('Recording the voice app records your teammates too. Turn this on only once everyone in your calls agreed (in Switzerland and many other countries, recording a private conversation needs everyone\'s consent).') + ' ' + t('Turning this off deletes your mic tracks from the team hub.'))}
       </div>
       <div class="form" id="commsBox">
-        <div class="field">${switchHTML('f-discord_audio', s.discord_audio, t('Voice app'), t('{app}\'s sound only', {app: voiceName(s)}))}</div>
+        <div class="field">${switchHTML('f-record_call', !!s.record_call, t('Record the voice call'), callHint(voiceName(s)))}</div>
         <label class="field"><span>${t('Voice app')}</span><select id="f-voice_app">${[['discord', 'Discord'], ['teamspeak', 'TeamSpeak'], ['other', t('Other program')]].map(([v, l]) => `<option value="${v}" ${v === (s.voice_app || 'discord') ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <small>${t('Takes effect the next time Apex starts.')}</small></label>
         <label class="field" id="voiceExeBox"><span>${t('Program')}</span><input id="f-voice_exe" type="text" list="voiceApps" value="${esc(s.voice_exe || '')}" placeholder="Mumble.exe" maxlength="64" spellcheck="false" autocomplete="off"><datalist id="voiceApps"></datalist>
@@ -1712,7 +1731,7 @@ function renderSettings() {
         <div class="field">${switchHTML('f-mic_audio', s.mic_audio, t('My microphone'), t('Your voice, on its own track'))}</div>
         <label class="field"><span>${t('Microphone')}</span><select id="f-mic_device"><option value="${esc(s.mic_device || 'default')}">${t('Loading…')}</option></select>
           <small>${t('Takes effect the next time Apex starts.')}</small></label>
-        <div class="field">${switchHTML('f-send_mic', s.send_mic, t('Send my mic track to the team'), t('With the scan results, for the comms review'))}</div>
+        <div class="field">${switchHTML('f-send_mic', s.send_mic, t('Send my mic track to the team'), t('With the scan results, for the comms review') + '. ' + t('Turning this off deletes your mic tracks from the team hub.'))}</div>
         <div class="field">${switchHTML('f-share_tracks', s.share_tracks, t('Share mic tracks with my team'), t('Your mic track goes to your teammates, theirs come to you by themselves while Apex is closed') + (S.teamTracks && S.teamTracks.tracks ? ' ' + t('({tracks} here)', {tracks: S.teamTracks.tracks}) : ''))}</div>
         <div class="field">${switchHTML('f-share_clips', s.share_clips, t('Allow my voice in teammates\' clips'), t('Off: your teammates\' clips (for Discord) leave your voice out. Sharing your mic with the team doesn\'t change this.'))}</div>
       </div>
@@ -1808,7 +1827,7 @@ function renderSettings() {
     if (!va) return;
     const n = voiceName({voice_app: va.value, voice_exe: vx.value});
     $('#voiceExeBox').hidden = va.value !== 'other';
-    const hint = $('#f-discord_audio').closest('label').querySelector('small'); if (hint) hint.textContent = t('{app}\'s sound only', {app: n});
+    const hint = $('#f-record_call').closest('label').querySelector('small'); if (hint) hint.textContent = callHint(n);
     const hk = $('#f-hk_mute_discord'); if (hk) hk.closest('label').querySelector('span').textContent = t('Mute / unmute {app}', {app: n});
     const mix = $('#f-yt_audio option[value="mix"]'); if (mix) mix.textContent = t('Game + comms ({app} and mic)', {app: n});
   };
@@ -1859,7 +1878,7 @@ function settingsBody() {
   if (S.recorder) {
     for (const k of ['folder', 'hub_url', 'capture', 'yt_privacy', 'yt_audio', 'yt_when', 'yt_team', 'mic_device', 'voice_app', 'voice_exe']) { const el = $('#f-' + k); if (el) body[k] = el.value.trim(); }
     for (const k of ['keep_days', 'max_gb', 'bitrate_mbps', 'scan_delay_s', 'yt_gap_min', 'night_from', 'night_to', 'night_idle_min', 'yt_wait_eec_h', 'nogame_keep_h', 'min_record_min', 'hl_chain_s', 'hl_multi_min', 'hl_double_s']) { const el = $('#f-' + k); const n = el ? parseInt(el.value, 10) : NaN; if (Number.isFinite(n)) body[k] = n; }   // empty box: not sent, the setting stays
-    for (const k of ['game_pause', 'game_fullscreen', 'start_with_windows', 'game_audio', 'auto_scan', 'comms_consent', 'discord_audio', 'mic_audio', 'send_mic', 'share_tracks', 'share_clips', 'transcript_consent', 'crash_reports', 'server_scan', 'yt_enabled', 'yt_scrims_only', 'night_shutdown', 'yt_wait_eec']) { const el = $('#f-' + k); if (el) body[k] = el.checked; }
+    for (const k of ['game_pause', 'game_fullscreen', 'start_with_windows', 'game_audio', 'auto_scan', 'comms_consent', 'record_call', 'mic_audio', 'send_mic', 'share_tracks', 'share_clips', 'transcript_consent', 'crash_reports', 'server_scan', 'yt_enabled', 'yt_scrims_only', 'night_shutdown', 'yt_wait_eec']) { const el = $('#f-' + k); if (el) body[k] = el.checked; }
     for (const k of ['hk_mark', 'hk_mute_game', 'hk_mute_discord', 'hk_mute_mic']) body[k] = $('#f-' + k).dataset.v || '';
     const hks = $('#f-hk_sound');                     // Off / Quiet / Normal: off keeps the volume chosen before
     if (hks) { body.hk_sounds = hks.value !== 'off'; if (hks.value !== 'off') body.hk_sound_volume = hks.value; }

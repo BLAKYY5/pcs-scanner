@@ -357,7 +357,7 @@ def test_hotkeys_marks_and_mutes():
     retention.INDEX_FILE.unlink(missing_ok=True)
     s = settings.load()
     s.folder = str(TMP / f"vids-{_uniq()}")
-    s.enabled, s.comms_consent = True, True
+    s.enabled, s.comms_consent, s.record_call = True, True, True
     assert s.tracks() == ["game", "discord", "mic"]
     apex = {"on": False}
     obs = FakeOBS(s.folder_path)
@@ -1801,7 +1801,7 @@ def test_voice_app_choice():
                 "#x.exe", "r5apex_dx12.exe", "OBS64.EXE", "x" * 70 + ".exe", None, 5):
         assert v(bad) is None, bad
     # defaults: Discord, same OBS source text as before, same signature as before this setting existed
-    s = settings.Settings(comms_consent=True)
+    s = settings.Settings(comms_consent=True, record_call=True)
     assert s.voice_app == "discord" and s.voice_exes() == ["Discord.exe"] and s.voice_name() == "Discord"
     assert obsmod.voice_sources(s) == [("PCS Discord", {"window": obsmod.DISCORD_WINDOW, "priority": 2})]
     sig = obsmod.config_signature(s)
@@ -1872,6 +1872,52 @@ def test_voice_app_choice():
     assert isinstance(apps, list) and all(settings.valid_exe(a["exe"]) for a in apps), apps
     print("  programs with a window:", [a["exe"] for a in apps][:12])
     settings.save(settings.Settings())
+
+
+def test_voice_call_needs_its_own_yes():
+    """Coach's decision 2 (15 Dec 2026, "split"): the voice app's track (track 2) is recorded only with the player's
+    own yes to the call being recorded (`record_call`), apart from his mic. A player who recorded the voice app before
+    this question keeps doing so until he answers it; a new install or a player without comms consent doesn't."""
+    import json
+    real = settings.SETTINGS_FILE
+    try:
+        settings.SETTINGS_FILE = TMP / f"callmig-{_uniq()}" / "recorder.json"
+        settings.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        # the switches alone: mic consent without the call = game + mic
+        s = settings.Settings(comms_consent=True)
+        assert not s.record_call and s.tracks() == ["game", "mic"]
+        s.record_call = True
+        assert s.tracks() == ["game", "discord", "mic"]
+        s.discord_audio = False
+        assert s.tracks() == ["game", "mic"]
+        assert settings.Settings(comms_consent=False, record_call=True).tracks() == ["game"]   # team consent first
+        # new install: never answered = not recorded, nothing said to the hub about his voice
+        s = settings.load()
+        assert not s.record_call and not s.record_call_asked and not s.voice_asked
+        # saved by an older version, voice app recorded: kept until he answers; the question is still asked
+        old = {"comms_consent": True, "discord_audio": True, "mic_audio": True, "player": "x"}
+        settings.SETTINGS_FILE.write_text(json.dumps(old), encoding="utf-8")
+        s = settings.load()
+        assert s.record_call and not s.record_call_asked and s.tracks() == ["game", "discord", "mic"]
+        from pcs_recorder import teamtracks
+        assert not s.voice_asked and teamtracks.voice_answer(s) is True        # consent on: never a no by updating
+        # migrated once: his answer (no) stays after the next start
+        s.record_call, s.record_call_asked = False, True
+        settings.save(s)
+        assert not settings.load().record_call
+        # older version, voice app off or no consent: not recorded
+        for o in ({**old, "discord_audio": False}, {**old, "comms_consent": False}):
+            settings.SETTINGS_FILE.write_text(json.dumps(o), encoding="utf-8")
+            s = settings.load()
+            assert not s.record_call and "discord" not in s.tracks(), o
+        # consent already off before this version: the hub is told no once (decision 4, retroactive); after the
+        # first start the flag is saved, a later yes / no works as usual
+        assert s.voice_asked and teamtracks.voice_answer(s) is False
+        assert settings.load().voice_asked
+        settings.SETTINGS_FILE.write_text(json.dumps({**old, "discord_audio": False}), encoding="utf-8")
+        assert not settings.load().voice_asked                                  # consent on, voice app off: no
+    finally:
+        settings.SETTINGS_FILE = real
 
 
 def _mm_picture(size=2048, seed=3):
@@ -4606,6 +4652,7 @@ def _silence_recorder(levels, tracks=("game", "discord", "mic"), consent=True, m
     s.folder = str(TMP / f"vids-{_uniq()}")
     s.comms_consent = consent
     s.game_audio, s.discord_audio, s.mic_audio = "game" in tracks, "discord" in tracks, "mic" in tracks
+    s.record_call = "discord" in tracks
     s.voice_app, s.mic_device = "teamspeak", "default"
     clock = {"t": 1_000_000.0}
     ui = FakeUI()
@@ -7104,7 +7151,7 @@ def test_server_scan_decoder_family_follows_this_pc():
         if keep is not None:
             f.write_text(keep)
 def _check_settings(**kw):
-    kw = {"encoder": "av1_texture_amf", "comms_consent": True, **kw}
+    kw = {"encoder": "av1_texture_amf", "comms_consent": True, "record_call": True, **kw}
     s = settings.Settings(folder=str(TMP / f"vids-{_uniq()}"), **kw)
     return s.clamp()
 
@@ -7276,7 +7323,7 @@ def test_rec_check_at_apex_start():
     try:
         retention.INDEX_FILE.unlink(missing_ok=True)
         s.folder = str(TMP / f"vids-{_uniq()}")
-        s.comms_consent = True
+        s.comms_consent = s.record_call = True
         apex = {"on": False}
         obs, ui = FakeOBS(s.folder_path), FakeUI(False)
         r = Recorder(s, obs, FakeHub(), ui, fake_scan, is_apex_running=lambda: apex["on"])
