@@ -2964,9 +2964,13 @@ def test_squads_left_counter():
     o = games[0]["own"]
     assert (o["knocks"], o["knocksAt"], o["knocksLastRead"]) == (2, 50, 51), o
     assert (o["participation"], o["participationAt"], o["participationLastRead"]) == (2, 50, 51), o
+    # coach, 15 Dec 2026: the number is "team assists" (squad kills without the player); 'knocks' and 'participation'
+    # stay as legacy names with the same value
+    assert (o["teamAssists"], o["teamAssistsAt"], o["teamAssistsLastRead"]) == (2, 50, 51), o
     games = [{"tStart": 0.0, "drop": None, "map": "?", "select": {"tFirst": 0.0}}]
     SCAN.timeline(games, [], own=[(t, {"kills": 1, "damage": 300}) for t in (50, 51)])
     assert "participation" not in games[0]["own"] and "knocks" not in games[0]["own"]        # pubs: no third plate
+    assert "teamAssists" not in games[0]["own"]
 
 
 def test_game_end_time():
@@ -4491,6 +4495,10 @@ def test_check_set_scoring():
     assert "squadsLeft" in CS.table(res) and "miss damage" in CS.table(res)
     ex = Path(__file__).resolve().parent.parent / "tools" / "checkset_example.json"
     assert len(CS.load(str(ex))) >= 2
+    # the strip's third number: legacy field 'knocks' (old truth files) and 'teamAssists' score the same read
+    ta = CS.score([{"recording": "r.mp4", "t": 500, "knocks": 2, "teamAssists": 2}],
+                  lambda rec, t0, t1, readers: [(500.0, {"own": {"knocks": 2}})])
+    assert ta["knocks"]["nearOk"] == ta["teamAssists"]["nearOk"] == 1, ta
 
 
 def test_landing_place_broken_moon():

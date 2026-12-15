@@ -1129,11 +1129,14 @@ def timeline(games, samples, path=None, rank=None, mode=None, squads=None, own=N
                             prev = [t_ for t_, o in own if 'damage' in o and g['tStart'] <= t_ < f[1]]
                             if prev: st['damagePrevReadAt'] = round(prev[-1], 2)
             if 'knocks' in st:
-                # The strip's third number (dark digits on the white plate, Ranked) is NOT the player's knocks: it counts
-                # the squad's kills the player took part in without the kill or an assist ("participation"; checked by
-                # eye on the 17 / 18 Nov Ranked recordings, 20 Nov 2026). 'knocks' is kept as it was (contract); the
-                # same value under its right name:
-                for a, b in (('knocks', 'participation'), ('knocksAt', 'participationAt'), ('knocksLastRead', 'participationLastRead')):
+                # The strip's third number (dark digits on the white plate, Ranked) is NOT the player's knocks: it is
+                # "team assists", the squad's kills the player did not take part in (no kill, no assist) but his team
+                # eliminated (coach, 15 Dec 2026; seen by eye on the 17 / 18 Nov Ranked recordings). The player's real
+                # knocks show only on the end-of-game stat recap. 'knocks' = legacy name: this is team assists, kept as
+                # it was (contract), as is 'participation' (the name used 21 Nov - 15 Dec 2026). Same value under its
+                # right name, teamAssists:
+                for a, b in (('knocks', 'participation'), ('knocksAt', 'participationAt'), ('knocksLastRead', 'participationLastRead'),
+                             ('knocks', 'teamAssists'), ('knocksAt', 'teamAssistsAt'), ('knocksLastRead', 'teamAssistsLastRead')):
                     st[b] = st[a]
             dr = change_reads(own, 'damage', g['tStart'], hi)
             if dr and st: st['damageReads'] = dr                           # the hub splits damage per life (decision 35);
