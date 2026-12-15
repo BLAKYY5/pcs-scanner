@@ -6269,6 +6269,59 @@ def test_stretched_views_fill_reader_boxes():
     assert np.array_equal(SCAN.view_top(img)[:SCAN.TOP_ROWS], old_top[:SCAN.TOP_ROWS])
 
 
+def test_stretched_layout_from_the_real_recording():
+    """4:3 stretched (the coach's first real 4:3 session, 15 Dec 2026, checked against the game files' layout rules):
+    bottom HUD elements sit at 75 % of their distance from the bottom edge, the heal panel and the summary screen's cards
+    at 75 % of their distance from the centre line, the summary's title band from the top, the legend select roster keeps
+    its rows with x distances x 4/3. The views put each element back where the 16:9 readers look for it."""
+    import numpy as np
+    SCAN = _scanner()
+    img = np.random.default_rng(3).integers(0, 256, (1440, 2560, 3), dtype=np.uint8)
+    low, rec, ros = SCAN.view_low(img), SCAN.view_recap(img), SCAN.view_roster(img)
+    bot = lambda y: int(round(1440 - (1440 - y) * 0.75))
+    mid = lambda y: int(round(720 + (y - 720) * 0.75))
+    # own health bar (16:9 row 1344, measured 1368 on the real frames), teammate card names, ability icons
+    for y in (1344, 1065, 1153, 1300, 1439):
+        assert np.array_equal(low[y, :1500], img[bot(y), :1500]), y
+    for y in (928, 1023):                                           # heal panel frame lines
+        assert np.array_equal(low[y, 1560:2300], img[mid(y), 1560:2300]), y
+    for y in (552, 646, 739, 833, 926):                             # summary card rows (pcs_recap.ROWS)
+        assert np.array_equal(rec[y], img[mid(y)]), y
+    assert np.array_equal(rec[250], img[int(round(250 * 0.75))])   # title band: under the tabs, from the top
+    assert np.array_equal(ros[300, 312], img[300, 416]) and np.array_equal(ros[172, 0], img[172, 0])
+    assert not low[:SCAN.LOW_ROWS].any() and not rec[1000:].any() and not ros[600:].any() and not ros[:, 700:].any()
+    img.flags.writeable = False
+    assert np.array_equal(SCAN.view_low(img), low)
+
+
+def test_debug_overlay_on_a_stretched_recording():
+    """4:3 stretched: the debug overlay is drawn at the render size (12.79 px per character, glyphs 11 rows from rows
+    74 / 108 on the real recording), so it is read on its own grid with glyphs from that recording (read_dbg43). A
+    doubtful character makes the line unread, never another number; the 16:9 reader is unchanged."""
+    import numpy as np
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_hud as HUD
+    keys, _ = HUD.DBG43_T
+    glyph = {k: np.array([int(c, 16) * 17 for c in HUD.BANNER_T["dbg43"][k]], np.uint8).reshape(11, 11) for k in keys}
+
+    def overlay(pos, vel, bg=30):
+        img = np.full((1440, 2560, 3), bg, np.uint8)
+        for top, text in ((HUD.DBG43_ROWS[0], pos), (HUD.DBG43_ROWS[1], vel)):
+            for k, ch in enumerate(text, start=6):
+                x = int(round(HUD.DBG43_X0 + HUD.DBG43_PX * k))
+                if ch in glyph: img[top:top + 11, x:x + 11] = np.maximum(glyph[ch], bg)[..., None]
+                elif ch == ".": img[top + 8:top + 10, x + 4:x + 6] = 230
+                elif ch == "-": img[top + 4:top + 6, x + 2:x + 8] = 230
+        return img
+    assert HUD.read_dbg43(overlay("29393.70 -12009.84 240.64", "440.92")) == ([29393.7, -12009.84, 240.64], 440.92)
+    assert HUD.read_dbg43(overlay("-1607.05 7.31 5938.16", "0.00")) == ([-1607.05, 7.31, 5938.16], 0.0)
+    bad = overlay("29393.70 -12009.84 240.64", "440.92")
+    x = int(round(HUD.DBG43_X0 + HUD.DBG43_PX * 8)); bad[74:85, x:x + 11] = 200     # a blotted digit: line unread
+    assert HUD.read_dbg43(bad)[0] is None
+    assert HUD.read_dbg43(np.full((1440, 2560, 3), 30, np.uint8)) == (None, None)
+    assert HUD.read_dbg(overlay("29393.70 -12009.84 240.64", "440.92")) == (None, None)   # not the 16:9 grid
+
+
 def _stretch43():
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
     import stretch43
@@ -6371,8 +6424,10 @@ def test_stretched_top_readers():
     SCAN.timeline(games, [], own=rd + [(20, {"_seen": ("damage",)})])          # once: a doubtful digit, as in 16:9
     assert games[0]["own"]["damage"] == 300, games[0]
 
-    # legend select screen in a whole scan: read on the remapped top once the layout is known (forced here), and
-    # also while nothing is known yet (a chunk that starts in the lobby); a 16:9 scan of the same screens is unchanged
+    # legend select screen in a whole scan: read on the widened-back roster (view_roster) once the layout is known
+    # (forced here), and also while nothing is known yet (a chunk that starts in the lobby); a 16:9 scan of the same
+    # screens is unchanged. The real 4:3 recording (15 Dec 2026) showed the roster scaled by the screen's height, not
+    # squashed: same rows, x distances x 4/3 from the left edge (widen() below).
     tiles = {n: np.clip(rng.integers(1, 255, (16, 25)).repeat(4, 0).repeat(4, 1), 1, 255).astype(np.uint8) for n in ("alpha", "bravo", "charlie")}
     f = TMP / "legends-43.npz"
     np.savez_compressed(f, **{"legend_" + n: t for n, t in tiles.items()})
@@ -6392,7 +6447,9 @@ def test_stretched_top_readers():
     old = os.environ.get("PCS_WEAPON_ICONS"); os.environ["PCS_WEAPON_ICONS"] = str(f); layout = SCAN.LAYOUT
     try:
         flat = screen()
-        for lay, img in ((True, stretch(flat)), (None, stretch(flat)), (None, flat), (False, flat)):
+        cols = np.clip(np.round(np.arange(2560) * 3 / 4), 0, 2559).astype(int)
+        widen = lambda img: np.ascontiguousarray(img[:, cols])
+        for lay, img in ((True, widen(flat)), (None, widen(flat)), (None, flat), (False, flat)):
             SCAN.LAYOUT = lay
             events, _, _ = SCAN.scan_frames([(100.0 + k, img) for k in range(10)], quiet=True)
             sel = [e for e in events if e["kind"] == "select"]
@@ -6400,7 +6457,7 @@ def test_stretched_top_readers():
             assert [s["legend"] for s in sel[0]["data"]["squad"]] == ["alpha", "bravo", "charlie"], (lay, sel[0])
             assert [s["self"] for s in sel[0]["data"]["squad"]] == [False, True, False] and sel[0]["data"]["ranked"], (lay, sel[0])
         SCAN.LAYOUT = False                                     # a 16:9 scan never tries the stretched view
-        assert not [e for e in SCAN.scan_frames([(100.0, stretch(flat))], quiet=True)[0] if e["kind"] == "select"]
+        assert not [e for e in SCAN.scan_frames([(100.0, widen(flat))], quiet=True)[0] if e["kind"] == "select"]
     finally:
         SCAN.LAYOUT = layout
         os.environ.pop("PCS_WEAPON_ICONS", None)

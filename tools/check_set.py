@@ -127,11 +127,36 @@ def cache_reads(root=None):
         return out
     return reads_at
 
-def video_reads(roots):
+def readers43():
+    """The readers as the scanner runs them on a 4:3 stretched recording (its remapped views and 4:3 classes)."""
+    import region_cache as RC, pcs_hud as HUD, pcs_scan as S, pcs_recap
+    HUD.STRETCH = HUD.LOOSE = True
+    leg = []
+    def legends(a):
+        if not leg: leg.append(HUD.Legends43())
+        return leg[0].read(S.view_roster(a))
+    def dbg(a):
+        pos, vel = HUD.read_dbg43(a)
+        return None if pos is None and vel is None else {'pos': pos, 'vel': vel}
+    out = dict(RC.READERS)
+    out.update({
+        'legends': (('left',), legends),
+        'banner':  (('left', 'banner'), lambda a: HUD.Banner43.read(S.view_top(a))),
+        'squads':  (('counters',), lambda a: HUD.SquadsLeft43.read(S.view_top(a))),
+        'own':     (('counters',), lambda a: {k: v for k, v in HUD.OwnStats43.read(S.view_top(a)).items() if k != '_seen'} or None),
+        'ranked':  (('counters',), lambda a: HUD.ranked(S.view_top(a)) or None),
+        'dbg':     (('dbg',), dbg),
+        'recap':   (('recap',), lambda a: pcs_recap.read(S.view_recap(a), pcs_recap.MARGIN43)),
+    })
+    return out
+
+def video_reads(roots, layout='16:9'):
     """reads_at() backed by the recordings themselves (the scanner's own keyframes() around each truth): for readers
-    whose screen region is not in the region cache (the recap screen fills the middle of the picture)."""
+    whose screen region is not in the region cache (the recap screen fills the middle of the picture), and for 4:3
+    stretched recordings (layout '4:3': no region cache for them)."""
     import glob, region_cache as RC
     import pcs_scan as S
+    READ = readers43() if layout == '4:3' else RC.READERS
     files = {}
     for r in roots:
         for f in glob.glob(os.path.join(r, '**', '*'), recursive=True):
@@ -143,7 +168,7 @@ def video_reads(roots):
         for t, a in S.keyframes(path, max(0.0, t0), t1):
             vals = {}
             for r in readers:
-                try: vals[r] = RC.READERS[r][1](a)
+                try: vals[r] = READ[r][1](a)
                 except Exception: vals[r] = None
             out.append((t, vals))
         return out
@@ -156,12 +181,14 @@ def main():
     ap.add_argument('--cache', help='region cache root (default: $PCS_REGION_CACHE)')
     ap.add_argument('--video', help='read the recordings themselves (folders searched for the file names, ";" between '
                     'folders) instead of the region cache')
+    ap.add_argument('--layout', choices=('16:9', '4:3'), default='16:9', help='with --video: 4:3 = a 4:3 stretched recording '
+                    '(the readers on the scanner\'s 4:3 views)')
     ap.add_argument('--fields', help='only these fields, comma-separated')
     ap.add_argument('--split', help="only the truths with this 'split' value (e.g. dev, held)")
     a = ap.parse_args()
     fields = [f.strip() for f in a.fields.split(',')] if a.fields else None
     truths = [t for t in load(a.checkset) if not a.split or t.get('split') == a.split]
-    reads = video_reads(a.video.split(';')) if a.video else cache_reads(a.cache)
+    reads = video_reads(a.video.split(';'), a.layout) if a.video else cache_reads(a.cache)
     print(table(score(truths, reads, fields)))
 
 if __name__ == '__main__':

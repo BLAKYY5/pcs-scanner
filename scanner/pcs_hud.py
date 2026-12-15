@@ -174,6 +174,46 @@ def read_dbg(a):
     vel = [float(x + '.' + y) for x, y in NUMRX.findall(_dbg_line(m, 50))]
     return pos, (vel[0] if vel else None)
 
+# Debug overlay on a 4:3 stretched recording (the coach's 15 Dec 2026 session: 1280 x 960 stretched, recorded at
+# 2560 x 1440). The overlay is engine text drawn at the render size, so it follows neither HUD rule: in game its
+# characters are 12.79 px apart (1.6 x the 16:9 cell) and 11 rows high (1.2 x), the POS line's glyphs from row 74, VEL's
+# from row 108. With adaptive resolution the render size, and so the text, changes now and then (the dropship showed it
+# smaller): such frames do not fit the grid and read as nothing, never as other numbers (POSRX / NUMRX refuse a line with
+# a doubtful character). Glyphs: 11 x 11 grey cells from our own frames (pcs_banner.json 'dbg43'), matched by
+# normalised correlation; '.' and '-' are the small marks (at most 3 rows), told apart by their height in the cell.
+DBG43_X0, DBG43_PX, DBG43_CELL = 4.25, 12.79, 11
+DBG43_ROWS = (74, 108)                  # top rows of the POS and VEL lines' glyphs
+DBG43_MIN, DBG43_GAP = 0.8, 0.02        # correlation with the best glyph; lead over the second best
+def _dbg43_table():
+    t = BANNER_T.get('dbg43') or {}
+    if not t: return [], None
+    keys = sorted(t); S = np.array([[int(c, 16) * 17 for c in t[k]] for k in keys], np.float32)
+    S -= S.mean(1, keepdims=True); S /= np.linalg.norm(S, axis=1, keepdims=True)
+    return keys, S
+
+def _dbg43_line(g, top):
+    keys, S = DBG43_T
+    s = ''; n = DBG43_CELL
+    for k in range(6, 36):
+        x = int(round(DBG43_X0 + DBG43_PX * k)); c = g[top:top + n, x:x + n]
+        if c.shape != (n, n) or c.max() <= 120: s += ' '; continue
+        hi = c > 120; ys = np.nonzero(hi)[0]
+        if hi.sum() <= 24 and ys.max() - ys.min() <= 3:              # a small mark: decimal point (low) or minus
+            s += '.' if ys.mean() >= 7 else '-'; continue
+        v = c.ravel() - c.mean(); v /= np.linalg.norm(v) + 1e-6
+        d = S @ v; o = np.argsort(-d)
+        s += keys[o[0]] if d[o[0]] > DBG43_MIN and d[o[0]] - d[o[1]] > DBG43_GAP else '?'
+    return s
+
+def read_dbg43(a):
+    """read_dbg for a 4:3 stretched recording, on the frame itself (not a remapped view)."""
+    if DBG43_T[1] is None: return None, None
+    g = minmax(a[DBG43_ROWS[0]:DBG43_ROWS[1] + DBG43_CELL, :int(DBG43_X0 + DBG43_PX * 36) + 1])[0].astype(np.float32)
+    p = POSRX.match(_dbg43_line(g, 0))
+    pos = [float(p.group(2 * i + 1) + '.' + p.group(2 * i + 2)) for i in range(3)] if p else None
+    vel = [float(x + '.' + y) for x, y in NUMRX.findall(_dbg43_line(g, DBG43_ROWS[1] - DBG43_ROWS[0]))]
+    return pos, (vel[0] if vel else None)
+
 # ---------- timeline ----------
 def _end(pts):
     """pts: [(t, v, fine)]. m:ss shows floor(remaining) -> end in [t+v, t+v+1]; s.cc -> end = t+v (+-0.02)."""
@@ -1026,6 +1066,7 @@ def merge_select(sel, d, t):
 # ---------- loading banner before a game: the mode and the map in big white letters, top left ----------
 try: BANNER_T = json.load(open(os.path.join(HERE, 'pcs_banner.json')))
 except Exception: BANNER_T = {'mode': {}, 'map': {}}
+DBG43_T = _dbg43_table()     # 4:3 debug overlay glyphs (read_dbg43)
 class Banner:
     """While players connect (the 20 to 40 s before the legend select screen) a banner at the top left gives the
     mode ("RANKED", "WILDCARD") and under it the map ("STORM POINT"). Each word is recognised by its shape: the
@@ -1207,9 +1248,9 @@ class SquadsLeft:
     def read(cls, a):
         """a: full 16:9 frame. -> the number (1..60) or None."""
         if not cls.T: return None
-        w = a[77:99, 2138:2294].min(2) > cls.WHITE; c = w.sum(0) > 0
+        w = cls._white(a[77:99, 2138:2294]); c = w.sum(0) > 0
         if not (cls.FILL[0] < w.mean() < cls.FILL[1]) or c[:2].any() or not c[2:4].any() or not c[-4:].any(): return None
-        m = a[77:99, 2040:2134].min(2) > cls.WHITE; col = m.sum(0) > 0; x = len(col) - 1; out = ''; boxes = []
+        m = cls._white(a[77:99, 2040:2134]); col = m.sum(0) > 0; x = len(col) - 1; out = ''; boxes = []
         while x >= 0 and len(out) < 2:              # from the right: at most two digits, then nothing for 12 columns
             if not col[x]:
                 if out and not col[max(0, x - 12):x + 1].any(): break
@@ -1230,6 +1271,9 @@ class SquadsLeft:
     @classmethod
     def confirm(cls, a, boxes, out):
         return True
+    @classmethod
+    def _white(cls, s):
+        return s.min(2) > cls.WHITE
 
 def _strip_table(table):
     """pcs_banner.json 'strip': {font: [[label, 216 hex digits (12 x 18 grey cells, 0..f), width in px], ...]}."""
@@ -1464,9 +1508,20 @@ class SquadsLeft43(SquadsLeft):
     grey cells at the digit's own contrast, shapes softened like the text): on synthetic stretched frames from two
     recordings the cut alone took a faint 8 for a 9 or a 6 now and then."""
     WHITE = 200; FILL = (0.12, 0.36); DH, DW = (18, 24), (3, 20); BITS = 34
+    SPECK = 8           # white blobs smaller than this (px) are dropped: on the real 4:3 recording (15 Dec 2026) lone
+    #                     pixels of the plate's checker pattern pass the white cut and read as "something left of the number"
     @classmethod
     def confirm(cls, a, boxes, out):
         return ''.join(str(OwnStats43.digit(a, b, 'B')[0]) for b in boxes) == out
+    @classmethod
+    def _white(cls, s):
+        m = s.min(2) > cls.WHITE
+        from scipy import ndimage
+        lab, n = ndimage.label(m)
+        if n:
+            small = np.bincount(lab.ravel(), minlength=n + 1) < cls.SPECK; small[0] = False
+            m &= ~small[lab]
+        return m
 
 def _soften(T, sx=0.5625, sy=0.75):
     """Digit shapes (font -> labels, n x 216 grey cells 12 x 18, widths) as a 4:3 stretched recording shows them: the
@@ -1481,6 +1536,15 @@ def _soften(T, sx=0.5625, sy=0.75):
             lo, hi = float(np.percentile(g, 25)), float(g.max())
             R.append(np.clip((g - lo) / max(hi - lo, 1.0), 0, 1).ravel())
         out[f] = (labels, np.array(R, np.float32), Wd)
+    return out
+
+def _merge_tables(*tables):
+    """Strip shape tables (font -> (labels, shapes, widths)) joined font by font."""
+    out = {}
+    for T in tables:
+        for f, (L, S, Wd) in T.items():
+            if f in out: out[f] = (np.r_[out[f][0], L], np.r_[out[f][1], S], np.r_[out[f][2], Wd])
+            else: out[f] = (L, S, Wd)
     return out
 
 class OwnStatsRed(OwnStats):
@@ -1547,7 +1611,10 @@ class OwnStats43(OwnStats):
         except Exception: seen = ()
         if seen: out['_seen'] = seen
         return out
-    T = _soften(OwnStats.T)
+    # the 16:9 shapes softened as a 4:3 render would draw them, plus the shapes seen on the first real 4:3 recording
+    # (pcs_banner.json 'strip43'): its 1280 x 960 render draws the strip's font a little taller than a squashed 16:9
+    # strip, and the softened shapes alone left most 8s, 6s and 9s doubtful (dev: damage read on 5 of 25 frames)
+    T = _merge_tables(_soften(OwnStats.T), _strip_table({'strip': BANNER_T.get('strip43', {})}))
     @classmethod
     def white(cls, a):
         """As OwnStats.white; the damage icon, drawn smaller and scaled up, often falls apart into pieces one empty
