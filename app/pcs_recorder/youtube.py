@@ -6,8 +6,12 @@ for that long) and every recording in it is scanned, the recordings are joined i
 re-encoding of the picture), with YouTube chapters for each game from the scan. Uploads only run while Apex
 is closed and pause between chunks if it starts.
 
-Sound on YouTube: the game only (default), or game + Discord + mic mixed when the team agreed to comms
-recording. The other tracks never leave the PC.
+Sound on YouTube: the game only (default), or "Game + comms" (game + voice app + mic mixed) when the team agreed to
+comms recording. The voice app's track (everyone in the call) goes on YouTube only when the team hub says every player
+of every game of the block said yes to the call being recorded (`GET /api/comms-consent?gameKey=`, coach's decision 1,
+15 Dec 2026) and the uploader said yes too; otherwise the video gets game + the uploader's own mic, never the voice
+app's track (hub out of reach, an older hub, a game the hub doesn't know: the same). The other tracks never leave
+the PC.
 """
 from __future__ import annotations
 
@@ -21,7 +25,9 @@ import threading
 import time
 from pathlib import Path
 
-from . import eec, labels, retention
+from urllib.parse import quote
+
+from . import eec, hub, labels, retention
 from .settings import APP_DIR, Settings
 
 log = logging.getLogger("recorder.youtube")
@@ -265,9 +271,22 @@ def tags_for(s: Settings, desc: str, kind: str | None = "scrims") -> list[str]:
 
 def sound_line(audio: str, tracks: list | None = None) -> str:
     """What the video's description says about its sound. tracks: per recording, its audio tracks (events.json);
-    a recording without a game track ("Game sound" off) is silent under "game only" (`game_sound_maps`)."""
+    a recording without a game track ("Game sound" off) is silent under "game only" (`game_sound_maps`), and has only
+    the uploader's mic under "mic"."""
     if audio == "mix":
         return "game + team comms"
+    if audio == "mic":                             # "Game + comms" without everyone's yes: game + the uploader's mic
+        tr = [x for x in tracks or [] if x]
+        no_game = [x for x in tr if "game" not in x]
+        no_mic = [x for x in tr if "mic" not in x]
+        if tr and len(no_game) == len(tr):
+            return ("no game sound (game sound was off when recording)" if len(no_mic) == len(tr)
+                    else "my mic only (game sound was off when recording)")
+        if no_game:
+            return "game + my mic (my mic only where game sound was off when recording)"
+        if tr and len(no_mic) == len(tr):
+            return "game only"
+        return "game + my mic"
     missing = [t for t in tracks or [] if t and "game" not in t]
     if missing and len(missing) == len(tracks or []):
         return "no game sound (game sound was off when recording)"
@@ -361,14 +380,76 @@ def game_sound_maps(tr: list[str], audio: str) -> list[str]:
     """ffmpeg arguments after the recording's own `-i`: the picture and the one sound track of the video.
     "game" = the game track only. A recording made with "Game sound" off has no game track: then the sound is
     silence, never another track (track 1 would be the voice app: teammates' voices on YouTube under "game only").
-    "mix" = every track mixed (only offered with the team's comms consent)."""
+    "mix" = every track mixed (only offered with the team's comms consent, and only used when every player of the
+    block's games said yes to the voice call being recorded: `comms_allowed`).
+    "mic" = the game and the player's own mic mixed, never the voice app's track ("Game + comms" without everyone's
+    yes); no game track = the mic alone, neither = silence."""
     n = max(1, len(tr))
+    if audio == "mic":
+        pick = [i for i, name in enumerate(tr) if name in ("game", "mic")]
+        if not pick:
+            return SILENCE + ["-map", "0:v:0", "-map", "1:a:0", "-shortest"]
+        if len(pick) == 1:
+            return ["-map", "0:v:0", "-map", f"0:a:{pick[0]}?"]
+        return ["-map", "0:v:0", "-filter_complex", "".join(f"[0:a:{k}]" for k in pick) +
+                f"amix=inputs={len(pick)}:duration=longest:normalize=0[a]", "-map", "[a]"]
     if audio == "mix" and n > 1:
         return ["-map", "0:v:0", "-filter_complex", "".join(f"[0:a:{k}]" for k in range(n)) +
                 f"amix=inputs={n}:duration=longest:normalize=0[a]", "-map", "[a]"]
     if tr and "game" not in tr:
         return SILENCE + ["-map", "0:v:0", "-map", "1:a:0", "-shortest"]
     return ["-map", "0:v:0", "-map", f"0:a:{tr.index('game') if 'game' in tr else 0}?"]
+
+
+def game_keys(rows, stems: list[str], counts: list[int], me: str = "") -> list[str] | None:
+    """The team hub's `timings` documents (`GET /api/db/timings`: one per game and player, `gameKey`, `uploadedBy`,
+    `recording.file` = the recording's name without extension) -> the game keys of the block's games, or None when a
+    scanned game of one of our recordings has none (not on the hub yet: then nobody can say everyone agreed).
+    stems: our recordings' file names; counts: their scanned games (0 = failed scan, lobby only...: None, as the call
+    in it can't be checked). Two players' recordings with the same name: only the documents of this player (`me`)
+    count."""
+    from .squadpaths import slug
+    docs = []
+    for row in rows if isinstance(rows, list) else []:
+        d = row.get("data") if isinstance(row, dict) else None
+        rec = d.get("recording") if isinstance(d, dict) and isinstance(d.get("recording"), dict) else {}
+        if isinstance(d, dict) and d.get("gameKey") and rec.get("file"):
+            docs.append((str(rec["file"]), str(d.get("uploadedBy") or ""), str(d["gameKey"])))
+    out = []
+    for stem, n in zip(stems, counts):
+        mine = [x for x in docs if x[0] == stem]
+        if len({slug(x[1]) for x in mine}) > 1:
+            mine = [x for x in mine if me and slug(x[1]) == slug(me)]
+        got = list(dict.fromkeys(x[2] for x in mine))
+        if n <= 0 or len(got) < n:                 # a recording without a known game: its call can't be checked
+            return None
+        out += got
+    return list(dict.fromkeys(out)) or None
+
+
+def comms_allowed(answers: list) -> tuple[bool, list[str]]:
+    """The hub's `GET /api/comms-consent` answer for each game of the block (None = not known: hub down, older hub,
+    not a game of ours) -> (every player of every game said yes to the voice call being recorded, the names of those
+    who said no or never answered). Anything not a clear yes is a no: a listed player whose record_call isn't exactly
+    true or who is marked `missing` (expected in the game, no timings), a count of expected players above the list, an
+    empty list, a malformed answer. Guests the hub doesn't know about are not in it (the setting's text says so)."""
+    ok, missing = bool(answers), []
+    for a in answers:
+        players = a.get("players") if isinstance(a, dict) and isinstance(a.get("players"), list) else []
+        if not isinstance(a, dict) or a.get("all") is not True or not players:
+            ok = False
+        for k in ("expected", "count", "squad", "squadSize", "missing"):   # more players expected than listed
+            n = a.get(k) if isinstance(a, dict) else None
+            if (isinstance(n, int) and not isinstance(n, bool) and n > (0 if k == "missing" else len(players))) or \
+                    (k == "missing" and n not in (None, 0, False, [])):
+                ok = False
+        for p in players:
+            if not isinstance(p, dict) or p.get("record_call") is not True or p.get("missing"):
+                ok = False
+                name = str((p or {}).get("player") or "?") if isinstance(p, dict) else "?"
+                if name not in missing:
+                    missing.append(name)
+    return ok, missing
 
 
 def build_video(paths: list[str], tracks: list[list[str]], audio: str, out: Path,
@@ -726,6 +807,11 @@ class Uploader:
             paths = [idx[k].path for k in keys]
             tracks = [events_of(idx[k]).get("tracks") or ["game"] for k in keys]
             audio = self.s.yt_audio if self.s.comms_consent else "game"
+            if audio == "mix":                           # the voice call only with everyone's yes (decision 1)
+                st["sound"] = self.comms_sound(keys)
+                audio = st["sound"]["mode"]
+            else:
+                st.pop("sound", None)
             self.status = "Preparing the YouTube video"
             offsets, durations, t = [], [], 0.0
             for p in paths:
@@ -775,6 +861,37 @@ class Uploader:
             self.status = ""
             if self.night:
                 self.night.uploading(False)
+
+    def comms_sound(self, keys: list[str]) -> dict:
+        """ "Game + comms" for this block (coach's decision 1, 15 Dec 2026): {"mode": "mix"} when the uploader and,
+        per the team hub, every player of every game of the block said yes to the voice call being recorded; else
+        {"mode": "mic", "why": own | hub | nogames | nokey | players, "missing": [names]}. Any player the hub lists
+        for a game (his team, any roster) without a yes = the fallback.: game + the uploader's own mic."""
+        s = self.s
+        if not (s.comms_consent and getattr(s, "record_call", False)):
+            return {"mode": "mic", "why": "own", "missing": []}
+        if not s.hub_url or not hub.get_key():
+            return {"mode": "mic", "why": "hub", "missing": []}
+        idx = self.rec.idx
+        counts = [len(scan_of(idx[k]).get("games") or []) for k in keys]
+        if not counts or min(counts) == 0:             # failed scan, lobby / Firing Range only: nobody to ask
+            return {"mode": "mic", "why": "nogames", "missing": []}
+        try:
+            rows = hub.get_json(s.hub_url, "/api/db/timings", timeout=10)
+            gks = game_keys(rows, [Path(idx[k].path).stem for k in keys], counts, s.player)
+            if not gks:
+                return {"mode": "mic", "why": "nokey", "missing": []}
+            answers = []
+            for gk in gks:
+                r = hub.request(s.hub_url, "GET", "/api/comms-consent?gameKey=" + quote(gk, safe=""), timeout=10)
+                answers.append(r.json() if r.status_code == 200 else None)   # 404: older hub / not ours = unknown
+        except (hub.HubError, ValueError, OSError) as e:
+            log.info("comms consent not known (game + own mic): %s", e)
+            return {"mode": "mic", "why": "hub", "missing": []}
+        ok, missing = comms_allowed(answers)
+        if ok:
+            return {"mode": "mix", "missing": []}
+        return {"mode": "mic", "why": "players" if missing else "hub", "missing": missing}
 
     def _send(self, path: Path, title: str, desc: str, privacy: str | None = None, kind: str | None = "scrims") -> str:
         from googleapiclient.http import MediaFileUpload
@@ -889,6 +1006,7 @@ class Uploader:
                     "label_source": lab["source"], "label_why": lab["why"],
                     "eec_check": {k: chk[k] for k in ("verdict", "why", "lobby", "games")} if chk else None,
                     "eec_rejected": st.get("eec_rejected", []),
+                    "sound": st.get("sound"),
                     "why": "", "progress": ""}
             if item["status"] in ("waiting", "uploading"):
                 item["progress"] = self.status

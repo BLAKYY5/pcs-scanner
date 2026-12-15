@@ -8719,6 +8719,14 @@ def test_game_sound_off_description_and_scan_sound_check():
     assert youtube.sound_line("game", [["game"], ["discord", "mic"]]).startswith("game only (silent")
     assert youtube.sound_line("mix", [["game", "discord", "mic"]]) == "game + team comms"
     assert youtube.sound_line("game", None) == "game only"
+    # "Game + comms" without everyone's yes: game + the uploader's own mic (never the call)
+    assert youtube.sound_line("mic", [["game", "discord", "mic"]]) == "game + my mic"
+    assert youtube.sound_line("mic", None) == "game + my mic"
+    assert youtube.sound_line("mic", [["discord", "mic"]]) == "my mic only (game sound was off when recording)"
+    assert youtube.sound_line("mic", [["game", "mic"], ["discord", "mic"]]) == \
+        "game + my mic (my mic only where game sound was off when recording)"
+    assert youtube.sound_line("mic", [["discord"]]).startswith("no game sound")
+    assert youtube.sound_line("mic", [["game", "discord"]]) == "game only"                    # mic not recorded
     folder = TMP / f"gso-{_uniq()}"
     folder.mkdir()
     v = folder / "Apex Legends_x.mp4"
@@ -8809,6 +8817,191 @@ def test_events_tracks_are_obs_layout_at_start():
     apex["on"] = False; r.tick()
     e = list(r.idx.values())[0]
     assert json.loads(Path(e.path).with_suffix(".events.json").read_text(encoding="utf-8"))["tracks"] == ["game", "discord", "mic"]
+
+
+def test_youtube_comms_need_everyones_yes():
+    """Coach's decision 1 (15 Dec 2026): "Game + comms" puts the voice call on YouTube only when the team hub says
+    every player of every game of the block said yes to it being recorded (GET /api/comms-consent: `all` for each
+    game), and the uploader too. Otherwise game + the uploader's own mic, never the voice app's track: one no, a
+    player who never answered, a game the hub doesn't know, an older hub (404) or the hub out of reach. The queue and
+    the video description say which one was used."""
+    import json
+    import shutil
+    import subprocess
+    from pcs_recorder import youtube as Y
+    # the ffmpeg arguments alone: "mic" = game + mic, never the voice app's track
+    for tr in (["game", "discord", "mic"], ["discord", "game", "mic"], ["mic", "discord", "game"]):
+        a = " ".join(Y.game_sound_maps(tr, "mic"))
+        assert "amix=inputs=2" in a and f"[0:a:{tr.index('discord')}]" not in a, (tr, a)
+        assert f"[0:a:{tr.index('game')}]" in a and f"[0:a:{tr.index('mic')}]" in a, (tr, a)
+    assert Y.game_sound_maps(["game", "discord"], "mic") == ["-map", "0:v:0", "-map", "0:a:0?"]      # no mic track
+    assert Y.game_sound_maps(["discord", "mic"], "mic") == ["-map", "0:v:0", "-map", "0:a:1?"]       # no game track
+    only_voice = Y.game_sound_maps(["discord"], "mic")
+    assert "anullsrc" in " ".join(only_voice) and not any(x.startswith("0:a") for x in only_voice)
+    # game keys of the block from the hub's timings: per recording (by file name), every scanned game needs one
+    doc = lambda f, who, gk: {"data": {"gameKey": gk, "uploadedBy": who, "recording": {"file": f, "jumpAt": 1.0}}}
+    rows = [doc("rec-a", "Moe", "g1"), doc("rec-a", "Moe", "g2"), doc("rec-b", "Moe", "g3"), doc("rec-a", "Zed", "z9"),
+            {"data": {"gameKey": "g4"}}, "junk"]
+    assert Y.game_keys(rows, ["rec-a", "rec-b"], [2, 1], "Moe") == ["g1", "g2", "g3"]       # Zed's same-named file: not ours
+    assert Y.game_keys(rows, ["rec-a", "rec-b"], [2, 2], "Moe") is None                     # a game not on the hub yet
+    assert Y.game_keys(rows, ["rec-c"], [0], "Moe") is None and Y.game_keys("bad", ["rec-a"], [1]) is None
+    assert Y.game_keys(rows, ["rec-a", "rec-b"], [2, 0], "Moe") is None                     # a recording without games
+    # the hub's answers
+    yes = lambda gk, *names: {"gameKey": gk, "players": [{"player": n, "record_call": True} for n in names], "all": True}
+    assert Y.comms_allowed([yes("g1", "Moe", "Zed"), yes("g2", "Moe")]) == (True, [])
+    one_no = {"gameKey": "g2", "players": [{"player": "Moe", "record_call": True}, {"player": "Kai", "record_call": False},
+                                           {"player": "Lu", "record_call": None}], "all": False}
+    assert Y.comms_allowed([yes("g1", "Moe"), one_no]) == (False, ["Kai", "Lu"])
+    assert Y.comms_allowed([yes("g1", "Moe"), None]) == (False, [])                          # unknown game
+    # the hub lists every player of the team in that game, both rosters (a sub from the other roster too)
+    team = {"gameKey": "g1", "players": [{"player": "Moe", "record_call": True}, {"player": "Zed", "record_call": True},
+                                          {"player": "Sub2", "record_call": None}], "all": False}
+    assert Y.comms_allowed([team]) == (False, ["Sub2"])
+    assert Y.comms_allowed([{**team, "all": True}]) == (False, ["Sub2"])                     # a listed no wins anyway
+    # squad members expected in the game but without timings: listed as missing (record_call null) -> no
+    gone = {"gameKey": "g1", "players": [{"player": "Moe", "record_call": True},
+                                         {"player": "Kai", "record_call": None, "missing": True}], "all": False}
+    assert Y.comms_allowed([gone]) == (False, ["Kai"])
+    assert Y.comms_allowed([{**gone, "all": True}]) == (False, ["Kai"])
+    assert Y.comms_allowed([{"gameKey": "g1", "players": [{"player": "Moe", "record_call": True, "missing": True}],
+                             "all": True}]) == (False, ["Moe"])                             # missing wins over a yes
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "missing": 1}])[0] is False                # a count of missing ones
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "expected": 3}])[0] is False               # more expected than listed
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "missing": 0, "expected": 1}]) == (True, [])
+    assert Y.comms_allowed([{"gameKey": "g1", "players": [], "all": True}]) == (False, [])   # empty list
+    for bad in ("x", [], {"players": "x", "all": True}, {"players": [None], "all": True},
+                {"players": [{"player": "Moe", "record_call": "yes"}], "all": True}):
+        assert Y.comms_allowed([bad])[0] is False, bad                                      # malformed: a no
+    assert Y.comms_allowed([]) == (False, [])
+    assert Y.comms_allowed([{"gameKey": "g1", "players": [], "all": True}]) == (False, [])   # nobody listed: not a yes
+    assert Y.comms_allowed([{**yes("g1", "Moe"), "all": False}])[0] is False
+    # the uploader: a fake hub (timings + comms consent)
+    folder = TMP / f"ytcomms-{_uniq()}"
+    folder.mkdir()
+    idx = {}
+    for key in ("a", "b"):
+        v = folder / f"rec-{key}.mp4"
+        v.write_bytes(b"x")
+        v.with_suffix(".scan").mkdir()
+        (v.with_suffix(".scan") / (v.stem + ".scan.json")).write_text(json.dumps({"games": [{"map": "WE"}]}))
+        v.with_suffix(".events.json").write_text(json.dumps({"tracks": ["game", "discord", "mic"], "events": []}))
+        idx[key] = retention.Entry(path=str(v), started=time.time() - 3600, status="scanned")
+
+    class Rec:
+        current = None
+    rec = Rec()
+    rec.idx = idx
+    s = settings.Settings(player="Moe", folder=str(folder), yt_enabled=True, yt_wait_eec=False, yt_audio="mix",
+                          comms_consent=True, record_call=True, record_call_asked=True, hub_url="http://hub.test")
+    up = Y.Uploader(s, rec, FakeUI(), lambda: None, lambda: False)
+    hub_rows = [doc("rec-a", "Moe", "g1"), doc("rec-b", "Moe", "g2")]
+    answers = {"g1": (200, yes("g1", "Moe", "Zed")), "g2": (200, yes("g2", "Moe", "Zed"))}
+    asked, down = [], {"on": False}
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self.body = code, body
+
+        def json(self):
+            return self.body
+
+    def get_json(url, path, timeout=None):
+        if down["on"]:
+            raise Y.hub.HubError("down", "network")
+        assert path == "/api/db/timings"
+        return hub_rows
+
+    def request(url, method, path, timeout=None, **kw):
+        if down["on"]:
+            raise Y.hub.HubError("down", "network")
+        asked.append(path)
+        return R(*answers.get(path.split("gameKey=")[1], (404, {"error": "not_found"})))
+    real = (Y.hub.get_json, Y.hub.request, Y.hub.get_key)
+    Y.hub.get_json, Y.hub.request, Y.hub.get_key = get_json, request, lambda: "pcs_test"
+    try:
+        assert up.comms_sound(["a", "b"]) == {"mode": "mix", "missing": []}
+        assert asked == ["/api/comms-consent?gameKey=g1", "/api/comms-consent?gameKey=g2"]
+        answers["g2"] = (200, one_no)                                                  # one no, one never answered
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "players", "missing": ["Kai", "Lu"]}
+        answers["g2"] = (404, {"error": "not_found"})                                  # older hub / not ours
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "hub", "missing": []}
+        answers["g2"] = (200, yes("g2", "Moe"))
+        hub_rows.pop()                                                                 # rec-b's game not on the hub
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "nokey", "missing": []}
+        hub_rows.append(doc("rec-b", "Moe", "g2"))
+        down["on"] = True                                                              # hub out of reach
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "hub", "missing": []}
+        down["on"] = False
+        s.record_call = False                                                          # the uploader's own no
+        n = len(asked)
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "own", "missing": []} and len(asked) == n
+        s.record_call = True
+        assert up.comms_sound(["a", "b"])["mode"] == "mix"
+        # a recording of the block without a known game (failed scan, lobby only): the call can't be checked
+        scan_b = Path(idx["b"].path).with_suffix(".scan") / "rec-b.scan.json"
+        scan_b.write_text(json.dumps({"games": []}))
+        n = len(asked)
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "nogames", "missing": []} and len(asked) == n
+        scan_b.write_text(json.dumps({"games": [{"map": "WE"}]}))
+        # another roster's sub in the game, never answered: the fallback
+        answers["g1"] = (200, {"gameKey": "g1", "all": False, "players": [{"player": "Moe", "record_call": True},
+                                                                            {"player": "Sub2", "record_call": None}]})
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "players", "missing": ["Sub2"]}
+        # a squad member expected in the game without timings (hub lists him as missing), and an empty list
+        answers["g1"] = (200, {"gameKey": "g1", "all": False, "players": [{"player": "Moe", "record_call": True},
+                                                                            {"player": "Kai", "record_call": None,
+                                                                             "missing": True}]})
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "players", "missing": ["Kai"]}
+        answers["g1"] = (200, {"gameKey": "g1", "all": True, "players": []})
+        assert up.comms_sound(["a", "b"]) == {"mode": "mic", "why": "hub", "missing": []}
+        answers["g1"] = (200, yes("g1", "Moe", "Zed"))
+        # the queue shows it, the description says it
+        up.state["a"] = {"keys": ["a", "b"], "status": "done", "sound": {"mode": "mic", "why": "players", "missing": ["Kai"]}}
+        assert [b["sound"] for b in up.queue() if b["id"] == "a"] == [{"mode": "mic", "why": "players", "missing": ["Kai"]}]
+        for audio, words in (("mix", "Sound: game + team comms."), ("mic", "Sound: game + my mic."), ("game", "Sound: game only.")):
+            assert words in Y.describe(s, idx, ["a", "b"], [0.0, 10.0], audio=audio)[1], audio
+        # a whole upload: one no -> the video is built with "mic", the state keeps why
+        answers["g2"] = (200, one_no)
+        built = []
+        real_build = Y.build_video
+        Y.build_video = lambda paths, tracks, audio, out, pieces=None: (built.append(audio), Path(out).write_bytes(b"v"), None)[2]
+        real_dur = Y.duration
+        Y.duration = lambda p: 10.0
+        sent = []
+        up._send = lambda path, title, desc, privacy=None, kind=None: (sent.append(desc), "AbCdEfGhIjK")[1]
+        try:
+            up.state["a"] = {"keys": ["a", "b"]}
+            up._upload_block(["a", "b"])
+        finally:
+            Y.build_video, Y.duration = real_build, real_dur
+        st = up.state["a"]
+        assert st["status"] == "done" and built == ["mic"] and "Sound: game + my mic." in sent[0], (st, built)
+        assert st["sound"] == {"mode": "mic", "why": "players", "missing": ["Kai", "Lu"]}
+    finally:
+        Y.hub.get_json, Y.hub.request, Y.hub.get_key = real
+        Y.STATE_FILE.unlink(missing_ok=True)
+    js = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
+    assert "soundNote(b.sound)" in js and "t('comms: everyone agreed')" in js and "t('your mic only: {why}'" in js
+    assert "Guests in the call the hub can\\'t know about must agree too." in js
+    if shutil.which("ffmpeg") is None:
+        print("  (no ffmpeg: files not built)")
+        return
+    # the real file: game and mic silent, the voice app loud -> "mic" stays silent, "mix" carries the call
+    v = folder / "three.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:d=3",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-f", "lavfi", "-i", "sine=440:d=3",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a", "-map", "2:a",
+                    "-map", "3:a", "-c:v", "mpeg4", "-c:a", "aac", "-t", "3", str(v)], check=True)
+
+    def loud(f):
+        out = subprocess.run(["ffmpeg", "-nostdin", "-i", str(f), "-map", "0:a:0", "-af", "volumedetect", "-f", "null",
+                              "-"], capture_output=True, text=True).stderr
+        return float(out.split("max_volume:")[1].split("dB")[0])
+    out = folder / "yt.mp4"
+    Y.build_video([str(v)], [["game", "discord", "mic"]], "mic", out)
+    assert loud(out) < -80, loud(out)                                              # the call is not in it
+    Y.build_video([str(v)], [["game", "discord", "mic"]], "mix", out)
+    assert loud(out) > -30, loud(out)
 
 
 if __name__ == "__main__":
