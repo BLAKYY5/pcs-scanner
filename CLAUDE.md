@@ -93,6 +93,15 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   encoder test restarts OBS per candidate; only encoders of GPU vendors actually present are tried (otherwise a
   "missing encoder" dialog blocks). AV1 only on RTX 40/50, RX 7000/9000, Arc (judged per vendor). Other capture software running
   (Medal, etc.) can make recording start fail. Sources removed are awaited before being re-created.
+  **Apex start / close flicker** (6 Dec 2026, coach's RX 9070 XT, 360 Hz): the EA anticheat runs r5apex ~3 s at launch,
+  then the game starts again; recording on the process alone made a 3 s recording and our window capture (priority 2 =
+  any window of r5apex, always in the scene) followed every Apex window: black flickers at start and close. Now the
+  recorder starts only when Apex's game window (class `Respawn001`, >= 1024 x 576 or minimised, `games.apex_window`:
+  window class, size and owner only) has been there for `core.WINDOW_STABLE_S` (5 s); the picture source exists only
+  while a game records (`OBS.add_capture` in `ObsAdapter.start`, `remove_capture` after the stop; `prepare` makes the
+  sound sources only) and matches the window by class (priority 0). OBS 31+ reads its window settings from `user.ini`,
+  not `global.ini`: `write_config` sets them in both (`obs.ini_set`, other keys kept). Capture "game" (OBS game
+  capture) puts OBS's graphics hook into Apex: against rule 4.
   **Which chip** (20 Nov 2026, a player's RTX 5070 + Ryzen 7800X3D got AMD's encoder on the CPU's Radeon chip:
   "Wrong adapter", then a slow `fallback-amf`): the order follows the chip OBS draws on, read from OBS's own log
   (`obs.log_adapters`: "Adapter N", "Dedicated VRAM", "Loading up D3D11 on adapter … (N)"), then other cards;
@@ -427,7 +436,12 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   it too. Settings → Games: "Pause heavy work while any game runs" (`game_pause`, on), the games found, Add / Remove
   (`game_exes`, `game_ignore`), "Also count any full-screen program" (`game_fullscreen`, off). Home and Activity show
   "Paused while a game runs (<name>)"; the window goes quiet (`S.game`) as for Apex. Tests replace the detector's reads.
-- **Single instance**: named mutex + a local port to ask the running instance to show its window.
+- **Single instance**: named mutex + a local port (4467) to ask the running instance to show its window. A plain second
+  start (taskbar pin, Start menu, shortcut, the exe) asks it, again every 0.25 s for up to 15 s while the running app
+  is still starting, after passing on its right to come in front (`AllowSetForegroundWindow`); `--background` starts
+  stay silent. The running app shows the form, restores it only if minimized, brings it in front (`bring_to_front`:
+  Windows refused it for a request from another process, so up to 1.13.1 a taskbar click seemed to do nothing)
+  and wakes the web view (`_seen`). A request before the window exists makes it open visible.
 - **Hotkeys**: `RegisterHotKey`, only while recording. Letters/digits need a modifier; F-keys, numpad and a few
   others may be used alone (controller players). Sounds (`pcs_recorder/chimes.py`, coach 6 Dec 2026: "less aggressive
   on the ears"): two soft sine notes made in code (mark up A5 -> E6, unmuted up D5 -> G5, muted down G5 -> C5), ~0.17 s,
@@ -706,8 +720,8 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   top (`view_top`: rows of the top band x 4/3, same as the ring clock and kill feed). The game draws that HUD at its
   4:3 render size, so text is softer: `Legends43` (own name: little colour left, `MINE` 5), `Banner43` (white cut 190,
   70 cells), `SquadsLeft43` (white cut 200; each digit must also be read the same by the grey own-stats test, font 'B'),
-  `OwnStats43` (lower ink cut, plate rows further out, the table's shapes softened (`_soften`), the damage and knocks
-  icons joined from their pieces; `read` also gives `_seen` = numbers whose place was found: a game total is refused
+  `OwnStats43` (lower ink cut, plate rows further out, the table's shapes softened (`_soften`), the damage and team
+  assists ('knocks') icons joined from their pieces; `read` also gives `_seen` = numbers whose place was found: a game total is refused
   when its number was seen but not read twice after its last read). Layout known (`mode`, or votes for stretched) =
   stretched view only; while nothing is known in a chunk (votes tied) both views are read and the select read whose
   named slots score higher wins (the 16:9 reader "reads" a stretched roster with slots misplaced); a stretched banner
@@ -716,26 +730,29 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   on the coach's PC): per keyframe never a wrong number for own stats (2 recordings, ~2,400 keyframes), squads 1 wrong
   read (a higher count, ignored by the timeline). Not done: 16:10 (1728 x 1080) stretched, the RP panel / RP lines,
   minimap, squad cards, bars and heals (bottom band) on stretched recordings.
-- **Own stats**: `pcs_hud.OwnStats` reads the recording player's kills, assists, knocks and damage from the strip under
-  the squads counter. Nothing there is at a fixed place (plates come and go, the group shifts left as numbers grow,
-  pubs has no knocks plate and smaller kills / assists digits): the strip is cut into white shapes (brighter than the
+- **Own stats**: `pcs_hud.OwnStats` reads the recording player's kills, assists, team assists (reader key `knocks`:
+  legacy name) and damage from the strip under the squads counter. Nothing there is at a fixed place (plates come and
+  go, the group shifts left as numbers grow, pubs has no team assists plate and smaller kills / assists digits): the strip is cut into white shapes (brighter than the
   plate behind them) and dark shapes on bright plates, and each number is found next to its icon (damage digits end at
   x = 2336). Digits are compared as grey 12 x 18 cells, each at its own contrast, with the shapes in `pcs_banner.json`
-  (`strip`: per size 'S' 17 px, 'B' 22 px, 'K' knocks; 'X' = not a digit); a doubtful digit = no number. Kills need
+  (`strip`: per size 'S' 17 px, 'B' 22 px, 'K' team assists (legacy letter); 'X' = not a digit); a doubtful digit = no number. Kills need
   the skull icon left of them. For about 2 s after a number changes the strip flashes red (icons red / pink, digits
   still white): `OwnStatsRed` reads it again with the icons cut on the red channel, only when no damage was found and
   the damage icon's place is red (`flash()`); 357 more keyframes read on 5 recordings, none inconsistent, a change
   read ~1 s earlier on average (kills 19 of 48 changes), per-game totals unchanged (21 Nov 2026). The third number
-  ('knocks', Ranked only: pubs and scrims show no such plate) is not the player's knocks: it is Ranked
-  "participation", the squad's kills the player took part in without the kill or an assist (by eye on the 17 / 18 Nov
-  Ranked recordings, 20 Nov 2026; name agreed by the coach 21 Nov 2026); `own.participation` (+ `At`, `LastRead`) has
-  the same value, `knocks` stays for the contract, the review shows it as "Participation". `games[].own` (+ `damageReads` = [[t, value], ...]: the damage reads as change points plus the last read, for the
+  ('knocks', Ranked only: pubs and scrims show no such plate) is not the player's knocks: it is Ranked **team
+  assists**, the kills the player's squad made that he did not take part in (no kill, no assist from him) (coach,
+  15 Dec 2026, while labelling; it never moved on his own knocks on the 17 / 18 Nov Ranked recordings). The player's
+  real knocks show only at the very end of a game, on the "stat recap" / credits screen (not read yet: backlog).
+  `own.teamAssists` (+ `teamAssistsAt`, `teamAssistsLastRead`) has the value; `own.knocks` (legacy name: this is team
+  assists) and `own.participation` (the name used 21 Nov - 15 Dec 2026) keep the same value for the contract. The
+  review shows it as "Team assists" ("Assists d'équipe"); never use `own.knocks` as knocks. `games[].own` (+ `damageReads` = [[t, value], ...]: the damage reads as change points plus the last read, for the
   hub's damage per life, decision 35) = for each number the value of the last two reads of the game, which must
   agree (+ `...At`, `...LastRead`); none when values read twice went down, or when the number stopped being read
   > 10 s before the strip did. Damage often grows in the last second of a game (final fight), read once: by the
   coach's decision (16 Nov 2026) that last read counts when it is above every earlier read of the game and at most
   `SINGLE_JUMP` (250) above the read before it (largest real rise between two reads seen: 178); then
-  `damageSingleRead` is true. Kills, assists and knocks keep the two-read rule (no last-second single reads to check
+  `damageSingleRead` is true. Kills, assists and team assists keep the two-read rule (no last-second single reads to check
   the rule on). Reads taken while spectating are dropped. Check set (dev and held-out games): no wrong read; damage
   totals right in 15 of 15 games (5 rest on a single read). A misread units or tens digit that comes out higher
   would still pass the single-read rule: it relies on the digit test (no misread seen in ~9,000 reads).
@@ -892,8 +909,8 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   player's current values, `pcs_server.regroup_highlights`): a chain = own knocks / kills each within 8 s; 3+ enemies =
   multi, 2 enemies whose first takedowns are within 5 s = double, 3 own kills in a chain = wipe, 2 enemies while no
   teammate card is alive in a fight that ends won = clutch. Every takedown needs two sources: a kill-feed line in the
-  player's own colour (legend select `self`), the kills number on the strip (only kills: in Ranked the third number rose
-  when teammates knocked enemies the player had hit, so it is not his knocks), the damage number rising, a fight.
+  player's own colour (legend select `self`), the kills number on the strip (only kills: in Ranked the third number is
+  team assists, squad kills without the player, never his knocks), the damage number rising, a fight.
   The kills plate flashes red ~2 s after a change and is not read then: steps are placed inside that gap. A knock and a
   kill of ours within 5 s are one enemy; one line captured again (same event and weapon within 10 s) counts once,
   unless it came in above where the earlier line already was at that moment, same capture included (lines never move
@@ -1073,7 +1090,7 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   then down to 1440 x 1080 and up again), all-intra H.264 with the same times and the game audio. HUD readers only:
   the full map and drop screen are not rebuilt the way the game draws them. Game footage: never in the repo.
 - **Check set** (`tools/check_set.py score <file.json>`): truths read by eye at given times (squads left, kills,
-  assists, knocks, damage, legends, mode, map), scored against the readers on the region cache: per field, truths /
+  assists, knocks = team assists (legacy field name; `teamAssists` scores the same read), damage, legends, mode, map), scored against the readers on the region cache: per field, truths /
   read / correct at the nearest keyframe and within 3 s, misses listed. Format in the module and
   `tools/checkset_example.json`; the real set references private recordings and lives in the handoff folder.
   Build a new reader against it, and add a truth only when the value was read on an extracted frame. Truths carry a
