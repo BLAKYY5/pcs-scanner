@@ -38,8 +38,13 @@ function bitrateTip(r) {
   const d = r && r.bitrateDefault ? r.bitrateDefault : 12, av1 = !!(r && r.encoder && /av1/i.test(r.encoder));
   const enc = r && r.encoder ? (av1 ? 'AV1' : 'HEVC / H.264') : '';
   return (enc ? t('{d} is recommended for your encoder ({enc}): AV1 10, HEVC / H.264 12.', {d, enc}) : t('{d} is recommended: AV1 10, HEVC / H.264 12.', {d})) +
-    (r && r.bitrateAuto === false ? ' ' + t('You picked your own value; drag to {d} to follow the recommendation again.', {d}) : '');
+    (r && r.bitrateAuto === false ? ' ' + t('You picked your own value; drag to {d} to follow the recommendation again.', {d}) : '') +
+    (r && r.cqMbps ? ' ' + t('On {d}, your NVIDIA card records in constant quality (up to 24 Mb/s): busy fights get more, menus less.', {d}) : '');
 }
+// NVIDIA HEVC / H.264 on the automatic setting record in capped constant quality (coach, 16 Dec 2026).
+// Home shows what records now (constantQuality); the slider shows what its value would record (cqMbps + default).
+const qualityShown = (r, mbps, now) => r && (now ? r.constantQuality : r.cqMbps && +mbps === +r.bitrateDefault) ?
+  {label: t('Constant quality'), gb: gbHour(r.cqMbps)} : {label: mbps + ' Mb/s', gb: gbHour(mbps)};
 function gbHour(mbps) {
   const r = S && S.recorder, audio = r && r.audioKbps != null ? r.audioKbps : 160;
   return ((+mbps * 1000 + audio) * 3600 / 8 / 1e6).toFixed(1);
@@ -390,7 +395,7 @@ function renderHome(prev, force) {
       <div class="kpi"><span>${t('Recordings')}</span><b>${r ? r.count : LIB.length}</b><small>${r ? t('kept {n} days', {n: r.settings.keep_days}) : '—'}</small></div>
       <div class="kpi"><span>${t('Storage used')}</span><b>${r ? fmtGB(used) : '—'}</b><small>${r ? t('of {n} GB', {n: r.settings.max_gb}) : '—'}</small>
         <div class="meter ${pct > 90 ? 'full' : pct > 70 ? 'warn' : ''}"><i style="width:${pct.toFixed(1)}%"></i></div></div>
-      <div class="kpi"><span>${t('Quality')}</span><b>${r ? r.settings.bitrate_mbps + ' Mb/s' : '—'}</b><small>${r ? t('≈ {n} GB per hour', {n: gbHour(r.settings.bitrate_mbps)}) : ''}</small></div>
+      <div class="kpi"><span>${t('Quality')}</span><b>${r ? qualityShown(r, r.settings.bitrate_mbps, true).label : '—'}</b><small>${r ? t('≈ {n} GB per hour', {n: qualityShown(r, r.settings.bitrate_mbps, true).gb}) : ''}</small></div>
       ${hubSet() ? `<div class="kpi"><span>${t('Results')}</span><b style="font-size:22px;line-height:1.6"><span class="pill ${S.hub && S.hub.refused ? 'bad' : 'good'}" style="font-size:13px">${S.hub && S.hub.refused ? t('Key refused') : t('Team hub')}</span></b>
         <small>${t('Sent to the team hub')}</small></div>` : `<div class="kpi"><span>${t('Results')}</span><b style="font-size:22px;line-height:1.6"><span class="pill warn" style="font-size:13px">${t('No team hub yet')}</span></b>
         <small>${t('Kept on this PC until you join the hub')}</small></div>`}
@@ -1833,7 +1838,7 @@ function renderSettings() {
     <section class="card section"><h2>${t('Updates')}</h2>
       ${switchHTML('f-experimental_updates', !!S.experimentalUpdates, t('Experimental updates'), t('Get test versions early. They can be unstable.'))}</section>`;
   const q = $('#f-bitrate_mbps');
-  const qh = () => { if (!q) return; $('#q-val').textContent = q.value + ' Mb/s'; $('#q-hint').textContent = t('≈ {n} GB per hour', {n: gbHour(q.value)}); };
+  const qh = () => { if (!q) return; const v = qualityShown(r, q.value); $('#q-val').textContent = v.label; $('#q-hint').textContent = t('≈ {n} GB per hour', {n: v.gb}); };
   if (q) { q.oninput = qh; qh(); }
   $('#f-results').onclick = () => api('/api/open', {what: 'results'});
   const fl = $('#f-obslogs'); if (fl) fl.onclick = () => api('/api/open', {what: 'obslogs'});

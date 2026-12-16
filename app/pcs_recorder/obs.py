@@ -19,7 +19,7 @@ from pathlib import Path
 
 import secrets
 
-from .settings import APP_DIR, Settings, save, valid_exe
+from .settings import APP_DIR, NV_CQ_CAP_MBPS, Settings, save, valid_exe
 
 log = logging.getLogger("recorder.obs")
 OBS_ROOT = APP_DIR / "obs"
@@ -319,15 +319,22 @@ def rec_tracks(s: Settings) -> int:
     return (1 << max(1, len(s.tracks()))) - 1
 
 
-def encoder_settings(encoder: str, mbps: int) -> dict:
+def encoder_settings(encoder: str, mbps: int, cq: int | None = None) -> dict:
     """CBR (predictable file sizes for the folder limit), keyframe every second (the scanner seeks on keyframes),
-    and a quality preset in each vendor's own words (a preset name another vendor uses can stop the encoder)."""
+    and a quality preset in each vendor's own words (a preset name another vendor uses can stop the encoder).
+    `cq` (NVIDIA only, Settings.cq_for): constant quality capped at NV_CQ_CAP_MBPS instead of CBR. OBS 31+'s NVENC
+    plugin (obs-nvenc, also behind the legacy jim_* ids) has rate control "CQVBR" with the level in "target_quality"
+    and the cap in "max_bitrate". Older OBS (jim-nvenc in obs-ffmpeg) treats an unknown rate control as CBR at
+    "bitrate", so `bitrate` stays the fixed-bitrate value as the fallback there."""
     kbps = mbps * 1000
     base = {"rate_control": "CBR", "bitrate": kbps, "keyint_sec": 1}
     if "amf" in encoder:
         return base | {"preset": "quality", "max_bitrate": kbps, "buffer_size": kbps, "bf": 0}
     if "nvenc" in encoder:
-        return base | {"preset2": "p5", "tune": "hq", "multipass": "qres", "bf": 0}
+        nv = base | {"preset2": "p5", "tune": "hq", "multipass": "qres", "bf": 0}
+        if cq:
+            nv |= {"rate_control": "CQVBR", "target_quality": int(cq), "max_bitrate": NV_CQ_CAP_MBPS * 1000}
+        return nv
     if "qsv" in encoder:
         return base | {"target_usage": "TU4", "bframes": 0}
     return base
@@ -367,7 +374,9 @@ def write_config(s: Settings, encoder: str, width: int, height: int) -> None:
         "FPSType=1", "FPSInt=60", "AutoRemux=true", ""]), encoding="utf-8")
     # constant bitrate (predictable file sizes for the folder limit), keyframe every second
     # (the scanner seeks on keyframes). CBR and these keys are understood by AMD, NVIDIA and Intel encoders.
-    (prof / "recordEncoder.json").write_text(json.dumps(encoder_settings(encoder, s.mbps_for(encoder))))
+    # NVIDIA HEVC / H.264 on the automatic setting: capped constant quality (encoder_settings).
+    (prof / "recordEncoder.json").write_text(json.dumps(
+        encoder_settings(encoder, s.mbps_for(encoder), s.cq_for(encoder))))
     gl = CONFIG / "global.ini"
     gl.write_text("\n".join([
         "[General]", "FirstRun=true", "EnableAutoUpdates=false", "",
@@ -497,6 +506,9 @@ def config_signature(s: Settings) -> str:
     sig = f"{s.encoder}|{s.mbps_for(s.encoder)}|{s.folder}|{','.join(s.tracks())}|{s.mic_device}"
     if s.voice_app != "discord":
         sig += "|voice=" + "+".join(s.voice_exes())
+    cq = s.cq_for(s.encoder)                   # only NVIDIA HEVC / H.264: other PCs keep the same signature
+    if cq:
+        sig += f"|cq={cq}"
     return sig
 
 

@@ -349,13 +349,23 @@ def test_bitrate_setting_per_encoder():
         a.s.clamp()
         code, state, _ = call(srv, "/api/state")
         assert state["recorder"]["settings"]["bitrate_mbps"] == 15 and state["recorder"]["bitrateDefault"] == 12
-        call(srv, "/api/settings", {"bitrate_mbps": 12})    # back to the recommendation: automatic again
+        # NVIDIA HEVC with a hand-picked bitrate: fixed bitrate, but the slider knows 12 means constant quality
+        assert state["recorder"]["constantQuality"] is False and state["recorder"]["cqMbps"] == 17
+        code, state, _ = call(srv, "/api/settings", {"bitrate_mbps": 12})   # back to the recommendation: automatic
         assert a.s.bitrate_auto and a.s.bitrate_mbps == 12
+        r = state["recorder"]
+        assert r["constantQuality"] is True and r["cqMbps"] == 17 and 7 < r["gbPerHour"] < 8, r   # ~7.7 GB/h, not 5.4
+        assert r["audioKbps"] == 160, r                     # the audio share stays the audio tracks only
+        a.s.encoder = "obs_nvenc_av1_tex"                   # AV1 (not on the NVENC ladder test): fixed bitrate
+        a.s.clamp()
+        code, state, _ = call(srv, "/api/state")
+        assert state["recorder"]["constantQuality"] is False and state["recorder"]["cqMbps"] is None
     finally:
         srv.stop()
         st.save = st_save
     js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
     assert "bitrateTip(r)" in js and "AV1 10, HEVC / H.264 12" in js and "12 is recommended." not in js
+    assert "qualityShown(r, q.value)" in js and "qualityShown(r, r.settings.bitrate_mbps, true)" in js
 
 
 NUMBER_FIELDS = ("keep_days", "max_gb", "bitrate_mbps", "scan_delay_s", "yt_gap_min", "night_from", "night_to",

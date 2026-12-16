@@ -981,9 +981,11 @@ class Backend:
         a = self.auto
         rec = None
         if a:
-            from pcs_recorder.settings import default_mbps
+            from pcs_recorder.settings import NV_CQ_AVG_MBPS, default_mbps, nv_codec
             used, n = a.rec.usage()
             s = a.s
+            cq = s.cq_for(s.encoder) if hasattr(s, "cq_for") else None
+            video_mbps = s.video_mbps() if hasattr(s, "video_mbps") else s.bitrate_mbps
             rec = {"enabled": s.enabled, "status": a.rec.status, "recording": a.rec.current is not None,
                    "scanning": a.rec.scan_proc is not None, "waiting": len(a.rec.queue),
                    "used": used, "count": n,
@@ -993,7 +995,10 @@ class Backend:
                    "settingUp": bool(getattr(a, "_setting_up", False)),   # first-time setup (OBS + encoder test)
                    "check": self.rec_check(),            # the recording check (Home, setup)
                    # the audio tracks' share of gb_per_hour, so the Quality slider shows the same figure as Home
-                   "audioKbps": max(0, round(s.gb_per_hour * 8e6 / 3600 - s.bitrate_mbps * 1000))}
+                   "audioKbps": max(0, round(s.gb_per_hour * 8e6 / 3600 - video_mbps * 1000)),
+                   # NVIDIA HEVC / H.264: capped constant quality while the bitrate is automatic (constantQuality),
+                   # cqMbps = its average Mbit/s on this encoder (None = this encoder always uses a fixed bitrate)
+                   "constantQuality": bool(cq), "cqMbps": NV_CQ_AVG_MBPS.get(nv_codec(s.encoder) or "")}
         up = getattr(a.rec, "youtube", None) if a else None
         return {"version": core.BUILD.get("version"), "player": core.SETTINGS.get("player", ""), "language": i18n.language(),
                 "apex": self.apex_now(),                   # the window polls less often while the game runs
