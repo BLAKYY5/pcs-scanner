@@ -169,6 +169,8 @@ def test_recording_date_and_game_data_for_review():
             "ammoSummary": {"reads": 300, "healReads": 290, "fightsChecked": 2, "lowAmmoFights": 1, "outOfHeals": 1,
                             "outOfHealsSeconds": 50.0},
             "ammoTimeline": {"cols": ["t", "slot", "mag", "reserve"], "rows": [[600.0, 1, 28, 200]]},
+            "recap": {"t": 955.0, "reads": 3, "fields": {"kills": 3, "assists": 1, "knocks": 4, "damage": 812, "survival": 412},
+                      "mates": [{}, {}], "banner": "eliminated"},
             "samples": [[550.0, -1, None, False, 1.0, 2.0, 3.0, 0.0, False, False]]}
     old = {"map": "WE", "tStart": 10.0, "drop": {"spots": [], "err": 0}}              # a scan from before 1.10.8
     for v, games, rs in ((named, [game, old], "2026-11-07T21:42:00"), (by_scan, [old], "2026-11-03T22:17:00"), (bare, [old], None)):
@@ -214,6 +216,9 @@ def test_recording_date_and_game_data_for_review():
         assert o["ammoEvents"] is None
         assert "'Fight started low on ammo'" in js and "'Out of heals'" in js and "Low-ammo fights" in js
         assert o["select"] is None and o["own"] is None and o["squadsLeft"] is None   # old scans: fields just missing
+        # end-of-game summary (pcs_recap): passed whole, its real knocks next to kills / assists; none on older scans
+        assert "recap" in pcs_server.GAME_FIELDS
+        assert g["recap"]["fields"]["knocks"] == 4 and g["recap"]["fields"]["kills"] == 3 and o["recap"] is None
         assert o["drop"]["spots"] == []
         # a missing file: the player can say so (404), not "format not supported"
         vid = lib[named.name]["id"]
@@ -255,7 +260,15 @@ def test_review_page_texts():
     # the Ranked strip's third number: "Team assists" (coach, 15 Dec 2026), only when the scan has it (pubs and scrims
     # show no such plate); older scans carry it as 'participation' or only as 'knocks' (legacy name)
     assert "['teamAssists', 'participation', 'knocks'].find(k => own[k] != null)" in js
-    assert "t('Team assists')" in js and "t('Participation')" not in js and "t('Knocks')" not in js
+    assert "t('Team assists')" in js and "t('Participation')" not in js
+    # real knocks: only from the end-of-game summary (recap.fields.knocks), never the strip's legacy 'knocks' (team
+    # assists); no summary read = no Knocks column at all (never a "0")
+    assert js.count("t('Knocks')") == 1
+    assert "if (rc.knocks != null) stats.push(cell(rc.knocks, t('Knocks'), t('Your knocks, from the end-of-game summary')))" in js
+    assert "const rc = (g.recap && g.recap.fields) || {};" in js
+    # kills / assists / damage: the summary's number when read, else the strip's; the strip's own value in the tooltip
+    assert "rc[k] != null" in js and "t('From the end-of-game summary (read during the game: {n})', {n: o[k]})" in js
+    assert "cell(o[ta], t('Team assists')" in js
     # legends: the scanner's keys are internal names; the review shows the public ones (nova = Horizon, overdrive = Axle)
     assert "nova: 'Horizon'" in js and "overdrive: 'Axle'" in js and "madmaggie: 'Mad Maggie'" in js
 
