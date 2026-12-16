@@ -1324,5 +1324,6 @@
  "Talk paused: connection to the hub lost": "Talk paused: connection to the hub lost",
  "Updates": "Updates",
  "Experimental updates": "Experimental updates",
- "Get test versions early. They can be unstable.": "Get test versions early. They can be unstable."
+ "Get test versions early. They can be unstable.": "Get test versions early. They can be unstable.",
+ "Click: watch from {n} s before": "Click: watch from {n} s before"
 }
