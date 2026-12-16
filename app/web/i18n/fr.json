@@ -1326,5 +1326,6 @@
  "Talk paused: connection to the hub lost": "Commentaire en pause : connexion au hub perdue",
  "Updates": "Mises à jour",
  "Experimental updates": "Mises à jour expérimentales",
- "Get test versions early. They can be unstable.": "Reçois les versions de test en avance. Elles peuvent être instables."
+ "Get test versions early. They can be unstable.": "Reçois les versions de test en avance. Elles peuvent être instables.",
+ "Click: watch from {n} s before": "Clic : voir à partir de {n} s avant"
 }

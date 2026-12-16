@@ -921,7 +921,8 @@ async function renderReview(id) {
   const tAt = e => { const r = $('#laneG').getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * dur(); };
   tl.addEventListener('mousemove', e => { const h = $('#hoverT'); h.hidden = false; h.textContent = fmtT(tAt(e)); h.style.left = (tAt(e) / dur() * 100) + '%'; });
   tl.addEventListener('mouseleave', () => $('#hoverT').hidden = true);
-  tl.addEventListener('click', e => { const t = e.target.dataset && e.target.dataset.t; seek(t != null ? +t : tAt(e)); });
+  tl.addEventListener('click', e => { const ds = e.target.dataset || {}, t = ds.seek ?? ds.t; seek(t != null ? +t : tAt(e)); });   // seek: a highlight's lead-in
+  followList($('#rvBody'));
   drawTimeline(); drawSide();
   loadLevels(d.id);
   $('#rvFull').onclick = fullScreen;
@@ -1035,7 +1036,7 @@ function drawTimeline() {
     `<div class="tick knock" data-t="${e.t}" style="left:${pct(e.t)}" title="${fmtT(e.t)} · ${esc(e.title)} · ${esc(e.sub)}"></div>`).join('') +
     // highlights (pcs_highlights): a gold star at the start of each key play
     hlList(RV.d).map(h =>
-    `<button class="mk hl" data-t="${h.t0}" style="left:${pct(h.t0)}" title="${fmtT(h.t0)} · ${esc(hlTitle(h))} · ${esc(hlSub(h))}">★</button>`).join('');
+    `<button class="mk hl" data-t="${h.t0}" data-seek="${hlSeekT(h)}" style="left:${pct(h.t0)}" title="${fmtT(h.t0)} · ${esc(hlTitle(h))} · ${esc(hlSub(h))} · ${esc(t('Click: watch from {n} s before', {n: HL_LEAD}))}">★</button>`).join('');
   const lc = $('#laneC');
   if (lc) lc.innerHTML = '<span class="lane-label">' + t('Your comms (text)') + '</span>' + commsOf(RV.d).map(c =>
     `<div class="tick comms" data-t="${c.start}" style="left:${pct(c.start)};width:${pct(Math.max(0.6, c.end - c.start))}" title="${fmtT(c.start)} · ${esc(c.text)}"></div>`).join('');
@@ -1087,7 +1088,7 @@ function drawSide() {
   } else {
     body.innerHTML = (d.games || []).map((g, i) => dropHTML(g, i)).join('') || '<div class="empty">' + t('No drop map found.') + '</div>';
   }
-  $$('[data-t]', body).forEach(el => el.onclick = () => seek(+el.dataset.t));
+  $$('[data-t]', body).forEach(el => el.onclick = () => seek(+(el.dataset.seek ?? el.dataset.t)));   // seek: a highlight's lead-in
   $$('[data-hlclip]', body).forEach(el => el.onclick = e => { e.stopPropagation(); hlClip(+el.dataset.hlclip); });
   onTime(true);
 }
@@ -1095,6 +1096,15 @@ function drawSide() {
    best first. Each: kind, enemies taken down, the gaps between them, the score; "Clip it" opens the clip bar from
    HL_BEFORE s before the first takedown to HL_AFTER s after the last. */
 const HL_BEFORE = 5, HL_AFTER = 3;
+/* A click on a highlight (Events row or gold star) goes HL_LEAD s before it, so the play is seen building up
+   (coach, 16 Dec 2026: the highlight's time is its first takedown, so the click landed after the action began).
+   Never before the recording or the game's start (legend select / drop). Other events keep their own time. */
+const HL_LEAD = 30;
+function hlSeekT(h) {
+  const g = ((RV && RV.d.games) || [])[h.g], start = g ? gameStart(g) : 0;
+  const floor = Math.min(h.t0, Math.max(0, isFinite(start) ? start : 0));
+  return Math.max(floor, h.t0 - HL_LEAD);
+}
 const HL_KIND = {multi: () => t('Multi-kill'), double: () => t('Quick double'), wipe: () => t('Squad wipe'), clutch: () => t('Clutch')};
 function hlList(d) {
   const out = [];
@@ -1118,7 +1128,7 @@ function hlHTML(d) {
   if (!L.length) return '';
   const many = (d.games || []).length > 1;
   return `<div class="gamehead hlhead">${t('Highlights ({n})', {n: L.length})}</div>` + L.map((h, i) =>
-    `<div class="ev hl" data-t="${h.t0}"><time>${fmtT(h.t0)}</time><i class="hlstar">★</i><span><b>${esc(hlTitle(h))}</b><small>${many ? t('Game {n}', {n: h.g + 1}) + ' · ' : ''}${esc(hlSub(h))}</small></span>` +
+    `<div class="ev hl" data-t="${h.t0}" data-seek="${hlSeekT(h)}" title="${esc(t('Click: watch from {n} s before', {n: HL_LEAD}))}"><time>${fmtT(h.t0)}</time><i class="hlstar">★</i><span><b>${esc(hlTitle(h))}</b><small>${many ? t('Game {n}', {n: h.g + 1}) + ' · ' : ''}${esc(hlSub(h))}</small></span>` +
     (window.clipOpenRange ? `<button class="btn small" data-hlclip="${i}" title="${t('Clip from {a} s before to {b} s after', {a: HL_BEFORE, b: HL_AFTER})}">${t('Clip it')}</button>` : '') + '</div>').join('');
 }
 function hlClip(i) {
@@ -1147,12 +1157,26 @@ function dropHTML(g, i) {
     <div class="faint" style="font-size:12px;margin-top:4px">${t('Positions on the map as shown on the drop screen. Red = your squad.')}</div>
     <div class="pois">${rows.map(([k, v]) => `<div class="${v.ours ? 'ours' : ''}"><span${v.tip !== k ? ` title="${esc(v.tip)}"` : ''}>${esc(k)}${v.ours ? ' · ' + t('you') : ''}</span><span class="mono">${v.n > 1 ? t('{n} squads', {n: v.n}) : t('1 squad')}</span></div>`).join('')}</div>`;
 }
-/* scroll a list box so a row in it shows, never the page around it (the page moves only when the player scrolls) */
+/* scroll a list box so a row in it shows, never the page around it (the page moves only when the player scrolls).
+   Only a real scroll box: one that shows something and holds more than it shows. */
 function keepInBox(box, el) {
+  if (box.clientHeight < 40 || box.scrollHeight <= box.clientHeight + 1) return;
   const b = box.getBoundingClientRect(), r = el.getBoundingClientRect();
   if (r.top < b.top) box.scrollTop -= b.top - r.top;
   else if (r.bottom > b.bottom) box.scrollTop += Math.min(r.bottom - b.bottom, r.top - b.top);
 }
+/* The Events list follows the video only while the player leaves it alone: scrolling it by hand (wheel, touch, the
+   scrollbar, keys in the list) pauses the following for FOLLOW_PAUSE_MS (coach, 16 Dec 2026). */
+const FOLLOW_PAUSE_MS = 10000;
+function followList(box) {
+  if (!box) return;
+  const mine = () => { if (RV) RV.listScrolledAt = Date.now(); };
+  box.addEventListener('wheel', mine, {passive: true});
+  box.addEventListener('touchmove', mine, {passive: true});
+  box.addEventListener('keydown', mine);
+  box.addEventListener('pointerdown', e => { if (e.offsetX > box.clientWidth) mine(); });   // on the scrollbar
+}
+function listFollows() { return !RV || !RV.listScrolledAt || Date.now() - RV.listScrolledAt > FOLLOW_PAUSE_MS; }
 function onTime(force) {
   const v = $('#vid'); if (!v || !RV) return;
   const t = v.currentTime;
@@ -1167,7 +1191,7 @@ function onTime(force) {
     $$('.now', body).forEach(el => el.classList.remove('now'));
     // follow the list inside its own box only: moving the row into view the usual way moved the whole page too
     // (coach, 15 Dec 2026: the page kept scrolling down by itself while a recording played, outside full screen)
-    if (best) { best.classList.add('now'); if (!v.paused) keepInBox(body, best); }
+    if (best) { best.classList.add('now'); if (!v.paused && listFollows()) keepInBox(body, best); }
     onTime.last = best;
   }
 }

@@ -3830,8 +3830,8 @@ def test_highlight_settings_and_scan_rules():
 
 def test_review_highlights_list_star_and_clip():
     """The review page gets the scan's highlights regrouped with the player's rules; the Events tab lists them best
-    first above the events, a gold star marks each on the kill feed lane, a click seeks there, and Clip it opens the
-    clip bar from 5 s before to 3 s after. Older scans: nothing."""
+    first above the events, a gold star marks each on the kill feed lane, a click seeks 30 s before it (never before the
+    game's start; coach, 16 Dec 2026), and Clip it opens the clip bar from 5 s before to 3 s after. Older scans: nothing."""
     import pcs_highlights
     from pcs_recorder import settings as st
     game = dict(RESPAWN_GAME, takedowns=HL_TAKEDOWNS, lastAlive=[], fights=[],
@@ -3872,13 +3872,14 @@ def test_review_highlights_list_star_and_clip():
             assert rows == ["Squad wipe · 3 enemies", "Quick double · 2 enemies"], rows
             assert page.js("document.querySelector('#rvBody .hlhead').textContent") == "Highlights (2)"
             assert page.js("[...document.querySelectorAll('#laneF .mk.hl')].map(x => +x.dataset.t)") == [600, 300]
+            assert page.js("[...document.querySelectorAll('#laneF .mk.hl')].map(x => +x.dataset.seek)") == [570, 270]
             assert "highlights" in page.js("document.querySelector('#laneF .lane-label').textContent")
             page.js("window.__seeks = []; window.seek = t => __seeks.push(t); 1")
             page.js("document.querySelectorAll('#rvBody .ev.hl')[1].click(); document.querySelector('#laneF .mk.hl[data-t=\"600\"]').click(); 1")
-            assert page.js("__seeks") == [300, 600], page.js("__seeks")
+            assert page.js("__seeks") == [270, 570], page.js("__seeks")     # 30 s before: the play building up
             page.js("document.querySelector('#rvBody [data-hlclip=\"1\"]').click(); 1")
             assert page.js("CLIP.open") is True and page.js("[CLIP.a, CLIP.b]") == [295, 311], page.js("[CLIP.a, CLIP.b]")
-            assert page.js("__seeks") == [300, 600]                          # Clip it does not seek like the row
+            assert page.js("__seeks") == [270, 570]                          # Clip it does not seek like the row
         finally:
             page.close()
     finally:
@@ -7149,6 +7150,38 @@ def test_review_never_scrolls_the_page_by_itself():
     i = js.index("async function poll()")
     body = js[i:js.index("\n}\n", i)]
     assert "renderReview" not in body and "scroll" not in body.lower()
+
+
+def test_review_list_follow_pauses_and_highlight_lead():
+    """The Events list follows the video inside its own box only, only when that box really scrolls, and not for
+    10 s after the player scrolled it himself (coach, 16 Dec 2026: the page kept going down while a recording played).
+    A highlight's click (Events row, gold star on the lane) seeks 30 s before it, not before the game's start; other
+    events and marks keep their own time."""
+    web = Path(__file__).resolve().parent.parent / "app" / "web"
+    js = (web / "app.js").read_text(encoding="utf-8")
+    fn = lambda name: js[js.index(name):js.index("\n}\n", js.index(name))]
+    assert "scrollIntoView" not in js and "scrollIntoView" not in (web / "review-extras.js").read_text(encoding="utf-8")
+    assert "box.scrollHeight <= box.clientHeight + 1) return" in fn("function keepInBox(box, el)")
+    assert "if (!v.paused && listFollows()) keepInBox(body, best)" in fn("function onTime(force)")
+    assert "const FOLLOW_PAUSE_MS = 10000;" in js
+    follow = fn("function followList(box)")
+    for ev in ("'wheel'", "'touchmove'", "'keydown'", "'pointerdown'"):
+        assert ev in follow, ev
+    assert "Date.now() - RV.listScrolledAt > FOLLOW_PAUSE_MS" in js
+    assert "followList($('#rvBody'));" in fn("async function renderReview(id)")
+    # highlights: 30 s lead, clamped to the game's start and 0; rows and stars carry it, the clicks use it
+    assert "const HL_LEAD = 30;" in js
+    lead = fn("function hlSeekT(h)")
+    assert "gameStart(g)" in lead and "h.t0 - HL_LEAD" in lead and "Math.max(0," in lead
+    assert 'class="ev hl" data-t="${h.t0}" data-seek="${hlSeekT(h)}"' in js
+    assert 'class="mk hl" data-t="${h.t0}" data-seek="${hlSeekT(h)}"' in js
+    assert js.count("data-seek=") == 2                               # highlights only
+    assert "seek(+(el.dataset.seek ?? el.dataset.t))" in fn("function drawSide()")
+    assert "t = ds.seek ?? ds.t; seek(" in js                        # the timeline's click
+    assert "clipOpenRange(h.t0 - HL_BEFORE, h.t1 + HL_AFTER)" in js  # Clip it unchanged
+    for lang in ("en", "fr"):
+        assert _i18n_tables()[lang].get("Click: watch from {n} s before"), lang
+
 
 if __name__ == "__main__":
     try:
