@@ -1683,6 +1683,28 @@ def test_bitrate_per_encoder():
     s.encoder = "av1_texture_amf"
     s.set_bitrate(12)                                       # 12 on AV1 is a choice too
     assert not s.bitrate_auto and s.clamp().bitrate_mbps == 12
+    s.set_bitrate(10)                                       # back to the recommendation: follows the encoder again
+    assert s.bitrate_auto
+    # existing recorder.json files (saved before this setting): only the old default moves
+    saved_file = settings.SETTINGS_FILE
+    try:
+        settings.SETTINGS_FILE = TMP / "br" / "recorder.json"
+        for enc, old, want, auto in (("av1_texture_amf", 12, 10, True), ("obs_nvenc_hevc_tex", 12, 12, True),
+                                     ("h264_texture_amf", 12, 12, True), ("av1_texture_amf", 16, 16, False),
+                                     ("av1_texture_amf", 8, 8, False), ("h264_texture_amf", 10, 10, False)):
+            settings.SETTINGS_FILE.write_text(json.dumps({"encoder": enc, "bitrate_mbps": old}), encoding="utf-8")
+            s = settings.load()
+            assert (s.bitrate_mbps, s.bitrate_auto) == (want, auto), (enc, old, s.bitrate_mbps, s.bitrate_auto)
+            on_disk = json.loads(settings.SETTINGS_FILE.read_text(encoding="utf-8"))
+            assert on_disk["bitrate_mbps"] == want and on_disk["bitrate_auto"] is auto
+            s2 = settings.load()                            # loaded again: unchanged (the migration runs once)
+            assert (s2.bitrate_mbps, s2.bitrate_auto) == (want, auto)
+        # an AV1 player who moved to 12 by hand after this version keeps 12
+        settings.SETTINGS_FILE.write_text(json.dumps({"encoder": "av1_texture_amf", "bitrate_mbps": 12,
+                                                      "bitrate_auto": False}), encoding="utf-8")
+        assert settings.load().bitrate_mbps == 12
+    finally:
+        settings.SETTINGS_FILE = saved_file
 
 
 def test_nvidia_constant_quality():
@@ -1724,28 +1746,6 @@ def test_nvidia_constant_quality():
             assert e["rate_control"] == "CBR" and "target_quality" not in e, (enc, e)
     # a capped constant-quality request never reaches a non-NVIDIA encoder
     assert obsmod.encoder_settings("h265_texture_amf", 12, 32)["rate_control"] == "CBR"
-    s.set_bitrate(10)                                       # back to the recommendation: follows the encoder again
-    assert s.bitrate_auto
-    # existing recorder.json files (saved before this setting): only the old default moves
-    saved_file = settings.SETTINGS_FILE
-    try:
-        settings.SETTINGS_FILE = TMP / "br" / "recorder.json"
-        for enc, old, want, auto in (("av1_texture_amf", 12, 10, True), ("obs_nvenc_hevc_tex", 12, 12, True),
-                                     ("h264_texture_amf", 12, 12, True), ("av1_texture_amf", 16, 16, False),
-                                     ("av1_texture_amf", 8, 8, False), ("h264_texture_amf", 10, 10, False)):
-            settings.SETTINGS_FILE.write_text(json.dumps({"encoder": enc, "bitrate_mbps": old}), encoding="utf-8")
-            s = settings.load()
-            assert (s.bitrate_mbps, s.bitrate_auto) == (want, auto), (enc, old, s.bitrate_mbps, s.bitrate_auto)
-            on_disk = json.loads(settings.SETTINGS_FILE.read_text(encoding="utf-8"))
-            assert on_disk["bitrate_mbps"] == want and on_disk["bitrate_auto"] is auto
-            s2 = settings.load()                            # loaded again: unchanged (the migration runs once)
-            assert (s2.bitrate_mbps, s2.bitrate_auto) == (want, auto)
-        # an AV1 player who moved to 12 by hand after this version keeps 12
-        settings.SETTINGS_FILE.write_text(json.dumps({"encoder": "av1_texture_amf", "bitrate_mbps": 12,
-                                                      "bitrate_auto": False}), encoding="utf-8")
-        assert settings.load().bitrate_mbps == 12
-    finally:
-        settings.SETTINGS_FILE = saved_file
 
 
 def test_obs_password_renewed_once_while_obs_closed():
