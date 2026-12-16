@@ -527,6 +527,30 @@ def keyframes(path, start=0.0, end=None, every=0.0):
         raise RuntimeError(f'ffmpeg stopped (exit {rc}) after {"t=%.1f" % last if last is not None else "no frame"} '
                            f'of {start:.1f}..{end if end is not None else "end"}: {why}')
 
+RECAP_ROWS = (140, 1000)     # rows of the summary screen (4:3 stretched: its title band from row ~150, cards to ~930)
+
+def recap_frames(path, a, b):
+    """pcs_recap.FINE_FPS frames a second of the recording from a to b, as the summary reader takes them (the 4:3
+    stretched view when the recording is stretched): for a summary screen up on a single keyframe (pcs_recap.attach).
+    Only the screen's rows are decoded into the picture; the rest stays black. On the team server the frames come from
+    a clip (HUD.clip_for: a missing one is asked for, as for the 60 fps reads)."""
+    src, ss = path, max(0.0, a)
+    if HUD.CLIPS is not None:
+        c = HUD.clip_for(path, a, b)
+        if c is None: return
+        src, ss = c[0], max(0.0, a) - c[1]
+    y0, y1 = RECAP_ROWS
+    cmd = ['ffmpeg', '-v', 'error'] + HUD.DEC + ['-ss', f'{ss:.3f}', '-i', src, '-t', f'{b - max(0.0, a):.3f}',
+           '-vf', HUD.sw_format(src) + f'scale={W}:{H},fps={pcs_recap.FINE_FPS},crop={W}:{y1 - y0}:0:{y0}',
+           '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
+    raw = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=180,
+                         creationflags=0x08000000 if os.name == 'nt' else 0).stdout
+    n = W * (y1 - y0) * 3
+    for i in range(0, len(raw) - n + 1, n):
+        img = np.zeros((H, W, 3), np.uint8)
+        img[y0:y1] = np.frombuffer(raw[i:i + n], np.uint8).reshape(y1 - y0, W, 3)
+        yield max(0.0, a) + (i // n) / pcs_recap.FINE_FPS, (view_recap(img) if HUD.STRETCH else img)
+
 def duration(path):
     try:
         return float(subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path]).decode().strip())
@@ -1344,7 +1368,9 @@ def main():
         except Exception as e: perf['ringMapError'] = f'{type(e).__name__}: {e}'[:200]
         try: pcs_bans.attach(games, perf.pop('_bans', []), HUD.STRETCH)    # legends banned before each game (Ranked Diamond+)
         except Exception as e: perf['bansError'] = f'{type(e).__name__}: {e}'[:200]
-        try: pcs_recap.attach(games, perf.pop('_recap', []))      # end-of-game summary: real knocks, damage, survival...
+        try: pcs_recap.attach(games, perf.pop('_recap', []),   # end-of-game summary: real knocks, damage, survival...
+                              (lambda a, b: recap_frames(path, a, b)) if kind == 'video' else None,
+                              pcs_recap.MARGIN43 if HUD.STRETCH else pcs_recap.MARGIN)
         except Exception as e: perf['recapError'] = f'{type(e).__name__}: {e}'[:200]
         if skip:            # the skipped games: a minimal entry each, no sound cue of theirs
             games = [minimal(g) if skipped(g) else g for g in games]

@@ -4040,6 +4040,56 @@ def test_recap_reader_and_games():
     assert g[0]['recap']['mates'] == [want[0], want[2]] and g[0]['recap']['fields']['squadKills'] == 4, g
 
 
+def test_recap_single_keyframe_fine_frames():
+    """A summary screen up on a single keyframe (the player went on to spectating): the frames between keyframes around
+    it are read (pcs_recap.attach with frames). Its numbers count when read on frames at least FINE_SPAN apart, with no
+    other value read on two frames or on the keyframe; frames closer together, or a second value read twice, = no
+    value. Games read on two keyframes never ask for frames (their result is unchanged)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_recap as R
+    cards = [(0, 1, 1, 449, 283, 1, 0), (3, 0, 3, 1910, 1059, 2, 0), (11, 2, 11, 2239, 663, 0, 1)]
+    a = _recap_frame(cards, 14, 4)
+    other = _recap_frame([cards[0], (3, 0, 4, 1910, 1059, 2, 0), cards[2]], 14, 4)     # knocks 4: another value
+    r = R.read(a)
+    want = dict(zip(R.FIELDS, cards[1]))
+    asked = []
+
+    def frames_of(pics):
+        def frames(t0, t1):
+            asked.append((t0, t1))
+            return [(t, p) for t, p in pics if t0 <= t <= t1]
+        return frames
+
+    # one keyframe at 100: frames from 99.4 to 100.2 read the same -> confirmed
+    g = [{'tStart': 0.0}]
+    R.attach(g, [(100.0, r)], frames_of([(99.4, a), (99.7, a), (100.0, a), (100.2, a)]))
+    assert asked == [(100.0 - R.FINE_WINDOW, 100.0 + R.FINE_WINDOW)], asked
+    rc = g[0]['recap']
+    assert rc['fields'] == dict(want, placement=14, squadKills=4) and rc['fineReads'] == 4 and rc['reads'] == 1, rc
+    assert rc['mates'] == [dict(zip(R.FIELDS, cards[0])), dict(zip(R.FIELDS, cards[2]))], rc
+    # frames too close together (< FINE_SPAN): nothing confirmed
+    g = [{'tStart': 0.0}]
+    R.attach(g, [(100.0, r)], frames_of([(99.9, a), (100.0, a), (100.2, a)]))
+    assert 'recap' not in g[0], g
+    # another knocks value read on two frames: knocks not given, the rest still is
+    g = [{'tStart': 0.0}]
+    R.attach(g, [(100.0, r)], frames_of([(99.4, a), (99.6, a), (100.0, a), (100.3, other), (100.4, other)]))
+    f = g[0]['recap']['fields']
+    assert 'knocks' not in f and f['kills'] == 3 and f['damage'] == 1910, f
+    # the keyframe itself read another value: never overruled by the frames
+    g = [{'tStart': 0.0}]
+    R.attach(g, [(100.0, R.read(other))], frames_of([(99.4, a), (99.6, a), (100.0, a), (100.3, a)]))
+    assert 'knocks' not in g[0]['recap']['fields'], g[0]['recap']
+    # nothing between keyframes (frames None, or none read): one keyframe alone never counts
+    g = [{'tStart': 0.0}]
+    R.attach(g, [(100.0, r)])
+    assert 'recap' not in g[0], g
+    # two keyframes agree: no frames asked, same result as before
+    asked.clear(); g = [{'tStart': 0.0}]
+    R.attach(g, [(100.0, r), (101.0, r)], frames_of([(100.5, other), (100.7, other)]))
+    assert asked == [] and g[0]['recap']['fields']['knocks'] == 3 and 'fineReads' not in g[0]['recap'], g
+
+
 def test_ammo_reader_and_events():
     """Ammo panel and heal slot (pcs_ammo): magazine, reserve (dim leading zeros), heal count and item; an empty heal
     slot only with the key hint and the ammo read; nothing on an empty frame. Per game: a fight that starts with less
