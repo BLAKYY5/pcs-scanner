@@ -1707,6 +1707,47 @@ def test_bitrate_per_encoder():
         settings.SETTINGS_FILE = saved_file
 
 
+def test_nvidia_constant_quality():
+    """Coach's decision (16 Dec 2026, NVENC bitrate ladder): NVIDIA HEVC records in constant quality 32 capped at
+    24 Mbit/s, H.264 at 29 with the same cap, while the bitrate is automatic. A bitrate picked by hand stays a fixed
+    bitrate; AMD, Intel and AV1 are unchanged (CBR)."""
+    import json
+    from pcs_recorder import obs as obsmod
+    prof = obsmod.CONFIG / "basic" / "profiles" / "PCS" / "recordEncoder.json"
+    for enc, cq in (("obs_nvenc_hevc_tex", 32), ("jim_hevc_nvenc", 32), ("obs_nvenc_h264_tex", 29), ("jim_nvenc", 29)):
+        s = settings.Settings(folder=str(TMP / "cq"), encoder=enc).clamp()
+        assert s.bitrate_auto and s.cq_for(enc) == cq, enc
+        obsmod.write_config(s, enc, 2560, 1440)
+        e = json.loads(prof.read_text())
+        assert e["rate_control"] == "CQVBR" and e["target_quality"] == cq and e["max_bitrate"] == 24000, (enc, e)
+        assert e["bitrate"] == 12000 and e["keyint_sec"] == 1 and e["preset2"] == "p5" and e["bf"] == 0, (enc, e)
+        assert obsmod.config_signature(s).endswith(f"|cq={cq}"), enc
+    s = settings.Settings(folder=str(TMP / "cq"), encoder="obs_nvenc_hevc_tex").clamp()
+    assert 7 < s.gb_per_hour < 8                            # ~17 Mbit/s average + one audio track (5.4 at CBR 12)
+    s.encoder = "obs_nvenc_h264_tex"
+    assert 9.5 < s.gb_per_hour < 10.5
+    # the player's own bitrate: a fixed bitrate as before, no constant quality, signature without cq
+    s.encoder = "obs_nvenc_hevc_tex"
+    s.set_bitrate(16)
+    assert not s.bitrate_auto and s.cq_for(s.encoder) is None and "cq=" not in obsmod.config_signature(s)
+    obsmod.write_config(s, s.encoder, 2560, 1440)
+    e = json.loads(prof.read_text())
+    assert e["rate_control"] == "CBR" and e["bitrate"] == 16000 and "target_quality" not in e, e
+    assert 7 < s.gb_per_hour < 7.5
+    s.set_bitrate(12)                                       # back to the recommendation: constant quality again
+    assert s.bitrate_auto and s.cq_for(s.encoder) == 32
+    # untested here (coach: leave as they are): AV1 on any card, AMD, Intel
+    for enc in ("obs_nvenc_av1_tex", "jim_av1_nvenc", "av1_texture_amf", "h265_texture_amf", "h264_texture_amf",
+                "obs_qsv11_av1", "obs_qsv11_hevc", "obs_qsv11_v2", ""):
+        s = settings.Settings(folder=str(TMP / "cq"), encoder=enc).clamp()
+        assert s.cq_for(enc) is None and "cq=" not in obsmod.config_signature(s), enc
+        if enc:
+            e = obsmod.encoder_settings(enc, s.mbps_for(enc), s.cq_for(enc))
+            assert e["rate_control"] == "CBR" and "target_quality" not in e, (enc, e)
+    # a capped constant-quality request never reaches a non-NVIDIA encoder
+    assert obsmod.encoder_settings("h265_texture_amf", 12, 32)["rate_control"] == "CBR"
+
+
 def test_obs_password_renewed_once_while_obs_closed():
     """Versions up to 1.10.10 had the remote-control password written in app.log: it is replaced once by a new
     random one, only while our OBS is closed, written to OBS's config before OBS starts, saved in recorder.json,

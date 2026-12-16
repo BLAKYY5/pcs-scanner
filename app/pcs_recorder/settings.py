@@ -19,6 +19,14 @@ MIN_MBPS, MAX_MBPS = 8, 60   # 8 = the floor that keeps HUD text readable (Twitc
 # the same as 12 (8 loses squads-left reads and a landing); HEVC and H.264 need 12 (H.264 at 8 gave wrong results).
 AV1_MBPS, OTHER_MBPS = 10, 12
 OLD_DEFAULT_MBPS = 12        # the single default up to 1.10.11: a saved 12 was never chosen by hand (load())
+# NVIDIA HEVC / H.264: constant quality with a cap instead of a fixed bitrate (coach's decision, 16 Dec 2026, from the
+# NVENC bitrate ladder on an RTX 3060: HEVC cq 32 capped at 24 Mbit/s averaged 16.6 Mbit/s, about 7.5 GB/h, and read
+# better than HEVC 12 / 16 Mbit/s CBR with no critical game difference; H.264 cq 29 capped at 24 averaged 21.8).
+# Only while the bitrate is automatic: a value picked by hand stays a fixed bitrate. AMD, Intel and AV1 (not on that
+# test) keep their fixed bitrate. Average Mbit/s = the size estimate (disk check, GB per hour).
+NV_CQ = {"hevc": 32, "h264": 29}
+NV_CQ_AVG_MBPS = {"hevc": 17, "h264": 22}
+NV_CQ_CAP_MBPS = 24
 
 
 def as_int(v) -> int | None:
@@ -37,6 +45,14 @@ def as_int(v) -> int | None:
 def default_mbps(encoder: str) -> int:
     """The recommended bitrate for this OBS encoder: 10 for AV1, 12 for HEVC / H.264 and before the encoder test."""
     return AV1_MBPS if "av1" in (encoder or "").lower() else OTHER_MBPS
+
+
+def nv_codec(encoder: str) -> str | None:
+    """"hevc" or "h264" for an NVIDIA HEVC / H.264 OBS encoder (new and legacy ids); None for AV1 and other vendors."""
+    e = (encoder or "").lower()
+    if "nvenc" not in e or "av1" in e:
+        return None
+    return "hevc" if "hevc" in e else "h264"
 # voice app on track 2: name shown to the player, program(s) whose sound is recorded.
 # TeamSpeak: the classic client (TeamSpeak 3) and the newer one (TeamSpeak 5/6) have different programs;
 # both are listened to, only the one that runs makes sound.
@@ -183,6 +199,17 @@ class Settings:
         (the encoder test tries each candidate at its own default)."""
         return default_mbps(encoder) if self.bitrate_auto else self.bitrate_mbps
 
+    def cq_for(self, encoder: str) -> int | None:
+        """Constant-quality level to record with on this encoder (NVIDIA HEVC / H.264 while the bitrate is
+        automatic), or None = fixed bitrate (mbps_for)."""
+        codec = nv_codec(encoder)
+        return NV_CQ[codec] if codec and self.bitrate_auto else None
+
+    def video_mbps(self) -> float:
+        """Expected average video Mbit/s on the current encoder, for size estimates."""
+        codec = nv_codec(self.encoder)
+        return NV_CQ_AVG_MBPS[codec] if self.cq_for(self.encoder) else self.bitrate_mbps
+
     def set_bitrate(self, mbps) -> None:
         """A bitrate from the Settings page. The page sends the shown value with every save, so an unchanged value
         keeps the setting as it was; a new value is the player's own unless it is the encoder's default."""
@@ -217,7 +244,7 @@ class Settings:
 
     @property
     def gb_per_hour(self) -> float:
-        return (self.bitrate_mbps * 1000 + 160 * len(self.tracks())) * 3600 / 8 / 1e6   # video + audio tracks
+        return (self.video_mbps() * 1000 + 160 * len(self.tracks())) * 3600 / 8 / 1e6   # video + audio tracks
 
     @property
     def folder_path(self) -> Path:
