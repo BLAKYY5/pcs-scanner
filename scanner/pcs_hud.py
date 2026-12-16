@@ -396,9 +396,10 @@ _OFF_WE_ED = [('C', 1, 264.3), ('W', 2, 388.4), ('C', 2, 489.9), ('W', 3, 583.8)
               ('C', 4, 776.6), ('W', 5, 855.5), ('C', 5, 912.5), ('W', 6, 975.0)]
 _OFF_SP = [('C', 1, 281.6), ('W', 2, 405.5), ('C', 2, 525.1), ('W', 3, 619.0), ('C', 3, 682.8), ('W', 4, 776.8),
            ('C', 4, 828.9), ('W', 5, 907.9)]
-# Broken Moon, measured Dec 2026 on our own scans (ring clock reads, 36 BM games of 4 Nov - 14 Dec, ranked + pubs:
-# every phase within 1 s of these; pubs and ranked the same). The ring timings are not in the game's files (they come
-# with the playlist the game downloads), so recordings are the source, as for the other maps.
+# Broken Moon, measured Dec 2026 on our own scans (ring clock reads, 35 BM games of 15 Oct - 14 Dec, ranked + pubs:
+# 64 phases after round 1, 63 within 1 s of these, all within 2 s; pubs and ranked the same). The ring timings are
+# not in the game's files (they come with the playlist the game downloads), so recordings are the source, as for
+# the other maps.
 _OFF_BM = [('C', 1, 271.5), ('W', 2, 396.0), ('C', 2, 511.0), ('W', 3, 605.0), ('C', 3, 651.9), ('W', 4, 746.0),
            ('C', 4, 798.3), ('W', 5, 877.0), ('C', 5, 932.0), ('W', 6, 996.0)]
 SCHED = {'WE': _OFF_WE_ED, 'ED': _OFF_WE_ED, 'SP': _OFF_SP, 'BM': _OFF_BM}
