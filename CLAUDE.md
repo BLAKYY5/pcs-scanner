@@ -756,7 +756,13 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   readers run on these views: legend select (`Legends43`), recap (`pcs_recap.read(view, MARGIN43)`: 8 / 6 / 9 lead by
   only 0.03..0.04 once the rows are scaled back up), minimap, landing (POS), squad cards, own bars and knocks, heals and
   abilities, RP panel and RP feed lines. `SquadsLeft43` drops white specks under 8 px (the plate's checker pattern);
-  `OwnStats43` adds the shapes of the dev games (`strip43`) to the softened 16:9 ones. Still 16:9 only: ammo, inventory,
+  `OwnStats43` adds the shapes of the dev games (`strip43`) to the softened 16:9 ones. Own damage on 4:3 (16 Dec 2026,
+  game 2 read 342 for 386): the red flash after each change is read too (`OwnStatsRed43`, icon place x 2235..2315: a
+  short 4:3 number moves the icon right); right of the damage icon a digit may be 21 rows tall and the digits 2 rows
+  apart (round tops, the flash's soft rows), a lone plate dot on top is trimmed (`TRIM`), a tall digit is cut to its
+  real ink before comparing, three digits run together are cut in three; a digit whose overall lead is too small is
+  compared again with each digit within `PAIR_NEAR` on the cells where their shapes differ (bold 8 / 6). Kills /
+  assists / team assists and every 16:9 reader unchanged. Still 16:9 only: ammo, inventory,
   legend bans. Check set `pcs-handoff\checkset\checkset-43.json` (games 1-2 dev, game 3 held, split before tuning;
   `tools/check_set.py score ... --video <folder> --layout 4:3`); numbers in the PR (one session only). 16:9 scans
   unchanged (every field of scan.json / feed.json on a 2 h recording; all readers on both region caches).

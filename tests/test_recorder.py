@@ -2964,7 +2964,7 @@ def test_squads_left_counter():
     img = flash(damage=716); img[132:156, 2230:2296] = (130, 0, 0)                                       # no red icon
     assert O.read(img) == {} and not HUD.OwnStatsRed.flash(img)
     assert O.read(np.full((1440, 2560, 3), (200, 0, 0), np.uint8)) == {}                                # red screen, no strip
-    assert HUD.OwnStats43.read(flash(damage=716)) == {}                                                  # 4:3: unchanged
+    assert (HUD.OwnStatsRed.FLASH_X, O.ALIGN, O.TRIM) == ((2235, 2291), 1, 0)                         # 16:9: unchanged
 
     # the final value of a game: the value of the last two reads, which must agree; values read twice never go down
     R = [(t, 1) for t in range(10, 20)] + [(20, 7)] + [(t, 2) for t in range(30, 50)] + [(50, 9), (51, 9), (52, 9)]
@@ -6570,6 +6570,48 @@ def test_stretched_top_readers():
         seen |= set(got)
     assert seen == {"kills", "assists", "knocks", "damage"}, seen
     assert O.read(top(np.full((1440, 2560, 3), 40, np.uint8))) == {}
+    # the red flash after a change (icons red / pink, digits still white) is read on 4:3 too (OwnStatsRed43; on the
+    # 15 Dec 2026 recording most damage changes and game 2's final 386 showed only on flashing strips); the damage
+    # icon's place is searched further right (a short 4:3 number moves the icon to x ~2276)
+    def flash(damage, kills=None, assists=None, knocks=None, icon=(245, 5, 15), plate=(130, 0, 0)):
+        img = np.zeros((1440, 2560, 3), np.uint8); img[:] = plate
+        d0, _ = put(img, "S", str(damage), x_end=2336)
+        img[132:156, d0 - 40:d0 - 3] = icon
+        left = d0 - 70
+        if knocks is not None:
+            img[126:162, left - 105:left] = (250, 0, 0); img[131:157, left - 80:left - 44] = 20
+            put(img, "K", str(knocks), x_start=left - 41); left -= 125
+        if kills is not None:
+            a0 = left - 20 - 15 * len(str(assists)); put(img, "B", str(assists), x_start=a0)
+            img[132:157, a0 - 41:a0 - 3] = icon
+            k0, _ = put(img, "B", str(kills), x_end=a0 - 41 - 24); img[132:157, k0 - 34:k0 - 9] = icon
+        return img
+    reds = {}
+    for kw in ({"damage": 54}, {"damage": 386}, {"damage": 2051}, {"damage": 716, "kills": 3, "assists": 1, "knocks": 2},
+               {"damage": 386, "icon": (250, 120, 130), "plate": (90, 10, 10)}):
+        img = top(flash(**kw))
+        if "icon" not in kw: assert O._read(img) == {} and HUD.OwnStatsRed43.flash(img), kw   # white-icon reader: nothing
+        got = O.read(img); got.pop("_seen", None)
+        assert got.get("damage") == kw["damage"] and all(kw[k] == v for k, v in got.items()), (kw, got)
+        reds[kw["damage"]] = got
+    assert len(reds) == 4, reds
+    img = flash(716); img[135:152, 2310:2318] = 255                                     # a digit smudged: still no guess
+    assert "damage" not in O.read(top(img))
+    img = flash(716); img[132:156, 2230:2300] = (130, 0, 0)                             # no red icon: nothing
+    assert "damage" not in O.read(top(img)) and not HUD.OwnStatsRed43.flash(top(img))
+    assert O.read(top(np.full((1440, 2560, 3), (200, 0, 0), np.uint8))) == {}             # red screen, no strip
+    # damage digits as the real 4:3 strip draws them: three digits run together into one blob are cut in three; a
+    # damage digit 1-2 rows taller than its neighbours (round tops, the flash's soft rows) still makes the number
+    img = top(strip(damage=462))
+    W = O.white(img); dig = [b for b in W if b[0] >= 2270]
+    x0, x1 = dig[0][0], dig[-1][1]
+    y0, y1 = min(b[2] for b in dig), max(b[3] for b in dig)
+    m = np.zeros((O.Y1 - O.Y0 - 6 + 3, O.X1 - O.X0), bool)[:27]
+    m[y0 - O.Y0 - 3:y1 - O.Y0 - 3, x0 - O.X0:x1 - O.X0] = True                           # one 3-digit blob
+    parts = [b for b in O._split(m, False) if b[0] >= 2270]
+    assert len(parts) == 3 and all(10 <= b[1] - b[0] <= 18 for b in parts), parts
+    assert O.kind((2300, 2313, 133, 154)) == "S" and O.kind((2000, 2013, 133, 154)) != "S"      # 21 rows: only right of the icon
+    assert HUD.OwnStats.kind((2300, 2313, 133, 154)) != "S"                                   # 16:9: unchanged
     # a game's total: refused when the number was on the strip but not read twice after its last read (it may have
     # grown); read to the end: as before
     rd = [(t, {"damage": 300, "_seen": ("damage",)}) for t in range(10, 20)]
