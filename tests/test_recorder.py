@@ -4688,7 +4688,7 @@ def test_death_and_spectating_do_not_split_a_game():
     game = [s(t, 220 - t, -20000 + t, 5000, pre=True) for t in range(100, 161)]           # round 1 countdown, own view
     game += [s(t, 490 - t, -20000 + t, 4000) for t in range(230, 301)]                     # ring 1 closing
     # the player dies at 300: 40 s without the overlay, then a teammate's position far away and ring 2 closing (a
-    # phase that does not fit the World's Edge timings Broken Moon falls back on), seen while spectating
+    # phase that fits no ring time of Broken Moon's schedule), seen while spectating
     spect = [s(t, None, 5000, 9000) for t in range(340, 346)] + [s(t, 600 - t, 5000, 9000, spec=True) for t in range(346, 361)]
     S = game + spect
     assert HUD.restart_cuts(S, HUD.ring_segments(S), "BM") == []
@@ -4712,6 +4712,32 @@ def test_death_and_spectating_do_not_split_a_game():
     out = SCAN.timeline([g1, g2], samples)
     assert out[0]["landing"] and out[0]["landing"]["exitAt"] == 171.0, out[0]["landing"]
     assert out[1]["landing"] is None and out[1]["tStart"] == 400.0, (out[1]["landing"], out[1]["tStart"])
+
+
+def test_ring_rounds_numbered_on_broken_moon():
+    """Broken Moon has its own ring schedule (measured on our BM scans, Dec 2026): every ring phase gets its round,
+    where the World's Edge timings it borrowed before left every phase after ring 1 closing without a number."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_hud as HUD
+
+    # a pubs game of 15 Nov 2026 (ring clock ends, seconds after round 1's countdown ended at 2214.5)
+    seen = [("W", 0.0), ("C", 271.6), ("W", 396.0), ("C", 512.7), ("W", 605.0), ("C", 652.1), ("W", 746.0),
+            ("C", 798.2), ("W", 877.0), ("C", 932.0), ("W", 996.0)]
+
+    def segs():
+        return [{"style": "roundIcon" if k == "W" else "bar", "firstV": 74 if k == "W" else 120, "endsAt": 2214.5 + o}
+                for k, o in seen]
+
+    got = [(r["kind"], r["round"]) for r in HUD.number_rounds(segs(), "BM")]
+    assert got == [("wait", 1), ("closing", 1), ("wait", 2), ("closing", 2), ("wait", 3), ("closing", 3),
+                   ("wait", 4), ("closing", 4), ("wait", 5), ("closing", 5), ("wait", 6)], got
+    # the World's Edge timings do not fit Broken Moon (what BM got before)
+    we = HUD.number_rounds(segs(), "WE")
+    assert sum(r["round"] is None for r in we) >= 5, [(r["kind"], r["round"]) for r in we]
+    # every map with a schedule: phases in time order, waits and closings alternating from ring 1 closing
+    for mp, off in HUD.SCHED.items():
+        assert [o for _, _, o in off] == sorted(o for _, _, o in off), mp
+        assert [k for k, _, _ in off] == ["C", "W"] * (len(off) // 2) + ["C"] * (len(off) % 2), mp
 
 
 def test_hub_answer_shown_on_recording():
