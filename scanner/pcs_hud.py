@@ -1386,7 +1386,22 @@ class OwnStats:
                     ys = np.where(m[:, x0 - cls.X0:x1 - cls.X0].any(1))[0]
                     if len(ys): out.append((x0, x1, cls.Y0 + 3 + int(ys[0]), cls.Y0 + 4 + int(ys[-1])))
             else: out.append(b)
-        return out
+        return [cls._trim(m, b) for b in out] if cls.TRIM and not dark else out
+    ALIGN = 1                                # damage digits: tops and bottoms at most this many rows apart (others: 1)
+    TRIM = 0                                 # (4:3) trim a digit-sized blob taller than this: see OwnStats43
+    @classmethod
+    def _trim(cls, m, b):
+        """A white blob of a digit's width up to 3 rows taller than TRIM loses its top / bottom rows holding at most
+        3 ink pixels (a dot of the plate's checker pattern touching a softened digit), while it stays taller than TRIM.
+        Only right of the damage icon (x >= 2270): the damage digits; icons, their pieces and the bigger kills / assists
+        digits are left as they are."""
+        x0, x1, y0, y1 = b
+        if not cls.TRIM < y1 - y0 <= cls.TRIM + 3 or x1 - x0 > 16 or x0 < 2270: return b
+        ink = m[y0 - cls.Y0 - 3:y1 - cls.Y0 - 3, x0 - cls.X0:x1 - cls.X0].sum(1)
+        i, j = 0, len(ink)
+        while j - i > cls.TRIM and ink[i] <= 3: i += 1
+        while j - i > cls.TRIM and ink[j - 1] <= 3: j -= 1
+        return (x0, x1, y0 + i, y0 + j)
     @classmethod
     def kind(cls, b, dark=False):
         """'S' / 'B' / 'K' for a digit-sized blob, else None."""
@@ -1472,7 +1487,8 @@ class OwnStats:
         labs = [cls.digit(a, b, font)[0] for b in ch]
         while labs and labs[-1] == 'X': labs.pop(); ch = ch[:-1]
         if not labs or any(l is None or l == 'X' for l in labs) or len(labs) > 4: return None
-        if max(b[2] for b in ch) - min(b[2] for b in ch) > 1 or max(b[3] for b in ch) - min(b[3] for b in ch) > 1: return None
+        al = cls.ALIGN if font == 'S' else 1
+        if max(b[2] for b in ch) - min(b[2] for b in ch) > al or max(b[3] for b in ch) - min(b[3] for b in ch) > al: return None
         s = ''.join(labs)
         return None if len(s) > 1 and s[0] == '0' else int(s)
     @classmethod
@@ -1567,10 +1583,11 @@ class OwnStatsRed(OwnStats):
     usual and a doubtful digit is still no number. Used only when OwnStats found no damage on a strip that flash()
     calls red."""
     FLASH = 150                              # saturated red pixels in the damage icon's place (37 x 24 = 888 px)
+    FLASH_X = (2235, 2291)                   # columns of the damage icon's place
     @classmethod
     def flash(cls, a):
         """True when the damage icon's place (x 2235..2290, rows 132..156) holds a red / pink icon-sized patch."""
-        b = a[132:157, 2235:2291].astype(np.int16)
+        b = a[132:157, cls.FLASH_X[0]:cls.FLASH_X[1]].astype(np.int16)
         r, g, bl = b[..., 0], b[..., 1], b[..., 2]
         return int(((r > 180) & (g < 180) & (r - np.maximum(g, bl) > 60)).sum()) >= cls.FLASH
     INK_K = 0.3                              # the red icons are less above their red plate than white ones
@@ -1616,9 +1633,24 @@ class OwnStats43(OwnStats):
     than none."""
     INK, INK_K = 30, 0.35
     REF = [0, 1, 32, 33]                     # plate rows further out: the softened digits bleed a row or two
+    S_RIGHT = ((15, 21), (3, 15), (133, 138))   # damage digits (right of the damage icon, x >= 2270): up to 21 rows
+    ALIGN = 2                                # (round tops and the red flash's soft rows reach 1-2 rows higher)
+    @classmethod
+    def kind(cls, b, dark=False):
+        """As OwnStats.kind; right of the damage icon a white digit-sized blob up to 21 rows tall is 'S' (left of it,
+        where the bigger kills / assists digits are, nothing changes)."""
+        if not dark and b[0] >= 2270:
+            (h0, h1), (w0, w1), (y0, y1) = cls.S_RIGHT
+            if h0 <= b[3] - b[2] <= h1 and w0 <= b[1] - b[0] <= w1 and y0 <= b[2] <= y1: return 'S'
+        return super().kind(b, dark)
+    TRIM = 19                                # damage digits: a white dot of the plate's checker pattern often touches the top
     @classmethod
     def read(cls, a):
         out = super().read(a)
+        if 'damage' not in out and cls is OwnStats43:   # the red flash after a change, as OwnStats (it was never read on 4:3)
+            try: red = OwnStatsRed43._read(a) if OwnStatsRed43.flash(a) else {}
+            except Exception: red = {}
+            if 'damage' in red: out = red
         try: seen = tuple(sorted(cls.layout(a))) if cls.T else ()
         except Exception: seen = ()
         if seen: out['_seen'] = seen
@@ -1627,6 +1659,62 @@ class OwnStats43(OwnStats):
     # (pcs_banner.json 'strip43'): its 1280 x 960 render draws the strip's font a little taller than a squashed 16:9
     # strip, and the softened shapes alone left most 8s, 6s and 9s doubtful (dev: damage read on 5 of 25 frames)
     T = _merge_tables(_soften(OwnStats.T), _strip_table({'strip': BANNER_T.get('strip43', {})}))
+    TIGHT = 0.5                              # damage digits taller than 19 rows: rows whose strongest ink is below this go
+    ACCEPT_S = 0.19                          # damage digits: nearest shape at most this far (bold end-of-game digits)
+    PAIR_NEAR = 0.06                         # ... against every digit whose nearest shape is less than this further away
+    PAIR_CUT, PAIR_LEAD = 0.25, 0.10         # two digits too close overall: cells where their shapes differ, lead needed there
+    @classmethod
+    def patch(cls, a, b, font):
+        """As OwnStats.patch; a damage digit taller than 19 rows (the red flash draws a soft row above and below the
+        digits, round tops reach a row higher) is first cut to the rows holding real ink, so its cells line up with the
+        table's shapes."""
+        if font == 'S' and b[3] - b[2] > 19:
+            x0, x1, y0, y1 = b
+            box = a[y0 - 2:y1 + 2, max(0, x0 - 3):x1 + 3]
+            v = np.minimum(np.minimum(box[..., 0], box[..., 1]), box[..., 2]).astype(np.float32)
+            s = v.ravel(); k1, k2 = int(0.25 * (s.size - 1)), int(0.97 * (s.size - 1))
+            s = np.partition(s, (k1, k2)); lo, hi = float(s[k1]), float(s[k2])
+            if hi - lo < cls.CONTRAST: return None
+            r = ((v[2:-2, x0 - max(0, x0 - 3):x0 - max(0, x0 - 3) + x1 - x0] - lo) / (hi - lo)).max(1)
+            i, j = 0, len(r)
+            while j - i > 19 and r[i] < cls.TIGHT: i += 1
+            while j - i > 19 and r[j - 1] < cls.TIGHT: j -= 1
+            b = (x0, x1, y0 + i, y0 + j)
+        return super().patch(a, b, font)
+    @classmethod
+    def digit(cls, a, b, font):
+        """As OwnStats.digit; for damage digits, when the nearest shape is close but another digit's shape is nearly as
+        close (8 / 6 differ in a few cells only, so the overall lead stays small), the two are compared again on the
+        cells where their shapes differ (by more than PAIR_CUT): the nearest counts when it leads there by PAIR_LEAD
+        against every digit less than PAIR_NEAR (twice MARGIN) behind overall. Else doubtful, as before."""
+        lab, di, lead = super().digit(a, b, font)
+        if lab is not None or font != 'S' or di > cls.ACCEPT_S or font not in cls.T: return lab, di, lead
+        p = cls.patch(a, b, font)
+        if p is None: return lab, di, lead
+        labels, S, Wd = cls.T[font]
+        d = np.abs(S - p).mean(1) + 0.5 * (np.abs(Wd - (b[1] - b[0])) > 3)
+        i = int(d.argmin())
+        for other in set(labels[(labels != labels[i]) & (d - d[i] < cls.PAIR_NEAR)]):  # each digit nearly as close
+            k = np.flatnonzero(labels == other); j = k[d[k].argmin()]
+            D = np.abs(S[i] - S[j]) > cls.PAIR_CUT
+            if D.sum() < 4: return lab, di, lead
+            if float(np.abs(p[D] - S[j][D]).mean() - np.abs(p[D] - S[i][D]).mean()) < cls.PAIR_LEAD: return lab, di, lead
+        return str(labels[i]), di, lead
+    @classmethod
+    def _split(cls, m, dark):
+        """As OwnStats._split; three damage digits run together into one blob (36..46 px wide, right of the damage
+        icon: the softened strokes touch) are cut in three where the ink is thinnest near a third and two thirds."""
+        out = []
+        for b in super()._split(m, dark):
+            w = b[1] - b[0]; h = b[3] - b[2]
+            if dark or b[0] < 2270 or not 36 <= w <= 46 or not cls.S_RIGHT[0][0] <= h <= cls.S_RIGHT[0][1]:
+                out.append(b); continue
+            ink = m[:, b[0] - cls.X0:b[1] - cls.X0].sum(0)
+            cuts = [k - 3 + int(ink[k - 3:k + 4].argmin()) for k in (round(w / 3), round(2 * w / 3))]
+            for x0, x1 in ((0, cuts[0]), (cuts[0] + 1, cuts[1]), (cuts[1] + 1, w)):
+                ys = np.where(m[:, b[0] - cls.X0 + x0:b[0] - cls.X0 + x1].any(1))[0]
+                if len(ys): out.append(cls._trim(m, (b[0] + x0, b[0] + x1, cls.Y0 + 3 + int(ys[0]), cls.Y0 + 4 + int(ys[-1]))))
+        return out
     @classmethod
     def white(cls, a):
         """As OwnStats.white; the damage icon, drawn smaller and scaled up, often falls apart into pieces one empty
@@ -1646,6 +1734,12 @@ class OwnStats43(OwnStats):
         """As OwnStats.dark; the knocks icon's lighter middle often drops out, leaving its two sides: pieces that are
         not digits and together have the icon's size (33..38 x 24..28) are joined."""
         return _join_knocks_icon(cls, super().dark(a))
+
+class OwnStatsRed43(OwnStatsRed, OwnStats43):
+    """OwnStatsRed on a 4:3 stretched recording: the red icons of OwnStatsRed, the digits cut and compared as in
+    OwnStats43 (its ink cut, plate rows, trimmed blobs and shapes)."""
+    INK_K = OwnStats43.INK_K
+    FLASH_X = (2235, 2315)                   # the 4:3 damage icon sits further right with a short number (x 2276..2311 at 17)
 
 def _join_knocks_icon(cls, D):
     """Dark blobs D (sorted by x): pieces that are not digits and together have the knocks icon's size (33..38 x
