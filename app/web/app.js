@@ -629,15 +629,25 @@ function gameHeadHTML(g, i, total) {
   const sq = ((g.select && g.select.squad) || []).slice().sort((a, b) => a.slot - b.slot);
   if (sq.length) parts.push(`<span class="gsquad">${sq.map(q => q.self ? `<b title="${t('You recorded this')}">${t('{legend} (you)', {legend: esc(legendName(q.legend))})}</b>` : esc(legendName(q.legend))).join(' · ')}</span>`);
   const own = g.own, sl = g.squadsLeft || [], stats = [];
-  if (own) {
-    const v = (k, tip, label) => `<span class="gstat"${tip ? ` title="${esc(tip)}"` : ''}><small>${label || k[0].toUpperCase() + k.slice(1)}</small><b>${own[k] != null ? own[k] : '–'}</b></span>`;
+  // end-of-game summary (scanner pcs_recap, `recap.fields`): the game's own totals, read after the game. Its knocks are
+  // the player's real knocks; nothing else is ever shown as knocks. No summary read = no Knocks column (never "0").
+  const rc = (g.recap && g.recap.fields) || {};
+  if (own || ['kills', 'assists', 'knocks', 'damage'].some(k => rc[k] != null)) {
+    const o = own || {};
+    const cell = (val, label, tip) => `<span class="gstat"${tip ? ` title="${esc(tip)}"` : ''}><small>${label}</small><b>${val != null ? esc(String(val)) : '–'}</b></span>`;
+    // kills / assists / damage: the summary's number when read (the HUD strip may miss the last second), else the strip's
+    const v = (k, tip) => rc[k] != null
+      ? cell(rc[k], k[0].toUpperCase() + k.slice(1), o[k] != null && o[k] !== rc[k]
+          ? t('From the end-of-game summary (read during the game: {n})', {n: o[k]}) : t('From the end-of-game summary'))
+      : cell(o[k], k[0].toUpperCase() + k.slice(1), tip);
+    stats.push(v('kills'), v('assists'));
+    if (rc.knocks != null) stats.push(cell(rc.knocks, t('Knocks'), t('Your knocks, from the end-of-game summary')));
     // the strip's third number is "team assists" (squad kills the player did not take part in); older scans have it as
     // 'participation' or only as 'knocks' (legacy name: this is team assists, not knocks), same number.
     // Ranked only: pubs and scrims show no such plate, so no column there
-    stats.push(v('kills'), v('assists'));
-    const ta = ['teamAssists', 'participation', 'knocks'].find(k => own[k] != null);
-    if (ta) stats.push(v(ta, t("Ranked only: kills your squad made without you (no kill, no assist from you)"), t('Team assists')));
-    stats.push(v('damage', own.damageSingleRead ? t('Read once, at the very end of the game') : ''));
+    const ta = ['teamAssists', 'participation', 'knocks'].find(k => o[k] != null);
+    if (ta) stats.push(cell(o[ta], t('Team assists'), t("Ranked only: kills your squad made without you (no kill, no assist from you)")));
+    stats.push(v('damage', o.damageSingleRead ? t('Read once, at the very end of the game') : ''));
   }
   const lv = livesOf(g);
   if (lv) stats.push(`<span class="gstat" title="${t('Lives in this game: 1 + your respawns')}${lv.lives > 1 ? ' (' + t('{list} each', {list: lv.each.map(fmtT).join(', ')}) + ')' : ''}"><small>${t('Lives')}</small><b>${lv.lives}</b></span>`,
