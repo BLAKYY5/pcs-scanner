@@ -787,7 +787,7 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   totals right in 15 of 15 games (5 rest on a single read). A misread units or tens digit that comes out higher
   would still pass the single-read rule: it relies on the digit test (no misread seen in ~9,000 reads).
   The previous "damage misreads" at game endings (355/375, 262/297, 1123/1151) were real: the number grew 1 s later.
-- **End-of-game summary** (`pcs_recap.py`, 16:9 only, ~0.1-0.3 ms per keyframe): after the squad is out (or wins) the
+- **End-of-game summary** (`pcs_recap.py`, 16:9 and 4:3 stretched (`view_recap`), ~0.1-0.3 ms per keyframe): after the squad is out (or wins) the
   game shows a title band ("SQUAD ELIMINATED" red, "MATCH SUMMARY" green after the champions' podium, "CHAMPIONS" gold)
   with "SQUAD PLACED #n" / "TOTAL KILLS WITH SQUAD n" (big yellow, slides in ~1 s late), and one card per squad
   member, **the recording player in the middle**: Kills / Assists / Knocks (orange "k / a / n": the player's real
@@ -800,13 +800,21 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   truths by `tools/recap_signs.py`); comma and colon by place; a doubtful character = no number. Per game (`attach`,
   reads from the game's start to the next game's start): `games[].recap` = {t, reads, fields {kills, assists, knocks,
   damage, survival (s), revives, respawns, placement, squadKills}, mates [left card, right card], banner}; a value
-  needs two keyframes that agree and no other value read twice; no screen read = no `recap` key. Check set
+  needs two keyframes that agree and no other value read twice; no screen read = no `recap` key. A screen read on one
+  keyframe only (the player went on to spectating: up < ~2 s, 4 of 33 games in the check set) is read again on the
+  frames between keyframes (`pcs_scan.recap_frames`: 10 a second from 1 s before to 1 s after, only the screen's rows
+  decoded, the 4:3 view on stretched recordings; on the team server from a clip, asked like the 60 fps reads): a value
+  then needs frames >= 0.5 s apart that agree, no other value on two frames, none on the keyframe (`fineReads` = frames
+  that read the screen). Knocks (16 Dec 2026, per game, every keyframe): dev 12 / 12 (each dev game cut down to a single
+  keyframe, first or last: 24 / 24, every own and teammate field right, 0 wrong), held 18 / 19 (16 / 19 before; the
+  one left is a screen still sliding in), split 2 4:3 1 / 2 (the other up for 0.3 s), never a wrong value. Check set
   `pcs-handoff\checkset\checkset-recap.json` (split by date before tuning: dev 2 Oct, 25 Nov, 4 Dec, 6 Dec 16.51;
   held 5 Oct, 6 Dec 21.31, 7 Dec; footage from split 2, after 15 Dec 19:00, is a separate group), scored on the
   recordings (`check_set.py score ... --video <folder>`) and per game on every keyframe of the 10 VODs: no wrong
   value anywhere (dev 108 / 108 fields, held 97 / 113, the rest unread: two games whose screen showed on one keyframe,
-  big '5' / '9' never seen in dev), no recap on a game without one. Not seen yet: duos (two cards), 4:3 stretched,
-  split 2's screen.
+  big '5' / '9' never seen in dev), no recap on a game without one. Since 16 Dec 2026 the set has 33 games (held: 14 Dec
+  21.12, 15 Dec 10.40 / 11.16 added; `split2`: 15 Dec 20.42, 4:3 stretched, truths with `layout: "4:3"`): split 2's
+  screen is the same. Not seen yet: duos (two cards). The review player doesn't show these values yet.
 - **Ranked RP and rank badges** (`pcs_ranked.py`, table `pcs_ranked.json`, 16:9 only). What Ranked shows (checked on
   the 17 / 18 Nov Ranked recordings): our kills that give RP are kill lines `[killer badge] killer [weapon | Bleed Out |
   ability] [victim badge] victim +N RP` with `+N RP` in green at the feed's right edge; two other green lines are

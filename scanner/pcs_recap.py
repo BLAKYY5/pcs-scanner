@@ -20,7 +20,10 @@ Each character is cut at its own contrast, squeezed to 12 x 18 grey cells (its o
 pcs_banner.json ('recap': [label, 216 hex cells, width / height], from our own recordings, built by
 tools/recap_signs.py); commas and colons are told by their place in the row. A character must be close to a shape AND
 clearly closer than to any other label's; one doubtful character = no number. A game's value of a field is the one
-read on at least two keyframes, with no other value read twice (never one read alone).
+read on at least two keyframes, with no other value read twice (never one read alone). A screen read on a single
+keyframe (players often go on to spectating at once: up for less than ~2 s) is read again on the frames between
+keyframes (10 a second, 1 s either side, `attach(frames=...)`): a value then needs frames at least 0.5 s apart that
+agree, no other value on two frames, none on the keyframe.
 """
 import json
 import os
@@ -231,36 +234,72 @@ def _pick(vals):
     return c[0][0]
 
 
-def fuse(reads):
-    """reads: [(t, read())] of one game -> games[].recap, or None when no field could be confirmed."""
-    if not reads: return None
-    fields = {}
+FINE_FPS = 10                       # frames read per second between keyframes (a screen up for a single keyframe)
+FINE_SPAN = 0.5                     # ... a value counts when read on frames at least this far apart
+FINE_WINDOW = 1.0                   # ... from this long before to this long after the keyframe that read it once
+
+
+def _pick_span(tv, keyframe_vals):
+    """tv: [(t, value)] from frames between keyframes. The one value read on frames >= FINE_SPAN apart, with no other
+    value read on two frames and none on any keyframe (keyframe_vals); else None."""
+    by = {}
+    for t, v in tv: by.setdefault(v, []).append(t)
+    ok = [v for v, ts in by.items() if max(ts) - min(ts) >= FINE_SPAN - 1e-6]
+    if len(ok) != 1 or sum(len(ts) >= 2 for ts in by.values()) > 1: return None
+    if any(v != ok[0] for v in keyframe_vals): return None
+    return ok[0]
+
+
+def _fuse_card(reads, i, fine):
+    out = {}
     for f in FIELDS:
-        v = _pick([r['cards'][ME][f] for _, r in reads if f in r['cards'][ME]])
-        if v is not None: fields[f] = v
+        kv = [r['cards'][i][f] for _, r in reads if f in r['cards'][i]]
+        v = _pick(kv)
+        if v is None and fine: v = _pick_span([(t, r['cards'][i][f]) for t, r in fine if f in r['cards'][i]], kv)
+        if v is not None: out[f] = v
+    return out
+
+
+def fuse(reads, fine=None):
+    """reads: [(t, read())] of one game -> games[].recap, or None when no field could be confirmed. fine: [(t, read())]
+    of the frames between keyframes around a screen read once (see attach): a field the keyframes leave unconfirmed
+    may then come from them (frames >= FINE_SPAN apart that agree, nothing else read on two frames or any keyframe)."""
+    if not reads: return None
+    fields = _fuse_card(reads, ME, fine)
     for f in ('placement', 'squadKills'):
-        v = _pick([r[f] for _, r in reads if f in r])
+        kv = [r[f] for _, r in reads if f in r]
+        v = _pick(kv)
+        if v is None and fine: v = _pick_span([(t, r[f]) for t, r in fine if f in r], kv)
         if v is not None: fields[f] = v
-    mates = []
-    for i in (0, 2):
-        m = {}
-        for f in FIELDS:
-            v = _pick([r['cards'][i][f] for _, r in reads if f in r['cards'][i]])
-            if v is not None: m[f] = v
-        mates.append(m)
+    mates = [_fuse_card(reads, i, fine) for i in (0, 2)]
     if not fields and not any(mates): return None
     b = _pick([r['banner'] for _, r in reads if r.get('banner')])
     out = {'t': round(float(reads[0][0]), 2), 'fields': fields, 'reads': len(reads), 'mates': mates}
     if b: out['banner'] = b
+    if fine: out['fineReads'] = len(fine)
     return out
 
 
-def attach(games, reads):
+def attach(games, reads, frames=None, margin=MARGIN):
     """games[].recap from the recap reads [(t, read())]: each game gets the screens seen from its start to the next
-    game's start. No recap screen read = no 'recap' key (the player left before it, or a custom lobby)."""
+    game's start. No recap screen read = no 'recap' key (the player left before it, or a custom lobby).
+    frames(a, b) -> [(t, frame as read() takes it)] (pcs_scan.recap_frames: FINE_FPS frames a second of the recording):
+    when the player's card was read on a single keyframe (the screen was up for less than ~2 s: the player went on to
+    spectating), the frames from FINE_WINDOW before to FINE_WINDOW after it are read too, so its numbers can still be
+    confirmed on two pictures (`fineReads` = how many of those frames read the screen)."""
     for gi, g in enumerate(games):
         hi = games[gi + 1]['tStart'] if gi + 1 < len(games) else float('inf')
         rs = [(t, r) for t, r in reads if g['tStart'] <= t < hi]
-        rc = fuse(rs)
+        fine = None
+        if frames is not None and len(rs) == 1 and rs[0][1]['cards'][ME]:
+            t0 = rs[0][0]
+            fine = []
+            try:
+                for t, a in frames(max(g['tStart'], t0 - FINE_WINDOW), min(hi, t0 + FINE_WINDOW)):
+                    r = read(a, margin)
+                    if r: fine.append((t, r))
+            except Exception:
+                fine = None
+        rc = fuse(rs, fine)
         if rc: g['recap'] = rc
     return games
