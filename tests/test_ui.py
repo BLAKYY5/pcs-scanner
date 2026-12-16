@@ -259,7 +259,7 @@ def test_review_page_texts():
     assert "File missing" in js and "Video format not supported" in js
     # the Ranked strip's third number: "Team assists" (coach, 15 Dec 2026), only when the scan has it (pubs and scrims
     # show no such plate); older scans carry it as 'participation' or only as 'knocks' (legacy name)
-    assert "['teamAssists', 'participation', 'knocks'].find(k => own[k] != null)" in js
+    assert "['teamAssists', 'participation', 'knocks'].find(k => o[k] != null)" in js
     assert "t('Team assists')" in js and "t('Participation')" not in js
     # real knocks: only from the end-of-game summary (recap.fields.knocks), never the strip's legacy 'knocks' (team
     # assists); no summary read = no Knocks column at all (never a "0")

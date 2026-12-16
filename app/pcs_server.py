@@ -168,8 +168,8 @@ GAME_FIELDS = ("map", "mode", "tStart", "tEnd", "tEndGame", "ring", "landing", "
                "heals", "abilities",     # pcs_usage: [{t, item, done}], [{t, kind: ult | tactical, legend}]: small marks in the review
                "ammoEvents", "ammoSummary",
                "highlights",
-               "ringIntel", "ringReveals",
-               "recap")   # pcs_recap: end-of-game summary {fields {kills, assists, knocks, damage...}}: real knocks in the game bar   # ring console: feed reveal lines [{t, by, mapOpenAt, mapCheck}], green discs             # pcs_highlights: key plays [{t0, t1, kind, count, score...}], best first   # pcs_ammo: low-ammo fights and out-of-heals marks, a summary in the game bar
+               "recap",   # pcs_recap: end-of-game summary {fields {kills, assists, knocks, damage...}}: real knocks in the game bar
+               "ringIntel", "ringReveals")   # ring console: feed reveal lines [{t, by, mapOpenAt, mapCheck}], green discs             # pcs_highlights: key plays [{t0, t1, kind, count, score...}], best first   # pcs_ammo: low-ammo fights and out-of-heals marks, a summary in the game bar
 
 
 # the game's minimap transform per map (world -> picture), as in scanner/pcs_minimap.MAPS and the hub's minimaps
