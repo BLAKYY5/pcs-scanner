@@ -162,13 +162,16 @@ _IPV6_FULL = re.compile(r"(?:[0-9A-Fa-f]{1,4}:){7}")
 # lower-cased text, or a function of it). Keeps a log line, or an old log read in pieces, quick to clean.
 RULES: list[tuple[re.Pattern, object, object]] = [
     # keys and tokens
-    (re.compile(r"(?<![\w-])pcsi?_[A-Za-z0-9_-]{43}(?![\w-])"), _hubkey, ("pcs_", "pcsi_")),
+    # no lookarounds (security review L1, 17 Dec 2026): a key glued to text (%22pcs_...%22, pcs_<key>x, pcs_<key>-part)
+    # is still a key; _hubkey leaves a plain lower-case name
+    (re.compile(r"pcsi?_[A-Za-z0-9_-]{43,}"), _hubkey, ("pcs_", "pcsi_")),
     (re.compile(r"(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})"), _bearer, ("bearer", "basic")),
     (re.compile(r"ya29\.[\w.-]+"), "<google-token>", ("ya29.",)),
     (re.compile(r"1//[\w-]{20,}"), "<google-token>", ("1//",)),
     (re.compile(r"GOCSPX-[\w-]+"), "<google-secret>", ("gocspx-",)),
     (re.compile(r"eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+"), "<token>", ("eyj",)),                    # JWT
-    (re.compile(r"(?i)\b([\w-]*?(?:password|passwd|pwd|secret|token|api_?key|hub_?key|auth)(?![a-z])[\w-]*)"
+    # (?<![\w-]), not \b: \b started a lazy scan at every "a-a-a-..." boundary (quadratic; security review L2)
+    (re.compile(r"(?i)(?<![\w-])([\w-]*?(?:password|passwd|pwd|secret|token|api_?key|hub_?key|auth)(?![a-z])[\w-]*)"
                 + _KV_VALUE), r"\1\2***",
      ("pass", "pwd", "secret", "token", "key", "auth")),
     (re.compile(r"(?i)([?&#](?:key|token|access_token|refresh_token|code|sig|signature|password)=)[^&\s#\"']+"),
@@ -216,8 +219,8 @@ def _value_rx(values) -> re.Pattern | None:
     vals = sorted((v for v in values if v), key=len, reverse=True)
     if not vals:
         return None
-    return re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(v) for v in vals) + r")(?![A-Za-z0-9])",
-                      re.IGNORECASE)
+    # no word boundary (security review L1, 17 Dec 2026): an exact known value glued to other text is still hidden
+    return re.compile("(?:" + "|".join(re.escape(v) for v in vals) + ")", re.IGNORECASE)
 
 
 def remember(value: str, replacement: str) -> None:
