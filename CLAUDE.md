@@ -581,6 +581,16 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   "Hub backup copy failed: <reason>" after failures on 3 days in a row. State in `hub-backup.json` (never the key).
 - **Scanner robustness**: never trust a single read. Ring clock via countdown consistency, harvesters only if
   seen in ≥ 25 % of map opens, feed lines matched by time AND names. 4:3 stretched recordings are supported.
+  **1080p** (odd-resolution audit fix 1, 17 Dec 2026): the HUD scales with the screen's height, so a 1080p recording
+  is the 1440p picture at 0.75 scaled back up x1.33: same places, softer text. Synthetic HUD pictures through a real
+  1080p H.264 file (`test_readers_at_1080p`): ring clock, own stats and playlist emblem read as at 1440p, layout votes
+  16:9, no wrong value. The squads counter's 16:9 reader read nothing there; on recordings 1200 high or less
+  (`pcs_scan.soft_text` -> `HUD.SOFT`) `SquadsLeft43` (soft text, confirmed by the own-stats digit test) is tried after
+  it (8 of 12 synthetic counts, none wrong). Not checked on real 1080p footage yet (no 1080p recording on hand; the
+  check sets are 1440p). The debug overlay is engine text (not scaled like the HUD): at 1080p it likely reads nothing.
+  **Crash joins of two sizes** (audit fix 5): parts recorded at two sizes or with two codecs (screen or encoder changed
+  between the crash and the restart) are not joined (`stitch.different_formats`, before ffmpeg): kept as separate
+  recordings, "Not joined after Apex crash (the parts were recorded at different sizes: ...)".
 - **Game end**: `games[].tEnd` is the last drop screen / legend select / full map frame (often = `tStart`), kept for
   compatibility. `tEndGame` (1.10.9+) = the last in-game HUD read (ring clock, squads counter, own strip, full map)
   before the next game's start; the debug overlay alone does not count (it also shows in the firing range). Ring

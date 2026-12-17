@@ -416,6 +416,13 @@ def probe(path):
         return int(o[0]), int(o[1])
     except Exception: return 0, 0
 
+SOFT_H = 1200      # recordings this high or lower (1080p, 900p, 768p) are scaled up x1.2 or more: softer text
+
+def soft_text(path):
+    """The recording is scaled up to 1440 high by 1.2 or more (1080p and smaller): HUD.SOFT."""
+    h = probe(path)[1]
+    return 0 < h <= SOFT_H
+
 DECODER = None   # ffmpeg input options chosen by pick_decoder()
 NATIVE = {'av1': 'av1', 'hevc': 'hevc', 'h264': 'h264'}
 
@@ -662,6 +669,9 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
             # readers (softer text: the game draws the HUD at its 4:3 render size)
             try: sq = (HUD.SquadsLeft43 if st else HUD.SquadsLeft).read(view_top_once() if st else img)
             except Exception: sq = None
+            if sq is None and not st and HUD.SOFT:     # 1080p and smaller, scaled up: the soft-text reader (confirmed)
+                try: sq = HUD.SquadsLeft43.read(img)
+                except Exception: sq = None
             if sq: perf.setdefault('_squads', []).append((round(t, 2), sq))
             try: own = (HUD.OwnStats43 if st else HUD.OwnStats).read(view_top_once() if st else img)
             except Exception: own = {}
@@ -842,6 +852,7 @@ def _segment(args):
     """Worker: scan one chunk of the recording (runs in its own process)."""
     path, start, end, snap, dec, layout = args
     global DECODER, LAYOUT; DECODER = dec; HUD.DEC = dec[1]; LAYOUT = layout
+    HUD.SOFT = soft_text(path)
     perf = {}
     ev, sm, lb = scan_frames(keyframes(path, start, end), snap, quiet=True, perf=perf)
     return start, ev, sm, [(r, n) for r, n in zip(lb.reps, lb.n)], perf

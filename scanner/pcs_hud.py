@@ -30,6 +30,7 @@ PRE_T = {k: np.array(v) for k, v in _F['pre'].items()}
 RSLOTS = [(295, 313), (335, 353), (355, 373)]       # m : s s   (x at 2560 wide)
 PSLOTS = [(203, 229), (231, 254), (280, 307), (307, 333)]   # pre-ring clock 'mm:ss' next to the round icon
 SPEC_OFF = 85                                        # HUD drops 85 px while spectating
+SOFT = False   # recording 1200 high or less (1080p...), scaled up: text is softer (pcs_scan.soft_text)
 STRETCH = False   # 4:3 stretched recording (decided by the scanner): the 60 fps corner reads unsquash rows too
 LOOSE = False   # set by the scanner for 4:3 stretched recordings (softer, rescaled text): looser text thresholds
 NUMRX = re.compile(r'(?<![\d])(-?\d{1,6})[.?\-](\d\d)(?!\d)')
@@ -1532,6 +1533,8 @@ class Banner43(Banner):
 class SquadsLeft43(SquadsLeft):
     """SquadsLeft on a 4:3 stretched recording, read on the scanner's remapped top (pcs_scan.view_top). The text is
     softer (the game draws the HUD at its 4:3 render size), so the white cut is lower and the shapes may differ more;
+    also the second try on 16:9 recordings 1200 high or less (SOFT: 1080p scaled up x1.33; on synthetic 1080p frames
+    the 16:9 reader read no squads count at all: its white cut and digit heights are tight for native 1440p);
     in exchange each digit must also be read the same by the own-stats digit test (same font as the big kills digits,
     grey cells at the digit's own contrast, shapes softened like the text): on synthetic stretched frames from two
     recordings the cut alone took a faint 8 for a 9 or a 6 now and then."""
