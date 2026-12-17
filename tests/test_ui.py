@@ -5412,6 +5412,37 @@ def test_setup_choices():
     assert st.Settings().transcript_consent is False and st.Settings().share_tracks is False   # off until yes
 
 
+def test_setup_no_on_a_new_pc_and_mic_withdrawn():
+    """Security review of 1.16.0 (17 Dec 2026). L5: on a PC whose mic was never sent (a second PC), "No" to sharing
+    sends no voice no to the hub (it would delete the mic tracks his main PC sent); a no on a PC that did send it is
+    still told. M1: switching comms consent or "Send my mic track" off in Settings deletes the mic tracks cut but not
+    sent yet."""
+    from pcs_recorder import settings as st
+    st_save = st.save
+    st.save = lambda s: None
+    a = _Auto(str(TMP / "l5recs"))
+    a.s = st.Settings(folder=str(TMP / "l5recs"))
+    dropped = []
+    a.rec.drop_unsent_mic = lambda: dropped.append(1) or []
+    b = pcs_server.Backend(a)
+    b._sync_sharing = lambda: None
+    try:
+        assert not a.s.comms_consent
+        b.setup_choice("share", False)
+        assert a.s.share_asked and not a.s.voice_asked and dropped == []
+        from pcs_recorder import teamtracks
+        assert teamtracks.voice_answer(a.s) is None                                      # nothing said to the hub
+        a.s = st.Settings(folder=str(TMP / "l5recs"), comms_consent=True, send_mic=True)
+        b.setup_choice("share", False)
+        assert a.s.voice_asked                                                           # this PC did send it
+        b.save_settings({"send_mic": False})
+        assert a.s.voice_asked and dropped == [1] and teamtracks.voice_answer(a.s) is False
+        b.save_settings({"keep_days": 5})                                                # other settings: nothing
+        assert dropped == [1]
+    finally:
+        st.save = st_save
+
+
 def test_setup_call_question():
     """Coach's decision 2 (15 Dec 2026, "split"): sharing the mic and recording the voice call are two questions.
     Mic yes no longer records the voice app; call yes records it (comms consent on, a mic not recorded before stays

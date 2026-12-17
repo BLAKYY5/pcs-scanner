@@ -296,9 +296,12 @@ class TeamTracks:
             self.next_try = self.now() + 300
         except hub.HubError as e:
             log.info("team tracks: %s", e)
-            if getattr(e, "status", 0) in (401, 403):     # key refused (revoked): as no key once it lasts
+            # key refused (revoked): a 401, or a 403 on the list itself; a 403 on one file only skips that file
+            # (security review L4, 17 Dec 2026)
+            refused = getattr(e, "status", 0) == 401 or (getattr(e, "status", 0) == 403 and getattr(e, "on_list", False))
+            if refused:
                 self._no_hub("refused_since", "key refused")
-            self.next_try = self.now() + (REFUSED_WAIT_S if getattr(e, "status", 0) in (401, 403) else 900)
+            self.next_try = self.now() + (REFUSED_WAIT_S if refused else 900)
         except Exception:
             log.exception("team tracks")
             self.next_try = self.now() + 1800
@@ -321,7 +324,11 @@ class TeamTracks:
         if r.status_code == 404:                         # an older hub without the route
             self.next_try = self.now() + 6 * 3600
             return {}
-        hub._check(r)
+        try:
+            hub._check(r)
+        except hub.HubError as e:
+            e.on_list = True                             # the list request itself: a 403 here is a refused key
+            raise
         ans = r.json()
         rec = self.st["recs"].setdefault(stem, {"tracks": {}})
         folder = base_dir() / rec_dir_name(stem)
@@ -342,7 +349,13 @@ class TeamTracks:
                     continue                             # this player doesn't share: nothing new comes
                 if not (folder / name).is_file():
                     self._check_busy()
-                    self._download(s.hub_url, sid, int(t.get("size") or 0), folder, name)
+                    try:
+                        self._download(s.hub_url, sid, int(t.get("size") or 0), folder, name)
+                    except hub.HubError as e:
+                        if getattr(e, "status", 0) != 403:
+                            raise
+                        log.info("teammate's mic track refused by the hub, skipped (%s)", entry["player"])
+                        continue                         # that file only (his answer changed): not a refused key
                     log.info("teammate's mic track downloaded for %s (%s)", stem, entry["player"])
                 rec["tracks"][sid] = entry
         rec["checked"] = self.now()

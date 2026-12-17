@@ -447,6 +447,16 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   the obs-websocket password is renewed once (`obs.renew_password`, only while our OBS is closed). One cleaner for
   app.log and crash reports: `pcs_recorder/redaction.py` (keys, invite codes, tokens, e-mails, user folder, IPs
   except loopback, link hosts except public services, Discord names, device names as `dev#a1b2`).
+- **Security review of 1.16.0** (17 Dec 2026): the mic track cut at the scan's end (`<rec>.mic.m4a`) is sent only
+  while comms consent and "Send my mic track" are on at SEND time (`core.result_files(out, mic_ok)`); switching either
+  off deletes the tracks not sent yet (`Recorder.drop_unsent_mic`). A "No" to mic sharing in setup on a PC whose mic
+  was never sent says nothing about the voice to the hub (`voice: false` would delete the main PC's tracks). Hub backup:
+  `X-Backup-Date` must be a real date no later than tomorrow (`backup_date_ok`); `prune` measures age from
+  `min(newest, today)` and skips names that aren't dates. Cleaner: the key pattern `pcsi?_[A-Za-z0-9_-]{43,}` has no
+  lookarounds (glued keys are masked; `_hubkey` still leaves lower-case names), exact known values have no word
+  boundary, the secret-name rule starts at `(?<![\w-])` (no quadratic scan). `perf.recapError` = the error's type
+  only. Teammates' tracks: only a 401, or a 403 on the list, is a refused key; a 403 on one file skips it.
+  `build.yml` checks out with `persist-credentials: false`.
 - **Secrets at rest**: the hub key (`hub_key.dat`) and the Google / YouTube sign-ins (`google_token.json`,
   `youtube_token.json`, via `pcs_core.read_token` / `write_token`) are encrypted for the Windows user (DPAPI); a
   sign-in file in clear from an older version is encrypted when first read. Never write them any other way.

@@ -109,14 +109,22 @@ def stop_tree(proc, wait_s: float = 10) -> None:
         pass
 
 
-def result_files(out: Path) -> list[Path]:
-    """The scan's files to send: everything in the results folder except an unfinished scan's kept chunks and the
-    comms transcript (`comms.py`: sent to the hub on its own, only while the player says yes, never to Drive)."""
+def result_files(out: Path, mic_ok: bool = False) -> list[Path]:
+    """The scan's files to send: everything in the results folder except an unfinished scan's kept chunks, the
+    comms transcript (`comms.py`: sent to the hub on its own, only while the player says yes, never to Drive) and,
+    unless `mic_ok` (comms consent and "Send my mic track" on at SEND time, security review M1, 17 Dec 2026), the
+    mic track cut at the scan's end (`<rec>.mic.m4a`): a yes withdrawn between the scan and the upload holds."""
     if not out.exists():
         return []
     from .comms import is_comms_file
     return sorted(p for p in out.rglob("*") if p.is_file() and not is_comms_file(p.name)
+                  and (mic_ok or not p.name.endswith(".mic.m4a"))
                   and not any(q.suffix == ".partial" for q in p.relative_to(out).parents))
+
+
+def mic_ok(s) -> bool:
+    """The player's mic track may go to the team now: comms consent and "Send my mic track" both on."""
+    return bool(getattr(s, "comms_consent", False) and getattr(s, "send_mic", False))
 
 
 class NoHub(ConnectionError):
@@ -1033,6 +1041,27 @@ class Recorder:
         except Exception as ex:
             log.warning("extras not added: %s", ex)
 
+    def drop_unsent_mic(self) -> list[str]:
+        """The player said no to sending his mic (comms consent or "Send my mic track" off): the mic tracks cut at the
+        scan's end and not sent yet (recordings not "uploaded") are deleted (security review M1, 17 Dec 2026).
+        -> the files removed. A track already on the hub is the hub's to delete (the voice answer)."""
+        if mic_ok(self.s):
+            return []
+        removed = []
+        for e in list(self.idx.values()):
+            if not e.path or e.status == "uploaded":
+                continue
+            f = Path(e.path).with_suffix(".scan") / (Path(e.path).stem + ".mic.m4a")
+            try:
+                if f.is_file():
+                    f.unlink()
+                    removed.append(f.name)
+            except OSError as ex:
+                log.info("mic track not removed (%s): %s", f.name, ex)
+        if removed:
+            log.info("mic tracks not sent and removed after the no: %d", len(removed))
+        return removed
+
     def _next_in_queue(self, apex: bool) -> None:
         while self.queue and self.scan_proc is None and not apex:
             k = self.queue.pop(0)
@@ -1078,7 +1107,7 @@ class Recorder:
             if e.status != "scanned":
                 continue
             out = Path(e.path).with_suffix(".scan")
-            files = result_files(out)
+            files = result_files(out, mic_ok(self.s))
             try:
                 where = self.hub.upload(files)       # no lock held: the recorder goes on meanwhile
             except Exception as ex:
@@ -1178,7 +1207,7 @@ class Recorder:
         for key in sorted(pending, key=lambda k: self.idx[k].started):
             e = self.idx[key]
             out = Path(e.path).with_suffix(".scan")
-            files = result_files(out)
+            files = result_files(out, mic_ok(self.s))
             if not files:                                        # results deleted by hand: nothing to send
                 self.sent[key]["hub"], self.sent[key]["why"] = "", ""
                 self._save_sent()
