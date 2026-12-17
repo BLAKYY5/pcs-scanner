@@ -454,8 +454,8 @@ function gameChips(it) {
   const games = (it.scan && it.scan.games) || [];
   if (!it.scan) return '';
   const odd = it.scan.unsupported;      // a screen shape the scanner doesn't read (16:10, 21:9…): nothing was read
-  if (odd) return '<span class="pill warn" title="' + esc(t('Recorded at {size} ({shape}): the scanner reads 16:9 and 4:3 stretched only. The recording is kept.',
-    {size: (odd.size || []).join('x') || '?', shape: odd.shape || '?'})) + '">' + t('Screen shape not supported') + '</span>';
+  if (odd) return `<span class="pill warn" title="${esc(t('Recorded at {size} ({shape}): the scanner reads 16:9 and 4:3 stretched only. The recording is kept.',
+    {size: (odd.size || []).join('x') || '?', shape: odd.shape || '?'}))}">${t('Screen shape not supported')}</span>`;
   if (!games.length) return (it.scan.firingRange || []).length ? '<span class="chip" title="' + t('Training ground: left out of the scan') + '">' + t('Firing Range') + '</span>'
     : '<span class="faint" style="font-size:12px">' + t('no game found') + '</span>';
   const n = {}; games.forEach(g => { n[g.map] = (n[g.map] || 0) + 1; });
