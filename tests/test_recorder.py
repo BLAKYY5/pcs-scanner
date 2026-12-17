@@ -6231,7 +6231,7 @@ def test_scan_resumes_from_finished_chunks():
     ran = []
 
     def seg(job, fail_at=None):
-        path, start, end, snap, dec, layout = job
+        path, start, end, snap, dec, layout, crop = job
         k = int(round(start / 600))
         if k == fail_at:
             raise KeyboardInterrupt("stopped")                     # the process is ended here
