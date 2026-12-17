@@ -6350,7 +6350,7 @@ def test_keyframes_same_frames_unbuffered():
         SCAN.DECODER = real
 
 
-def _hud_frames_1440():
+def _hud_frames_1440(squad_counts=(20, 17, 13, 11, 9, 4, 1, 58, 36, 45, 28, 3)):
     """Synthetic 1440p HUD pictures drawn from the readers' own shape tables (no game picture): ring clock m:ss, own
     stats strip, squads counter, playlist emblem. -> (name, frame, value the reader must give)."""
     import numpy as np
@@ -6403,7 +6403,7 @@ def _hud_frames_1440():
         return img, (key, mode)
     out = [("ring", ring(v), v) for v in (155, 154, 59, 452, 7, 288)]
     out += [("own", strip(*k), dict(zip(("kills", "assists", "knocks", "damage"), k))) for k in ((3, 1, 2, 716), (12, 10, 6, 2051), (0, 0, 1, 54))]
-    out += [("squads", squads(n), n) for n in (20, 17, 13, 11, 9, 4, 1, 58, 36, 45, 28, 3)]
+    out += [("squads", squads(n), n) for n in squad_counts]
     out += [("emblem",) + emblem(i) for i in range(len([e for e in HUD.ModeEmblem.T if e[1]]))]
     return out
 
@@ -6447,6 +6447,25 @@ def test_readers_at_1080p():
     assert all(got["ring"]) and all(got["own"]) and all(got["emblem"]), got
     assert sum(got["squads"]) >= 7, got["squads"]                                      # 8 / 12 on 17 Dec 2026
     assert not any(HUD.SquadsLeft.read(p1080(img)) not in (want, None) for n, img, want in frames if n == "squads")
+    # every count 1..60 at 1080p (dark plate), through HUD.read_squads as the scanner reads it: never a wrong count; the
+    # holes are named (counts ending in 6, 8, 9 and 60: the second digit test refuses them), so the timeline's first
+    # entry is not the start count and its last may be above the placement: scans say so (`squadsLeftSoft`).
+    # Real 1080p footage (check-scan) is still needed before a release.
+    real_soft = HUD.SOFT
+    try:
+        HUD.SOFT = True
+        wrong, unread = [], []
+        for _, img, n in [f for f in _hud_frames_1440(range(1, 61)) if f[0] == "squads"]:
+            v = HUD.read_squads(p1080(img))
+            if v is None: unread.append(n)
+            elif v != n: wrong.append((n, v))
+        HUD.SOFT = False
+        sq17 = next(f[1] for f in _hud_frames_1440([17]) if f[0] == "squads")
+        assert HUD.read_squads(p1080(sq17)) is None and HUD.read_squads(sq17) == 17       # not soft: as before
+    finally:
+        HUD.SOFT = real_soft
+    assert wrong == [], wrong
+    assert unread == [6, 8, 9, 16, 18, 19, 26, 28, 29, 36, 38, 39, 46, 48, 49, 56, 58, 59, 60], unread
     # a real 1080p file (area downscale, H.264, one keyframe a second) through the scanner's own decoding
     if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         print("  (no ffmpeg: file part skipped)")
@@ -6479,6 +6498,24 @@ def test_readers_at_1080p():
     finally:
         SCAN.DECODER, HUD.SOFT = real_dec, real_soft
     assert SCAN.soft_text(str(folder / "missing.mp4")) is False
+    assert SCAN.soft_text("x.mp4", height=1080) is True and SCAN.soft_text("x.mp4", height=1440) is False
+    # the scan says it read soft text
+    import json
+    out = folder / "out"
+    r = subprocess.run([sys.executable, str(Path(SCAN.__file__)), str(v), "--out", str(out), "--cpu"],
+                       env=dict(os.environ, PCS_DATA_DIR=str(folder)), capture_output=True, text=True, timeout=180)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads((out / (v.stem + ".scan.json")).read_text())["perf"]["softText"] is True
+    # a game's squads counts read on soft text carry the mark: not the start count, maybe above the placement
+    real_soft = HUD.SOFT
+    try:
+        for soft in (True, False):
+            HUD.SOFT = soft
+            g = SCAN.new_game(0.0, "WE"); g.update(harvesters=[])
+            SCAN.timeline([g], [], None, [], None, [(10.0, 20), (11.0, 20), (20.0, 17), (21.0, 17)], [], [])
+            assert g["squadsLeft"] == [[10.0, 20], [20.0, 17]] and g.get("squadsLeftSoft") is (True if soft else None), g
+    finally:
+        HUD.SOFT = real_soft
 
 
 def test_crash_join_parts_of_two_sizes_stay_apart():
@@ -6525,6 +6562,14 @@ def test_crash_join_parts_of_two_sizes_stay_apart():
     assert all(Path(e.path).exists() for e in r.idx.values())
     assert ui.lines[-1] == ("Not joined after Apex crash (the parts were recorded at different sizes: 1920x1080, "
                             "2560x1440): the recordings are kept as they are."), ui.lines
+    import pcs_i18n                                                     # the line in French, reason included
+    try:
+        pcs_i18n.reset(); pcs_i18n.set_language("fr")
+        assert pcs_i18n.tx(ui.lines[-1]) == ("Pas joint après le crash d'Apex (les parties ont été enregistrées à des "
+                                             "tailles différentes : 1920x1080, 2560x1440) : les enregistrements sont "
+                                             "gardés tels quels."), pcs_i18n.tx(ui.lines[-1])
+    finally:
+        pcs_i18n.set_language("en")
 
 
 def test_chunk_cut_short_is_not_kept():

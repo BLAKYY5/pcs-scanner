@@ -1554,6 +1554,13 @@ class SquadsLeft43(SquadsLeft):
             m &= ~small[lab]
         return m
 
+def read_squads(a):
+    """The squads count on a 16:9 frame: SquadsLeft, then on soft text (SOFT: 1080p and smaller, scaled up) the soft-text
+    reader SquadsLeft43. On synthetic 1080p counters (dark plate) it reads 41 of 60 counts, none wrong; counts ending in
+    6, 8 or 9 and 60 are never read there (its second digit test refuses them): games[].squadsLeftSoft says so."""
+    v = SquadsLeft.read(a)
+    return SquadsLeft43.read(a) if v is None and SOFT else v
+
 def _soften(T, sx=0.5625, sy=0.75):
     """Digit shapes (font -> labels, n x 216 grey cells 12 x 18, widths) as a 4:3 stretched recording shows them: the
     game draws the HUD at its 4:3 render size (0.5625 of the width, 0.75 of the height of a 1440p 16:9 HUD), then the

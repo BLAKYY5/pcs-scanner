@@ -586,8 +586,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   1080p H.264 file (`test_readers_at_1080p`): ring clock, own stats and playlist emblem read as at 1440p, layout votes
   16:9, no wrong value. The squads counter's 16:9 reader read nothing there; on recordings 1200 high or less
   (`pcs_scan.soft_text` -> `HUD.SOFT`) `SquadsLeft43` (soft text, confirmed by the own-stats digit test) is tried after
-  it (8 of 12 synthetic counts, none wrong). Not checked on real 1080p footage yet (no 1080p recording on hand; the
-  check sets are 1440p). The debug overlay is engine text (not scaled like the HUD): at 1080p it likely reads nothing.
+  it (`HUD.read_squads`; also in `tools/region_cache.py` / `check_set.py`, from the cache's `size` / the recording).
+  All 60 counts on synthetic 1080p (dark plate): none wrong, but counts ending in 6, 8, 9 and 60 are never read (its
+  second digit test refuses them), so the first `squadsLeft` entry is not the start count and the last may be above the
+  placement: such games carry `squadsLeftSoft: true`, the scan `perf.softText: true`. Not checked on real 1080p
+  footage yet (no 1080p recording on hand; the check sets are 1440p): run check-scan on a 1080p copy before a release. The debug overlay is engine text (not scaled like the HUD): at 1080p it likely reads nothing.
   **Crash joins of two sizes** (audit fix 5): parts recorded at two sizes or with two codecs (screen or encoder changed
   between the crash and the restart) are not joined (`stitch.different_formats`, before ffmpeg): kept as separate
   recordings, "Not joined after Apex crash (the parts were recorded at different sizes: ...)".

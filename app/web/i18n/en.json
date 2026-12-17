@@ -1331,5 +1331,11 @@
  "Updates": "Updates",
  "Experimental updates": "Experimental updates",
  "Get test versions early. They can be unstable.": "Get test versions early. They can be unstable.",
- "Click: watch from {n} s before": "Click: watch from {n} s before"
+ "Click: watch from {n} s before": "Click: watch from {n} s before",
+ "Not joined after Apex crash ({why}): the recordings are kept as they are.": "Not joined after Apex crash ({why}): the recordings are kept as they are.",
+ "the parts were recorded at different sizes: {sizes}": "the parts were recorded at different sizes: {sizes}",
+ "the parts were recorded with different encoders: {codecs}": "the parts were recorded with different encoders: {codecs}",
+ "a part can't be read": "a part can't be read",
+ "the joined file can't be read": "the joined file can't be read",
+ "the joined file can't be played": "the joined file can't be played"
 }
