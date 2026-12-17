@@ -363,6 +363,13 @@ class Recorder:
         if not at or self.clock() < at:
             return
         self.rec_check_at = 0
+        size = getattr(self.obs, "source_size", None)      # the game's own picture size, Apex's window being up by now
+        try:
+            src = size() if size else None
+        except Exception:
+            src = None
+        if src and isinstance(getattr(self, "rec_video", None), dict):
+            self.rec_video["source"] = [int(src[0]), int(src[1])]   # events.json `video.source`: the scanner reads it
         elapsed = getattr(self.obs, "elapsed", None)
         try:
             running = elapsed() if elapsed else True
@@ -439,6 +446,27 @@ class Recorder:
             self.hub.report(self._report(key))
 
     # ---------------------------------------------------------- short sessions, Apex crashes (stitch.py)
+    def _tell_odd_shape(self, e, odd: str) -> None:
+        """A recording whose screen shape the scanner doesn't read: one corner message per shape (21:9, 16:10...),
+        then Activity lines only (odd-shapes.json: the shapes already told)."""
+        import json
+        from .settings import APP_DIR
+        f = APP_DIR / "odd-shapes.json"
+        shape = str(((_scan_json(e) or {}).get("layoutUnsupported") or {}).get("shape") or "?")
+        try:
+            told = set(json.loads(f.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            told = set()
+        if shape in told:
+            self._activity(f"{odd}. The recording is kept.")
+            return
+        self.ui.notify("Screen shape not supported", f"{odd}. The recording is kept.", sticky=True)
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(sorted(told | {shape})), encoding="utf-8")
+        except OSError:
+            pass
+
     def _activity(self, text: str) -> None:
         """One line in Home → Activity, no corner message."""
         say = getattr(self.ui, "activity", None)
@@ -913,7 +941,7 @@ class Recorder:
                 retention.save_index(self.idx)
                 sj = _scan_json(e)
                 if odd:                                  # kept, and the player is told why nothing was read
-                    self.ui.notify("Screen shape not supported", f"{odd}. The recording is kept.", sticky=True)
+                    self._tell_odd_shape(e, odd)
                 elif not e.nogame and rangeclips.wanted(sj, e.path):
                     lobby = rangeclips.kind(sj) == "lobby"
                     self.ui.notify("No game in this recording" if lobby else "Firing Range only",

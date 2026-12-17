@@ -6388,21 +6388,36 @@ def test_screen_shapes_the_scanner_cannot_read():
         def check(w, h, fr=None):
             SCAN.probe = lambda p: (w, h)
             return SCAN.layout_check("x.mp4", sample=lambda p, w_, h_: fr if fr is not None else 1 / 0)
-        assert check(1920, 1080) == {"size": [1920, 1080], "shape": "16:9", "crop": None, "unsupported": None}
+        assert check(1920, 1080) == {"size": [1920, 1080], "shape": "16:9", "crop": None, "source": None, "unsupported": None}
         assert check(1280, 960)["unsupported"] is None and check(0, 0)["unsupported"] is None     # ffprobe failed: as before
         c = check(1920, 1200, frames(1920, 1200, (0, 60, 1920, 1080)))
         assert c["crop"] == [0, 60, 1920, 1080] and c["unsupported"] is None
         u = check(3440, 1440, frames(3440, 1440, (0, 0, 3440, 1440)))
         assert u["crop"] is None and u["unsupported"] == "recorded at 3440x1440 (21:9): the scanner reads 16:9 and 4:3 stretched only"
         assert SCAN.crop_filter([0, 60, 1920, 1080]) == "crop=1920:1080:0:60," and SCAN.crop_filter(None) == ""
+        # the game's own picture size from events.json: a 16:9 game stretched over a 21:9 canvas is readable (no
+        # sampling, no suspicion); an odd source keeps the suspicion
+        SCAN.probe = lambda p: (3440, 1440)
+        assert SCAN.layout_check("x.mp4", sample=lambda *a: 1 / 0, source=(2560, 1440))["unsupported"] is None
+        assert SCAN.layout_check("x.mp4", sample=lambda *a: [], source=(3440, 1440))["unsupported"]
+        # the verdict comes after the scan: only an odd shape that read nothing (no game, < 10 layout votes, no Firing
+        # Range), never with --layout forced
+        odd = {"size": [3440, 1440], "shape": "21:9", "unsupported": "x"}
+        V = SCAN.unsupported_verdict
+        assert V(odd, [], {"layoutVotes": {"16:9": 3, "4:3": 0}}) is True
+        assert V(odd, [], {"layoutVotes": {"16:9": 10, "4:3": 0}}) is False         # read: a stretched 16:9 game
+        assert V(odd, [{"map": "WE"}], {"layoutVotes": {}}) is False
+        assert V(odd, [], {"layoutVotes": {}}, firing=[{"t0": 0, "t1": 60}]) is False
+        assert V(odd, [], {"layoutVotes": {}}, layout=False) is False                # --layout 16:9 (developers)
+        assert V(dict(odd, unsupported=None), [], {"layoutVotes": {}}) is False
         # never sent to the team server (its probe reads 16:9 only)
         SCAN.probe = lambda p: (3440, 1440)
         v = SCAN.mode_probe("x.mp4")
         assert v["send"] is False and v["why"] == "not a 16:9 recording" and v["stretches"] == []
     finally:
         SCAN.probe = real_probe
-    # real files (ffmpeg): a 21:9 recording gives an "unsupported" scan and nothing else; a 16:9 picture inside black
-    # bars gives the same frames as the picture alone
+    # real files (ffmpeg): a 21:9 recording that reads nothing gives an "unsupported" scan; a 16:9 game stretched over a
+    # 21:9 canvas is read as before; a 16:9 picture inside black bars gives the same frames as the picture alone
     import shutil
     if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         print("  (no ffmpeg: file part skipped)")
@@ -6419,16 +6434,46 @@ def test_screen_shapes_the_scanner_cannot_read():
     wide = make("Apex Legends_2026.12.17-20.00.mp4", "640x270")                 # 21:9
     out = folder / "out"
     (out).mkdir()
-    (out / (wide.stem + ".feed.json")).write_text("{}")                        # from an older scan: removed
     env = dict(os.environ, PCS_DATA_DIR=str(folder))
-    r = subprocess.run([sys.executable, str(Path(SCAN.__file__)), str(wide), "--out", str(out), "--cpu"], env=env,
-                       capture_output=True, text=True, timeout=120)
-    assert r.returncode == 0, r.stdout + r.stderr
-    d = json.loads((out / (wide.stem + ".scan.json")).read_text())
-    assert d["games"] == [] and d["perf"]["layout"] == "unsupported" and d["perf"]["frames"] == 0, d
+
+    def scan(video, *extra):
+        r = subprocess.run([sys.executable, str(Path(SCAN.__file__)), str(video), "--out", str(out), "--cpu", *extra],
+                           env=env, capture_output=True, text=True, timeout=180)
+        assert r.returncode == 0, r.stdout + r.stderr
+        return json.loads((out / (Path(video).stem + ".scan.json")).read_text()), r.stdout
+    d, said = scan(wide)
+    assert d["games"] == [] and d["perf"]["layout"] == "unsupported" and d["perf"]["frames"] == 3, d   # scanned, then judged
     assert d["layoutUnsupported"] == {"size": [640, 270], "shape": "21:9",
                                       "reason": "recorded at 640x270 (21:9): the scanner reads 16:9 and 4:3 stretched only"}
-    assert not (out / (wide.stem + ".feed.json")).exists() and "nothing read" in r.stdout
+    assert "nothing read" in said and not (out / (wide.stem + ".partial")).exists()
+    d, _ = scan(wide, "--layout", "16:9")                                        # forced (developers): no verdict
+    assert "layoutUnsupported" not in d and d["perf"]["layout"] == "16:9"
+    # a 16:9 game stretched over a 21:9 canvas (exclusive fullscreen on an ultrawide, OBS bounds stretch): 12 ring clock
+    # frames, read through the scale to 2560 x 1440 as before #188
+    from PIL import Image
+
+    def ring(v):
+        img = np.full((1440, 2560, 3), 40, np.uint8)
+        img[441:443, 70:370] = 240
+        m, s_ = divmod(v, 60)
+        for dg, (x0, x1) in zip((m, s_ // 10, s_ % 10), HUD.RSLOTS):
+            g = np.asarray(Image.fromarray((HUD.RING_T[str(dg)] * 255).astype(np.uint8)).resize((x1 - x0, 22), Image.BILINEAR)) > 127
+            img[452:474, x0:x1][g] = 245
+        img[460:464, 322:326] = img[468:472, 322:326] = 245
+        img[452:474, 60:62] = 245
+        return img
+    for i in range(12):
+        Image.fromarray(ring(170 - i)).resize((3440, 1440), Image.BICUBIC).save(folder / f"r{i:03d}.png")
+    stretched = folder / "Apex Legends_2026.12.17-21.30.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-framerate", "1", "-i", str(folder / "r%03d.png"), "-c:v", "libx264",
+                    "-g", "1", "-pix_fmt", "yuv420p", "-crf", "12", str(stretched)], check=True)
+    d, _ = scan(stretched)
+    assert "layoutUnsupported" not in d and d["perf"]["layout"] == "16:9" and d["perf"]["shape"] == "21:9", d["perf"]
+    assert d["perf"]["layoutVotes"]["16:9"] >= 10, d["perf"]["layoutVotes"]
+    # the same file with the game picture's size in events.json: no bar search, read as before
+    stretched.with_suffix(".events.json").write_text(json.dumps({"video": {"source": [2560, 1440]}}))
+    d, _ = scan(stretched)
+    assert "layoutUnsupported" not in d and d["perf"]["sourceSize"] == [2560, 1440]
     plain = make("plain.mp4", "320x180")
     boxed = make("boxed.mp4", "320x180", "320:200:0:10")                       # 16:9 inside 16:10, lossless
     shape = SCAN.layout_check(str(boxed))
@@ -6476,6 +6521,62 @@ def test_unsupported_shape_is_kept_and_told():
         assert pcs_i18n.tx("Screen shape not supported") == "Format d'écran non pris en charge"
     finally:
         pcs_i18n.set_language("en")
+    # one corner message per shape, then Activity lines only
+    from types import SimpleNamespace
+    from pcs_recorder.core import Recorder as R
+    from pcs_recorder.settings import APP_DIR
+    (APP_DIR / "odd-shapes.json").unlink(missing_ok=True)
+    odd["layoutUnsupported"] = {"size": [3440, 1440], "shape": "21:9", "reason": "x"}
+    (sc / "Apex Legends_odd.scan.json").write_text(json.dumps(odd))
+    notes, lines = [], []
+    fake = SimpleNamespace(ui=SimpleNamespace(notify=lambda *a, **k: notes.append(a)), _activity=lines.append)
+    text = unsupported_shape(e)
+    R._tell_odd_shape(fake, e, text)
+    R._tell_odd_shape(fake, e, text)
+    assert len(notes) == 1 and notes[0][0] == "Screen shape not supported" and lines == [f"{text}. The recording is kept."]
+    odd["layoutUnsupported"]["shape"] = "16:10"                     # another shape: told once too
+    (sc / "Apex Legends_odd.scan.json").write_text(json.dumps(odd))
+    R._tell_odd_shape(fake, e, unsupported_shape(e))
+    assert len(notes) == 2 and json.loads((APP_DIR / "odd-shapes.json").read_text()) == ["16:10", "21:9"]
+    # the game picture's own size goes into events.json (`video.source`), read from OBS at the recording check
+    from pcs_recorder import obs as obsmod
+    o = obsmod.OBS(settings.Settings())
+    o.c = SimpleNamespace(get_scene_item_id=lambda sc_, src: SimpleNamespace(scene_item_id=7),
+                          get_scene_item_transform=lambda sc_, i: SimpleNamespace(
+                              scene_item_transform={"sourceWidth": 2560.0, "sourceHeight": 1440.0}))
+    assert o.source_size() == (2560, 1440)
+    o.c = SimpleNamespace(get_scene_item_id=lambda *a: 1 / 0)
+    assert o.source_size() is None
+    rec = SimpleNamespace(rec_check_at=1.0, clock=lambda: 100.0, rec_video={"screen": [3440, 1440]},
+                          obs=SimpleNamespace(source_size=lambda: (2560, 1440), elapsed=lambda: 30.0))
+    R._check_recording(rec)
+    assert rec.rec_video == {"screen": [3440, 1440], "source": [2560, 1440]} and rec.rec_check_at == 0
+
+
+def test_keyframes_same_bytes_at_1440p():
+    """keyframes() always scales to 2560 x 1440 (#188): at that size the scale is a no-op. Pinned on the build's own
+    ffmpeg: a 2560 x 1440 file gives the very bytes ffmpeg gives without any scale filter."""
+    import hashlib
+    import shutil
+    import subprocess
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        print("  (no ffmpeg: skipped)")
+        return
+    SCAN = _scanner()
+    v = TMP / f"kf1440-{_uniq()}.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=2560x1440:r=30:d=2",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p", str(v)], check=True)
+    real = SCAN.DECODER
+    try:
+        SCAN.DECODER = ("CPU", [])
+        got = [hashlib.sha1(img.tobytes()).hexdigest() for _, img in SCAN.keyframes(str(v))]
+    finally:
+        SCAN.DECODER = real
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-skip_frame", "nokey", "-i", str(v), "-fps_mode", "passthrough",
+                          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+    n = 2560 * 1440 * 3
+    ref = [hashlib.sha1(raw[k * n:(k + 1) * n]).hexdigest() for k in range(len(raw) // n)]
+    assert len(got) == 2 and got == ref, (len(got), len(ref))
 
 
 def test_chunk_cut_short_is_not_kept():

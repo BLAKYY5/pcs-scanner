@@ -420,8 +420,11 @@ def probe(path):
 # Every frame is scaled to 2560 x 1440 and the readers know two layouts: 16:9, and 4:3 stretched to 16:9 (a 4:3 video
 # scaled to 16:9 is exactly that). Apex keeps its HUD at the screen's own shape, so a 16:10, 21:9, 32:9 or 5:4 recording
 # scaled to 16:9 puts every HUD element off its box: nothing read, or a few stray reads, and the recording could even
-# pass for one with no game (deleted early). Such a recording is not read at all: the scan says why (`perf.layout`
-# 'unsupported', top level `layoutUnsupported`) and runs no reader. A readable picture inside black bars (Apex's own
+# pass for one with no game (deleted early). But a 16:9 / 4:3 game stretched by OBS over a 21:9 or 16:10 canvas (exclusive
+# fullscreen on an ultrawide) reads fine once scaled, so the file's shape alone never refuses a scan: an odd shape is
+# scanned as before, and only when that scan found no game and (nearly) no layout vote does it say why (`perf.layout`
+# 'unsupported', top level `layoutUnsupported`). The app writes the game picture's own size (`video.source` in
+# events.json): a 16:9 / 4:3 source is readable whatever the canvas. A readable picture inside black bars (Apex's own
 # aspect setting, e.g. 16:9 on a 16:10 screen) is cut out of the bars first (`perf.crop`) and read as usual.
 SHAPE_TOL = 0.03                                    # |w / h - shape| allowed
 READABLE = (('16:9', 16 / 9), ('4:3', 4 / 3))
@@ -470,12 +473,28 @@ def sample_grey(path, w, h, n=BAR_FRAMES):
         if len(raw) == w * h: out.append(np.frombuffer(raw, np.uint8).reshape(h, w))
     return out
 
-def layout_check(path, sample=None):
+UNSUPPORTED_VOTES = 10   # an odd shape whose scan found no game and fewer layout votes than this: not read
+
+def source_size(path):
+    """The game picture's own size in OBS before it was stretched over the canvas: events.json `video.source` [w, h]
+    next to the recording (app 17 Dec 2026 and later), else None."""
+    try:
+        with open(os.path.splitext(path)[0] + '.events.json', encoding='utf-8') as fh:
+            w, h = (json.load(fh).get('video') or {}).get('source') or (0, 0)
+        return (int(w), int(h)) if int(w) > 0 and int(h) > 0 else None
+    except Exception: return None
+
+def layout_check(path, sample=None, source=None):
     """Can the readers read this recording's shape? -> {'size': [w, h], 'shape', 'crop': [x, y, cw, ch] or None,
-    'unsupported': the reason, or None}. A size that can't be read (ffprobe failed) passes: the scan goes on as before."""
+    'source': the game picture's size from events.json or None, 'unsupported': the reason it may not be readable, or
+    None}. The scan always runs (a 16:9 / 4:3 game stretched by OBS over a 21:9 or 16:10 canvas reads fine once scaled
+    to 2560 x 1440); 'unsupported' is only a suspicion that `unsupported_verdict` confirms after the scan. A size that
+    can't be read (ffprobe failed) passes as before."""
     w, h = probe(path); shape = shape_of(w, h)
-    res = {'size': [w, h], 'shape': shape, 'crop': None, 'unsupported': None}
+    src = source if source is not None else source_size(path)
+    res = {'size': [w, h], 'shape': shape, 'crop': None, 'source': list(src) if src else None, 'unsupported': None}
     if not shape or shape in ('16:9', '4:3'): return res
+    if src and shape_of(*src) in ('16:9', '4:3'): return res      # a readable game stretched over the canvas
     crop = find_picture((sample or sample_grey)(path, w, h), w, h)
     if crop:
         res['crop'] = crop
@@ -1311,25 +1330,21 @@ def game_ends(games, samples, squads=None, own=None):
                 if r.get('endsAt') is not None and r['endsAt'] > end: r['endsAfterGame'] = True
     return games
 
-def unsupported_result(path, name, out, shape):
-    """The scan of a recording whose shape no reader can read: no game, no reader run, and why. `perf.layout`
-    'unsupported' (else '16:9' / '4:3 stretched'), top level `layoutUnsupported` {size, shape, reason}; the app keeps
-    such a recording (never 'no game') and says so. An older feed.json of the file is removed (it can't be right)."""
+def unsupported_verdict(shape, games, perf, firing=None, layout=None):
+    """The scan of an odd shape (16:10, 21:9, 32:9, 5:4..., no 16:9 / 4:3 picture in bars, no readable game picture in
+    events.json) read nothing: no game, fewer than UNSUPPORTED_VOTES layout votes, no Firing Range. Then its HUD was
+    at the screen's own shape, which no reader knows: the scan says so instead of passing for a recording with no game.
+    A layout forced with --layout (developers) never gets the verdict."""
+    if not shape.get('unsupported') or layout is not None or games or firing: return False
+    return sum((perf.get('layoutVotes') or {}).values()) < UNSUPPORTED_VOTES
+
+def mark_unsupported(res, shape):
+    """`perf.layout` 'unsupported' (else '16:9' / '4:3 stretched') + `layoutReason`, top level `layoutUnsupported`
+    {size, shape, reason}: the app keeps such a recording (never 'no game') and says so."""
     w, h = shape['size']
-    print(f"  layout: unsupported, {shape['unsupported']}; nothing read", flush=True)
-    st = rec_start(path)
-    res = {'scanner': VERSION, 'scannerBuild': build_stamp(), 'file': os.path.basename(path), 'recStart': st,
-           'scannedAt': datetime.datetime.now().isoformat(timespec='seconds'), 'events': 0,
-           'perf': {'layout': 'unsupported', 'layoutReason': shape['unsupported'], 'videoSize': [w, h],
-                    'shape': shape['shape'], 'layoutVotes': {'4:3': 0, '16:9': 0}, 'feedLines': 0, 'frames': 0},
-           'layoutUnsupported': {'size': [w, h], 'shape': shape['shape'], 'reason': shape['unsupported']},
-           'ringLabels': [], 'games': []}
-    try: os.remove(os.path.join(out, name + '.feed.json'))
-    except OSError: pass
-    op = os.path.join(out, name + '.scan.json')
-    json.dump(res, open(op, 'w'), indent=1)
-    print(f'  -> 0 game(s): screen shape not supported')
-    print(f'  saved {op}')
+    res['perf'].update(layout='unsupported', layoutReason=shape['unsupported'], videoSize=[w, h], shape=shape['shape'])
+    res['layoutUnsupported'] = {'size': [w, h], 'shape': shape['shape'], 'reason': shape['unsupported']}
+    print(f"  layout: unsupported, {shape['unsupported']}: nothing read", flush=True)
     return res
 
 def main():
@@ -1370,15 +1385,14 @@ def main():
         else:
             shape = layout_check(path)
             HUD.CROP = crop_filter(shape['crop'])
-            if shape['unsupported']:          # no reader runs on a shape it can't read: the scan says so instead
-                unsupported_result(path, name, A.out, shape)
-                continue
             if shape['crop']: print(f"  picture inside black bars: {shape['crop'][2]}x{shape['crop'][3]} read from "
                                     f"{shape['size'][0]}x{shape['size'][1]}", flush=True)
             resume = os.path.join(A.out, name + '.partial')       # finished chunks, until the scan is complete
             if A.fresh: Resume(resume, path, [], ('', []), snap).clear()
             events, samples, labels, perf = scan_video(path, snap, A.workers, A.chunks, resume, A.duration or None)
-            if shape['crop']: perf['crop'] = shape['crop']; perf['videoSize'] = shape['size']
+            if shape['crop']: perf['crop'] = shape['crop']
+            if shape['shape'] not in ('16:9', ''): perf['videoSize'] = shape['size']; perf['shape'] = shape['shape']
+            if shape['source']: perf['sourceSize'] = shape['source']
         t_tl = time.time()
         # Firing Range: its stretches, then (unless --firing-range) every read inside them is dropped
         firing = HUD.range_stretches(perf.pop('_range', []), [s[0] for s in samples if s[2] is not None] +
@@ -1495,6 +1509,8 @@ def main():
                'events': len(events), 'perf': {k: (round(v, 1) if isinstance(v, float) else v) for k, v in perf.items()},
                'ringLabels': labels.export(), 'games': games}
         if skip: res['skippedGames'] = sum(1 for g in games if g.get('skipped'))
+        if kind == 'video' and unsupported_verdict(shape, games, perf, firing, LAYOUT):
+            mark_unsupported(res, shape)
         if firing:              # Firing Range stretches [{t0, t1, reads}]: left out of every game (kept with --firing-range)
             res['firingRange'] = firing
             res['perf']['feedLinesFiringRange'] = range_lines
