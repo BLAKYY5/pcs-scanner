@@ -416,6 +416,14 @@ def probe(path):
         return int(o[0]), int(o[1])
     except Exception: return 0, 0
 
+SOFT_H = 1200      # recordings this high or lower (1080p, 900p, 768p) are scaled up x1.2 or more: softer text
+
+def soft_text(path, height=None):
+    """The recording is scaled up to 1440 high by 1.2 or more (1080p and smaller): HUD.SOFT. height: the picture's own
+    height when it is not the file's (a picture cut out of black bars)."""
+    h = height if height is not None else probe(path)[1]
+    return 0 < h <= SOFT_H
+
 DECODER = None   # ffmpeg input options chosen by pick_decoder()
 NATIVE = {'av1': 'av1', 'hevc': 'hevc', 'h264': 'h264'}
 
@@ -662,6 +670,9 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
             # readers (softer text: the game draws the HUD at its 4:3 render size)
             try: sq = (HUD.SquadsLeft43 if st else HUD.SquadsLeft).read(view_top_once() if st else img)
             except Exception: sq = None
+            if sq is None and not st and HUD.SOFT:     # 1080p and smaller, scaled up: the soft-text reader (confirmed)
+                try: sq = HUD.read_squads(img)
+                except Exception: sq = None
             if sq: perf.setdefault('_squads', []).append((round(t, 2), sq))
             try: own = (HUD.OwnStats43 if st else HUD.OwnStats).read(view_top_once() if st else img)
             except Exception: own = {}
@@ -842,6 +853,7 @@ def _segment(args):
     """Worker: scan one chunk of the recording (runs in its own process)."""
     path, start, end, snap, dec, layout = args
     global DECODER, LAYOUT; DECODER = dec; HUD.DEC = dec[1]; LAYOUT = layout
+    HUD.SOFT = soft_text(path)
     perf = {}
     ev, sm, lb = scan_frames(keyframes(path, start, end), snap, quiet=True, perf=perf)
     return start, ev, sm, [(r, n) for r, n in zip(lb.reps, lb.n)], perf
@@ -1172,6 +1184,9 @@ def timeline(games, samples, path=None, rank=None, mode=None, squads=None, own=N
         g['samples'] = S
         if squads:
             g['squadsLeft'] = HUD.squads_timeline(squads, g['tStart'], hi)
+            # soft text (1080p): counts ending in 6, 8, 9 and 60 are never read, so the first entry is not the start
+            # count and the last may be above the placement (a 6th place reads 7): said with the counts
+            if HUD.SOFT: g['squadsLeftSoft'] = True
         if own:                 # the recording player's own numbers: the value of the game's last two reads (stat_final)
             st = {}
             end = max((t_ for t_, _ in own if g['tStart'] <= t_ < hi), default=None)
@@ -1273,7 +1288,9 @@ def main():
         else:
             resume = os.path.join(A.out, name + '.partial')       # finished chunks, until the scan is complete
             if A.fresh: Resume(resume, path, [], ('', []), snap).clear()
+            HUD.SOFT = soft_text(path)            # the timeline marks soft-text squads counts (squadsLeftSoft)
             events, samples, labels, perf = scan_video(path, snap, A.workers, A.chunks, resume, A.duration or None)
+            if HUD.SOFT: perf['softText'] = True
         t_tl = time.time()
         # Firing Range: its stretches, then (unless --firing-range) every read inside them is dropped
         firing = HUD.range_stretches(perf.pop('_range', []), [s[0] for s in samples if s[2] is not None] +
