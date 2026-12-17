@@ -637,6 +637,9 @@ class Backend:
                                          for g in d.get("games", [])],
                                "recStart": d.get("recStart"), "feedLines": d.get("perf", {}).get("feedLines"),
                                "firingRange": [[r.get("t0"), r.get("t1")] for r in d.get("firingRange") or [] if isinstance(r, dict)]}
+                    odd = d.get("layoutUnsupported")
+                    if isinstance(odd, dict):          # a screen shape the scanner doesn't read: nothing was read
+                        summary["unsupported"] = {"size": odd.get("size"), "shape": odd.get("shape")}
                 except Exception:
                     summary = None
             status = "scanned" if scan else "not scanned"
