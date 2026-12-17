@@ -119,6 +119,22 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   OBS_BOUNDS_STRETCH, top left 0, 0, no crop; `OBS.fit_capture` after the source is made and at every recording start).
   OBS re-fits it itself when the source's size changes. A source already at the canvas size (16:9) is drawn at scale 1:
   the same pixels as before.
+  Odd-resolution audit (17 Dec 2026): the 4:3 / 5:4 desktop swap happens only on a 16:9 screen (its largest listed
+  size, the panel's own; a real 4:3 / 5:4 monitor lists 16:9 sizes through GPU scaling and was recorded stretched:
+  now its desktop is kept). The canvas follows the screen Apex is on (`runtime.target_screen`: Apex's biggest visible
+  window via EnumWindows + the process-name snapshot, no process opened, `MonitorFromWindow`; else the screen it was
+  last seen on while recording, `screen.json` in the data folder, written by `ObsAdapter.note_screen` at the recording
+  check a little after the start, with that screen's canvas size; else the primary one; a remembered screen counts only
+  while `attached_screens` (EnumDisplayMonitors) lists it). At that check Apex's screen is compared with the one the
+  canvas was taken from (`ObsAdapter.canvas_screen`): different = one Activity line and events.json
+  `video.screenMismatch` {apex, canvas}; OBS can't change its canvas while it records, so that session keeps the other
+  screen's shape and the next one records Apex's screen. `display` capture still takes OBS's default monitor.
+  Windows' saved desktop size (ENUM_REGISTRY_SETTINGS) comes back 0 x 0 on some PCs (the coach's, even for the primary
+  screen): `desktop_mode` gives None then, and `known_desktop` uses the size seen while Apex was closed
+  (`screen.json` `desktops`), else the size right now (logged). Win32 calls go through a private
+  `ctypes.WinDLL("user32")` (`runtime._u32`), never `ctypes.windll` with changed argtypes.
+  Recording check item "Screen shape" (`precheck.screen_item`): 16:9 / 4:3 green, any other shape amber ("Apex drawn at
+  this shape can't be scanned"; a 16:9 / 4:3 game stretched or in black bars on that screen is read, #188).
 - **Recordings folder** (same player: `Unable to open file` in OBS's log; Windows Defender's Controlled folder access
   keeps unknown programs, our portable OBS included, from writing in Videos / Documents…): before every start
   `Recorder._folder_ready` makes the folder in Settings if missing (nothing else) and writes + removes a small file;
