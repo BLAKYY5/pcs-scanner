@@ -658,6 +658,10 @@ class Recorder:
         if len(parts) < 2 or None in durs:
             self._join_failed(chain, "a part can't be read")
             return
+        why = stitch.different_formats(parts)            # two sizes / codecs: kept apart, never one odd file
+        if why:
+            self._join_failed(chain, why)
+            return
         out, _ = stitch.join_paths(parts[0])
         try:
             proc = stitch.start_join(parts, out)

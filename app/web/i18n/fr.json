@@ -1335,5 +1335,11 @@
  "Screen shape not supported": "Format d'écran non pris en charge",
  "Recorded at {size} ({shape}): the scanner reads 16:9 and 4:3 stretched only. The recording is kept.": "Enregistré en {size} ({shape}) : le scanner lit seulement le 16:9 et le 4:3 étiré. L'enregistrement est gardé.",
  "Recorded at {size} ({shape}): the scanner reads 16:9 and 4:3 stretched only": "Enregistré en {size} ({shape}) : le scanner lit seulement le 16:9 et le 4:3 étiré",
- "Screen shape not supported: nothing read": "Format d'écran non pris en charge : rien n'a été lu"
+ "Screen shape not supported: nothing read": "Format d'écran non pris en charge : rien n'a été lu",
+ "Not joined after Apex crash ({why}): the recordings are kept as they are.": "Pas joint après le crash d'Apex ({why}) : les enregistrements sont gardés tels quels.",
+ "the parts were recorded at different sizes: {sizes}": "les parties ont été enregistrées à des tailles différentes : {sizes}",
+ "the parts were recorded with different encoders: {codecs}": "les parties ont été enregistrées avec des encodeurs différents : {codecs}",
+ "a part can't be read": "une partie ne peut pas être lue",
+ "the joined file can't be read": "le fichier joint ne peut pas être lu",
+ "the joined file can't be played": "le fichier joint ne peut pas être lu jusqu'au bout"
 }

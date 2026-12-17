@@ -117,6 +117,8 @@ def cache_reads(root=None):
             if caches[rec] is None: print(f'  no cache for {rec} in {d}: its truths count as unread', flush=True)
         c = caches[rec]
         if c is None: return []
+        import pcs_hud as HUD
+        HUD.SOFT = c.soft                               # as the scanner reads that recording (1080p: soft text)
         out = []
         for t, a in c.frames(t0, t1, RC.boxes_for(readers)):
             vals = {}
@@ -164,6 +166,8 @@ def video_reads(roots, layout='16:9'):
     def reads_at(rec, t0, t1, readers):
         path = files.get(rec)
         if path is None: print(f'  no recording {rec}: its truths count as unread', flush=True); return []
+        import pcs_hud as HUD
+        HUD.SOFT = S.soft_text(path)
         out = []
         for t, a in S.keyframes(path, max(0.0, t0), t1):
             vals = {}

@@ -6579,6 +6579,228 @@ def test_keyframes_same_bytes_at_1440p():
     assert len(got) == 2 and got == ref, (len(got), len(ref))
 
 
+def _hud_frames_1440(squad_counts=(20, 17, 13, 11, 9, 4, 1, 58, 36, 45, 28, 3)):
+    """Synthetic 1440p HUD pictures drawn from the readers' own shape tables (no game picture): ring clock m:ss, own
+    stats strip, squads counter, playlist emblem. -> (name, frame, value the reader must give)."""
+    import numpy as np
+    from PIL import Image
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_hud as HUD
+
+    def ring(v):
+        img = np.full((1440, 2560, 3), 40, np.uint8)
+        img[441:443, 70:370] = 240
+        m, s = divmod(v, 60)
+        for d, (x0, x1) in zip((m, s // 10, s % 10), HUD.RSLOTS):
+            g = np.asarray(Image.fromarray((HUD.RING_T[str(d)] * 255).astype(np.uint8)).resize((x1 - x0, 22), Image.BILINEAR)) > 127
+            img[452:474, x0:x1][g] = 245
+        img[460:464, 322:326] = img[468:472, 322:326] = 245                  # colon
+        img[452:474, 60:62] = 245                                             # the label starts at x 60
+        return img
+
+    def squads(n):
+        img = np.full((1440, 2560, 3), 40, np.uint8)
+        for x in range(2140, 2286, 16): img[77:99, x:x + 4] = 255            # stands in for the words
+        img[77:99, 2288:2292] = 255
+        x = 2130
+        for ch in reversed(str(n)):
+            bits = next(t for d, t in HUD.SquadsLeft.T if d == ch)
+            g = np.array([(bits >> (191 - i)) & 1 for i in range(192)], np.uint8).reshape(16, 12)
+            img[77:99, x - 14:x][np.asarray(Image.fromarray(g * 255).resize((14, 22), Image.NEAREST)) > 127] = 255
+            x -= 18
+        return img
+
+    def strip(kills, assists, knocks, damage):
+        img = np.full((1440, 2560, 3), 40, np.uint8)
+        d0, _ = _own_put(HUD, img, "S", str(damage), x_end=2336)
+        img[132:156, d0 - 40:d0 - 3] = 255
+        left = d0 - 70
+        img[126:162, left - 105:left] = 250; img[131:157, left - 80:left - 44] = 20
+        _own_put(HUD, img, "K", str(knocks), x_start=left - 41); left -= 125
+        a0 = left - 20 - 15 * len(str(assists))
+        _own_put(HUD, img, "B", str(assists), x_start=a0); img[132:157, a0 - 41:a0 - 3] = 255
+        k0, _ = _own_put(HUD, img, "B", str(kills), x_end=a0 - 41 - 24); img[132:157, k0 - 34:k0 - 9] = 255
+        return img
+
+    def emblem(i):
+        key, mode, rgb, mask = [e for e in HUD.ModeEmblem.T if e[1]][i]
+        img = np.full((1440, 2560, 3), 90, np.uint8)
+        h, w = HUD.ModeEmblem.SIZE
+        big = np.asarray(Image.fromarray(rgb.astype(np.uint8)).resize((w, h), Image.NEAREST))
+        m = np.asarray(Image.fromarray(mask.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 0
+        img[8:8 + h, 2422:2422 + w][m] = big[m]
+        return img, (key, mode)
+    out = [("ring", ring(v), v) for v in (155, 154, 59, 452, 7, 288)]
+    out += [("own", strip(*k), dict(zip(("kills", "assists", "knocks", "damage"), k))) for k in ((3, 1, 2, 716), (12, 10, 6, 2051), (0, 0, 1, 54))]
+    out += [("squads", squads(n), n) for n in squad_counts]
+    out += [("emblem",) + emblem(i) for i in range(len([e for e in HUD.ModeEmblem.T if e[1]]))]
+    return out
+
+
+def test_readers_at_1080p():
+    """Odd-resolution audit fix 1 (17 Dec 2026): 1920 x 1080 is the most common player screen and had no evidence.
+    The HUD is drawn at the screen's height (design x 1080 / 1080), so a 1080p recording is the 1440p picture at 0.75,
+    scaled back up x1.33 by the scanner: same places, softer text. Synthetic HUD pictures (the readers' own shapes, no
+    game picture) go down to 1080p and back up, as a picture and through a real 1080p H.264 file and keyframes(): ring
+    clock, own stats and playlist emblem read as at 1440p; layout votes say 16:9; no reader gives a wrong value. The
+    squads counter's 16:9 reader read nothing at 1080p (tight white cut and digit heights): on recordings 1200 high or
+    less (`soft_text`) the soft-text reader of 4:3 stretched recordings (confirmed by a second digit test) is tried
+    after it; at 1440p nothing changes."""
+    import shutil
+    import subprocess
+    import numpy as np
+    from PIL import Image
+    SCAN = _scanner()
+    import pcs_hud as HUD
+    frames = _hud_frames_1440()
+
+    def read(name, a, soft):
+        if name == "ring":
+            return (HUD.read_ring(a) or {}).get("v")
+        if name == "own":
+            return HUD.OwnStats.read(a)
+        if name == "squads":
+            v = HUD.SquadsLeft.read(a)
+            return HUD.SquadsLeft43.read(a) if v is None and soft else v
+        r = HUD.ModeEmblem.read(a)
+        return r[:2] if r else None
+
+    def p1080(img):
+        return np.asarray(Image.fromarray(img).resize((1920, 1080), Image.BICUBIC).resize((2560, 1440), Image.BICUBIC))
+    got = {}
+    for name, img, want in frames:
+        assert read(name, img, False) == want, (name, want, read(name, img, False))     # 1440p: as before
+        v = read(name, p1080(img), True)
+        assert v in (want, None), (name, want, v)                                       # never a wrong value
+        got.setdefault(name, []).append(v == want)
+    assert all(got["ring"]) and all(got["own"]) and all(got["emblem"]), got
+    assert sum(got["squads"]) >= 7, got["squads"]                                      # 8 / 12 on 17 Dec 2026
+    assert not any(HUD.SquadsLeft.read(p1080(img)) not in (want, None) for n, img, want in frames if n == "squads")
+    # every count 1..60 at 1080p (dark plate), through HUD.read_squads as the scanner reads it: never a wrong count; the
+    # holes are named (counts ending in 6, 8, 9 and 60: the second digit test refuses them), so the timeline's first
+    # entry is not the start count and its last may be above the placement: scans say so (`squadsLeftSoft`).
+    # Real 1080p footage (check-scan) is still needed before a release.
+    real_soft = HUD.SOFT
+    try:
+        HUD.SOFT = True
+        wrong, unread = [], []
+        for _, img, n in [f for f in _hud_frames_1440(range(1, 61)) if f[0] == "squads"]:
+            v = HUD.read_squads(p1080(img))
+            if v is None: unread.append(n)
+            elif v != n: wrong.append((n, v))
+        HUD.SOFT = False
+        sq17 = next(f[1] for f in _hud_frames_1440([17]) if f[0] == "squads")
+        assert HUD.read_squads(p1080(sq17)) is None and HUD.read_squads(sq17) == 17       # not soft: as before
+    finally:
+        HUD.SOFT = real_soft
+    assert wrong == [], wrong
+    assert unread == [6, 8, 9, 16, 18, 19, 26, 28, 29, 36, 38, 39, 46, 48, 49, 56, 58, 59, 60], unread
+    # a real 1080p file (area downscale, H.264, one keyframe a second) through the scanner's own decoding
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        print("  (no ffmpeg: file part skipped)")
+        return
+    folder = TMP / f"p1080-{_uniq()}"
+    folder.mkdir()
+    first = lambda kind: next(f for f in frames if f[0] == kind)
+    pick = [f for f in frames if f[0] == "ring"][:3] + [first("own"), first("squads"), first("emblem")]
+    for i, (_, img, _) in enumerate(pick):
+        Image.fromarray(img).save(folder / f"{i:03d}.png")
+    v = folder / "Apex Legends_2026.12.17-21.00.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-framerate", "1", "-i", str(folder / "%03d.png"), "-vf",
+                    "scale=1920:1080:flags=area", "-c:v", "libx264", "-g", "1", "-pix_fmt", "yuv420p", "-crf", "12", str(v)],
+                   check=True)
+    assert SCAN.probe(str(v)) == (1920, 1080) and SCAN.soft_text(str(v)) is True
+    real_dec, real_soft = SCAN.DECODER, HUD.SOFT
+    try:
+        SCAN.DECODER = ("CPU", [])
+        kf = list(SCAN.keyframes(str(v)))
+        assert [t for t, _ in kf] == [float(i) for i in range(len(pick))] and all(a.shape == (1440, 2560, 3) for _, a in kf)
+        for (name, _, want), (_, a) in zip(pick, kf):
+            assert read(name, a, True) == want, (name, want, read(name, a, True))
+        HUD.SOFT = SCAN.soft_text(str(v))
+        perf = {}
+        _, samples, _ = SCAN.scan_frames(iter(kf), quiet=True, perf=perf)
+        assert perf["_votes169"] == 3 and perf["_votes43"] == 0, perf                   # layout: 16:9
+        assert [s[2] for s in samples] == [w for n, _, w in pick if n == "ring"]
+        assert perf.get("_squads") == [(4.0, 20)], perf.get("_squads")
+        assert perf["_own"][0][1] == {"kills": 3, "assists": 1, "knocks": 2, "damage": 716}, perf["_own"]
+    finally:
+        SCAN.DECODER, HUD.SOFT = real_dec, real_soft
+    assert SCAN.soft_text(str(folder / "missing.mp4")) is False
+    assert SCAN.soft_text("x.mp4", height=1080) is True and SCAN.soft_text("x.mp4", height=1440) is False
+    # the scan says it read soft text
+    import json
+    out = folder / "out"
+    r = subprocess.run([sys.executable, str(Path(SCAN.__file__)), str(v), "--out", str(out), "--cpu"],
+                       env=dict(os.environ, PCS_DATA_DIR=str(folder)), capture_output=True, text=True, timeout=180)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert json.loads((out / (v.stem + ".scan.json")).read_text())["perf"]["softText"] is True
+    # a game's squads counts read on soft text carry the mark: not the start count, maybe above the placement
+    real_soft = HUD.SOFT
+    try:
+        for soft in (True, False):
+            HUD.SOFT = soft
+            g = SCAN.new_game(0.0, "WE"); g.update(harvesters=[])
+            SCAN.timeline([g], [], None, [], None, [(10.0, 20), (11.0, 20), (20.0, 17), (21.0, 17)], [], [])
+            assert g["squadsLeft"] == [[10.0, 20], [20.0, 17]] and g.get("squadsLeftSoft") is (True if soft else None), g
+    finally:
+        HUD.SOFT = real_soft
+
+
+def test_crash_join_parts_of_two_sizes_stay_apart():
+    """Odd-resolution audit fix 5 (17 Dec 2026): the screen size changed between an Apex crash and the restart. Joined
+    by stream copy, the file's picture would change size halfway (the scanner decided its scale from the first part).
+    Parts of two sizes or two codecs are now kept as separate recordings, as when a join fails."""
+    import subprocess
+    import shutil
+    from pcs_recorder import stitch
+    fmts = {"a": (2560, 1440, "av1"), "b": (2560, 1440, "av1"), "c": (1920, 1080, "av1"), "d": (2560, 1440, "hevc"),
+            "x": (0, 0, "")}
+    probe = fmts.__getitem__
+    assert stitch.different_formats(["a", "b"], probe) == ""
+    assert stitch.different_formats(["a", "x", "b"], probe) == ""                 # unreadable: the join's own checks
+    assert stitch.different_formats(["a", "c"], probe) == "the parts were recorded at different sizes: 1920x1080, 2560x1440"
+    assert stitch.different_formats(["a", "d"], probe) == "the parts were recorded with different encoders: av1, hevc"
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        print("  (no ffmpeg: file part skipped)")
+        return
+    folder = TMP / f"join2-{_uniq()}"
+    folder.mkdir()
+    for name, size in (("big.mp4", "320x180"), ("small.mp4", "256x144")):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"testsrc=s={size}:r=30:d=1",
+                        "-c:v", "mpeg4", "-g", "30", str(folder / name)], check=True)
+    assert stitch.video_format(str(folder / "big.mp4")) == (320, 180, "mpeg4")
+    assert stitch.video_format(str(folder / "nothing.mp4")) == (0, 0, "")
+    assert "different sizes" in stitch.different_formats([str(folder / "big.mp4"), str(folder / "small.mp4")])
+    # the recorder keeps both, with the usual Activity line
+    r, ui, clock, apex, sig, durs, ends, recycled, session = _crash_recorder(real=True, minutes=1)
+    real = stitch.different_formats
+    stitch.different_formats = lambda paths, probe=None: "the parts were recorded at different sizes: 1920x1080, 2560x1440"
+    try:
+        session(2, crash="Apex crash window (crashmsg.exe)", gap=1)
+        apex["on"] = True; r.tick()
+        clock["t"] += 10 * 60
+        apex["on"] = False; r.tick()
+        for _ in range(50):
+            if not r.js["joins"]:
+                break
+            time.sleep(0.05); r.tick()
+    finally:
+        stitch.different_formats = real
+    assert r.join_job is None and not r.js["joins"] and len(r.idx) == 2 and recycled == []
+    assert all(Path(e.path).exists() for e in r.idx.values())
+    assert ui.lines[-1] == ("Not joined after Apex crash (the parts were recorded at different sizes: 1920x1080, "
+                            "2560x1440): the recordings are kept as they are."), ui.lines
+    import pcs_i18n                                                     # the line in French, reason included
+    try:
+        pcs_i18n.reset(); pcs_i18n.set_language("fr")
+        assert pcs_i18n.tx(ui.lines[-1]) == ("Pas joint après le crash d'Apex (les parties ont été enregistrées à des "
+                                             "tailles différentes : 1920x1080, 2560x1440) : les enregistrements sont "
+                                             "gardés tels quels."), pcs_i18n.tx(ui.lines[-1])
+    finally:
+        pcs_i18n.set_language("en")
+
+
 def test_chunk_cut_short_is_not_kept():
     """A chunk whose ffmpeg stops before the chunk's end (killed with the scan tree, a decoder crash) must fail, never
     count as finished. 20 Nov 2026: a scan stopped mid-chunk kept such a chunk in .partial; the rerun went on from it,
