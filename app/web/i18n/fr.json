@@ -1331,5 +1331,9 @@
  "Updates": "Mises à jour",
  "Experimental updates": "Mises à jour expérimentales",
  "Get test versions early. They can be unstable.": "Reçois les versions de test en avance. Elles peuvent être instables.",
- "Click: watch from {n} s before": "Clic : voir à partir de {n} s avant"
+ "Click: watch from {n} s before": "Clic : voir à partir de {n} s avant",
+ "Screen shape not supported": "Format d'écran non pris en charge",
+ "Recorded at {size} ({shape}): the scanner reads 16:9 and 4:3 stretched only. The recording is kept.": "Enregistré en {size} ({shape}) : le scanner lit seulement le 16:9 et le 4:3 étiré. L'enregistrement est gardé.",
+ "Recorded at {size} ({shape}): the scanner reads 16:9 and 4:3 stretched only": "Enregistré en {size} ({shape}) : le scanner lit seulement le 16:9 et le 4:3 étiré",
+ "Screen shape not supported: nothing read": "Format d'écran non pris en charge : rien n'a été lu"
 }

@@ -907,9 +907,14 @@ class Recorder:
             if code == 0:
                 self._add_extras(e)
                 e.nogame = no_game(e)
+                odd = unsupported_shape(e)
+                if odd:
+                    e.note = odd
                 retention.save_index(self.idx)
                 sj = _scan_json(e)
-                if not e.nogame and rangeclips.wanted(sj, e.path):
+                if odd:                                  # kept, and the player is told why nothing was read
+                    self.ui.notify("Screen shape not supported", f"{odd}. The recording is kept.", sticky=True)
+                elif not e.nogame and rangeclips.wanted(sj, e.path):
                     lobby = rangeclips.kind(sj) == "lobby"
                     self.ui.notify("No game in this recording" if lobby else "Firing Range only",
                                    "A short clip of each moment you marked is saved in the Clips "
@@ -1342,12 +1347,29 @@ def _scan_json(e) -> dict | None:
         return None
 
 
+def unsupported_shape(e) -> str:
+    """'' or why the scanner read nothing on purpose: a screen shape no reader knows (16:10, 21:9, 32:9, 5:4…; the
+    scan's `layoutUnsupported`, scanner of 17 Dec 2026). Such a recording is kept like one with a game, never a failed
+    scan, never 'no game'. -> 'Recorded at 3440x1440 (21:9): the scanner reads 16:9 and 4:3 stretched only'."""
+    d = _scan_json(e)
+    u = (d or {}).get("layoutUnsupported")
+    if not isinstance(u, dict):
+        return ""
+    size = u.get("size") or [0, 0]
+    try:
+        where = f"{int(size[0])}x{int(size[1])}"
+    except (TypeError, ValueError, IndexError):
+        where = "?"
+    return f"Recorded at {where} ({u.get('shape') or '?'}): the scanner reads 16:9 and 4:3 stretched only"
+
+
 def read_nothing(e) -> bool:
     """The scanner wrote a result but never looked at a frame (unreadable or half-written file). Firing Range stretches
     are a read too: without the debug overlay (players) nothing else votes there, and a Firing Range-only recording
-    was taken for a failed scan (no clips around its marks, a scan-failed report)."""
+    was taken for a failed scan (no clips around its marks, a scan-failed report). A shape the scanner doesn't read
+    (`unsupported_shape`) is not a failed scan: nothing was read on purpose."""
     d = _scan_json(e)
-    if d is None:
+    if d is None or d.get("layoutUnsupported"):
         return False
     votes = sum(((d.get("perf") or {}).get("layoutVotes") or {}).values())
     return not d.get("games") and votes == 0 and not d.get("firingRange")
@@ -1362,7 +1384,7 @@ def no_game(e) -> bool:
     out of this rule (kept like one with a game) until a short clip of each marked moment is saved (rangeclips.py:
     Firing Range only, coach, 29 Nov 2026; lobby only, coach, 5 Dec 2026): then it is a no-game recording again."""
     d = _scan_json(e)
-    if d is None or read_nothing(e):
+    if d is None or read_nothing(e) or d.get("layoutUnsupported"):      # a shape not read: games unknown, kept
         return False
     perf = d.get("perf") or {}
     lines = int(perf.get("feedLines") or 0) - int(perf.get("feedLinesFiringRange") or 0)
@@ -1400,7 +1422,10 @@ def summary(e) -> str:
     import json
     try:
         f = Path(e.path).with_suffix(".scan") / (Path(e.path).stem + ".scan.json")
-        games = json.loads(f.read_text(encoding="utf-8")).get("games", [])
+        d = json.loads(f.read_text(encoding="utf-8"))
+        if d.get("layoutUnsupported"):
+            return "Screen shape not supported: nothing read"
+        games = d.get("games", [])
         maps = [MAP_NAMES.get(g.get("map"), g.get("map") or "?") for g in games]
         if not games:
             return "No game found in this recording"
