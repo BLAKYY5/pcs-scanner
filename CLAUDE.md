@@ -92,7 +92,19 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
 
 - **OBS**: portable OBS driven over obs-websocket (port 4466). The encoder is read only at OBS start, so the
   encoder test restarts OBS per candidate; only encoders of GPU vendors actually present are tried (otherwise a
-  "missing encoder" dialog blocks). AV1 only on RTX 40/50, RX 7000/9000, Arc (judged per vendor). Other capture software running
+  "missing encoder" dialog blocks). AV1 only on RTX 40/50, RX 7000/9000, Arc (judged per vendor).
+  HEVC only when this PC can play it (coach, 17 Dec 2026; the review player = WebView2 plays HEVC through Microsoft's
+  "HEVC Video Extensions"): `obs.hevc_state` = yes / no / None (couldn't tell): the extension's AppX package in this
+  user's registry AND one of Media Foundation's HEVC decoders loads (`_mf_decoder`: `MFTEnumEx`, each entry
+  `ActivateObject` in turn; ctypes, no process, no window). A clear answer is cached 6 h (the encoder test asks afresh);
+  an error, Media Foundation unavailable or the package listed with no decoder loading (mid-update) = None, never
+  cached, and nothing changes. Only a clear no: no HEVC candidate (`pick_encoder` sets `hevc_unplayable`), and a HEVC
+  encoder already chosen becomes the same card's H.264 before OBS starts (`hevc_switch`, a second forced look must say
+  no too; from `ObsAdapter.ensure_ready` before the signature and `Recorder._hevc_check`, both in try / except; saved,
+  `hevc_unplayable`, one Activity line; a hand-set bitrate x `H264_PER_HEVC` 1.4). The recording check's Encoder item
+  says "HEVC not available on this PC (...): recording in H.264" only with `hevc_unplayable` (other H.264 players keep
+  "(tested)"). Nothing is installed, the Store never opened. Tests fake it (`obs.HEVC_PROBE`); CI checks the real path
+  on H.264 (`SUBTYPE_H264`). The scanner needs nothing: its bundled ffmpeg decodes HEVC. Other capture software running
   (Medal, etc.) can make recording start fail. Sources removed are awaited before being re-created.
   Sizes (`obs.video_sizes`): obs-websocket refuses a canvas or output side over 4096 (a 32:9 or 8K screen never
   recorded before this). Canvas = the screen unless a side is over 4096 (then scaled to fit); recorded size at most

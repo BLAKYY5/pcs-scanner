@@ -32,6 +32,9 @@ from pcs_recorder import games as _games  # noqa: E402
 # Tests never read this PC's programs or Windows' game list: no game runs unless a test says so (a game the
 # developer plays while the tests run must not change their results).
 _games.DETECTOR.procs, _games.DETECTOR.registry, _games.DETECTOR.foreground = (lambda: {}), (lambda: {}), (lambda: None)
+# Nor its Media Foundation: HEVC plays unless a test says otherwise (a CI runner has no HEVC Video Extensions).
+from pcs_recorder import obs as _obs  # noqa: E402
+_obs.HEVC_PROBE = lambda: True
 
 VIDEO = TMP / "vods" / "Apex Legends_2026.11.02-09.03.mp4"
 DATA = bytes(range(256)) * 4096          # 1 MB with a recognisable pattern
