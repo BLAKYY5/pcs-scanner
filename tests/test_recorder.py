@@ -1537,6 +1537,7 @@ def test_upload_part_never_delays_a_recording():
         retention.INDEX_FILE.unlink(missing_ok=True)
         s = settings.load()
         s.folder, s.enabled = str(TMP / f"vids-{_uniq()}"), True
+        s.comms_consent = s.send_mic = True                      # the mic track goes only with the yes at send time
         s.hub_url = f"http://127.0.0.1:{srv.server_address[1]}"
         v = make_file(s.folder_path, "Apex Legends_slow.mp4", UNIT)
         out = v.with_suffix(".scan")
@@ -9924,6 +9925,116 @@ def test_youtube_comms_need_everyones_yes():
     assert loud(out) < -80, loud(out)                                              # the call is not in it
     Y.build_video([str(v)], [["game", "discord", "mic"]], "mix", out)
     assert loud(out) > -30, loud(out)
+
+
+def test_security_review_fixes_1_16():
+    """Pre-release security review of 1.16.0 (17 Dec 2026): M1 the mic track goes only with the yes at SEND time, and a
+    no deletes the tracks not sent yet; M2 hub backup dates; L1 / L2 the cleaner; L3 no error text in the scan; L4 a
+    403 on one teammate file is not a refused key."""
+    import json
+    import re as _re
+    from datetime import datetime, timedelta
+    from pcs_recorder import core, hubbackup, redaction as R, teamtracks, hub as hubmod
+    # M1: consent withdrawn between the scan and the upload: no mic file leaves this PC
+    retention.INDEX_FILE.unlink(missing_ok=True)
+    s = settings.load()
+    s.folder = str(TMP / f"m1-{_uniq()}")
+    s.comms_consent = s.send_mic = True
+    s.folder_path.mkdir(parents=True, exist_ok=True)
+
+    def rec(name):
+        v = s.folder_path / f"Apex Legends_{name}.mp4"
+        v.write_bytes(b"x")
+        out = v.with_suffix(".scan")
+        out.mkdir()
+        (out / (v.stem + ".scan.json")).write_text('{"games": [{"map": "SP"}]}')
+        (out / (v.stem + ".mic.m4a")).write_bytes(b"mic")
+        return v
+    v1, v2 = rec("one"), rec("two")
+    out1 = v1.with_suffix(".scan")
+    assert [p.name for p in core.result_files(out1)] == [v1.stem + ".scan.json"]           # left out unless told
+    assert [p.name for p in core.result_files(out1, True)] == [v1.stem + ".mic.m4a", v1.stem + ".scan.json"]
+    hub = FakeHub()
+    r = Recorder(s, FakeOBS(s.folder_path), hub, FakeUI(), fake_scan, is_apex_running=lambda: False)
+    r.idx = {"k1": retention.Entry(path=str(v1), started=time.time(), status="scanned")}
+    s.send_mic = False                                                     # the no, after the scan
+    r._retry_uploads()
+    assert hub.uploads == [[v1.stem + ".scan.json"]], hub.uploads
+    s.send_mic = True
+    r.idx["k2"] = retention.Entry(path=str(v2), started=time.time(), status="scanned")
+    assert r.drop_unsent_mic() == []                                       # still a yes: nothing removed
+    s.comms_consent = False
+    assert r.drop_unsent_mic() == [v2.stem + ".mic.m4a"]                   # not sent yet: deleted
+    assert (out1 / (v1.stem + ".mic.m4a")).exists()                         # already "uploaded": the hub's to delete
+    r._retry_uploads()
+    assert hub.uploads[-1] == [v2.stem + ".scan.json"], hub.uploads
+    # M2: the hub's backup date must be a real date, no later than tomorrow; prune is never fooled by a future name
+    today = datetime(2026, 12, 17).date()
+    assert hubbackup.backup_date_ok("20261217", today) and hubbackup.backup_date_ok("20261218", today)
+    assert not hubbackup.backup_date_ok("20261219", today) and not hubbackup.backup_date_ok("20261399", today)
+    assert not hubbackup.backup_date_ok("abcdefgh", today) and not hubbackup.backup_date_ok("", today)
+    folder = TMP / f"m2-{_uniq()}"
+    folder.mkdir()
+    now = datetime.now()
+    days = [(now - timedelta(days=d)).strftime("%Y%m%d") for d in (0, 1, 2)]
+    for d in days + ["20261399", "29991231"]:
+        (folder / f"pcs-hub-{d}.zip").write_bytes(b"z")
+    removed = hubbackup.prune(folder, 14)                                    # no ValueError on 20261399
+    left = sorted(p.name for p in folder.iterdir())
+    assert all(f"pcs-hub-{d}.zip" in left for d in days), (removed, left)  # a 2999 name doesn't make them "old"
+    # L1: keys and known values glued to other text are hidden
+    key = "pcs_" + "K3yz" * 10 + "abc"
+    for text in (f"%22{key}%22", f"{key}x", f"{key}-part", f"url=x%3D{key}"):
+        assert key not in R.redact(text, machine=False) and "pcs_<key>" in R.redact(text, machine=False), text
+    assert R.redact("module pcs_recorder_teamtracks_download_thing_that_is_long_enough") == \
+        "module pcs_recorder_teamtracks_download_thing_that_is_long_enough"            # a name, not a key
+    R.remember("ZqxBoxName", "<pc>")
+    assert "ZqxBoxName" not in R.redact("host xZqxBoxNamex and ZqxBoxName_2") and "<pc>" in R.redact("aZqxBoxName")
+    # L2: a long "a-a-a-...token" line is cleaned in well under 0.1 s (was quadratic)
+    t0 = time.perf_counter()
+    R.redact("a-" * 8192 + "token", machine=False)
+    assert time.perf_counter() - t0 < 0.1, time.perf_counter() - t0
+    # L3: a failing summary reader leaves only the error's type in the scan (its text can hold a path)
+    src = (Path(__file__).resolve().parent.parent / "scanner" / "pcs_scan.py").read_text(encoding="utf-8")
+    assert "perf['recapError'] = type(e).__name__" in src
+    # L4: a 403 on one teammate file skips that file; only a 401, or a 403 on the list, is a refused key
+    tt = teamtracks.TeamTracks(lambda: s, lambda: {}, lambda: False)
+    real = (hubmod.request, hubmod._check)
+    calls = []
+
+    class Resp:
+        def __init__(self, code, body=None):
+            self.status_code, self.body = code, body or {}
+
+        def json(self):
+            return self.body
+    games = {"games": [{"gameKey": "g", "jumpAt": 0.0, "tracks": [{"scan_id": 7, "player": "Zed", "jumpAt": 0.0, "size": 10}]}]}
+    try:
+        s.comms_consent = s.send_mic = s.mic_audio = s.share_tracks = True
+        hubmod.request = lambda url, method, path, **k: (calls.append(path), Resp(200, games))[1]
+
+        def check(r_):
+            if r_.status_code >= 400:
+                raise hubmod.HubError("no", "refused", r_.status_code)
+        hubmod._check = check
+        tt._download = lambda *a: (_ for _ in ()).throw(hubmod.HubError("forbidden", "refused", 403))
+        tt.fetch_recording(str(v1))                                         # no exception: that file is skipped
+        tt.now = lambda: 1000.0
+        hubmod.request = lambda url, method, path, **k: Resp(403)
+        refused = []
+        tt._no_hub = lambda *a: refused.append(a)
+        tt.todo = lambda: [("k1", str(v1))]
+        tt.running = True
+        tt._run()
+        assert refused, "a 403 on the list is a refused key"
+        refused.clear()
+        hubmod.request = lambda url, method, path, **k: Resp(200, games)
+        tt._download = lambda *a: (_ for _ in ()).throw(hubmod.HubError("forbidden", "refused", 403))
+        tt.running = True
+        tt._run()
+        assert not refused, "a 403 on one file is not a refused key"
+    finally:
+        hubmod.request, hubmod._check = real
 
 
 if __name__ == "__main__":

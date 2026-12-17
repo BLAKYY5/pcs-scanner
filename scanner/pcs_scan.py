@@ -1388,7 +1388,7 @@ def main():
         try: pcs_recap.attach(games, perf.pop('_recap', []),   # end-of-game summary: real knocks, damage, survival...
                               (lambda a, b: recap_frames(path, a, b)) if kind == 'video' else None,
                               pcs_recap.MARGIN43 if HUD.STRETCH else pcs_recap.MARGIN)
-        except Exception as e: perf['recapError'] = f'{type(e).__name__}: {e}'[:200]
+        except Exception as e: perf['recapError'] = type(e).__name__     # the type only: its text can hold a path (review L3)
         if skip:            # the skipped games: a minimal entry each, no sound cue of theirs
             games = [minimal(g) if skipped(g) else g for g in games]
             if isinstance((audio or {}).get('cues'), dict):

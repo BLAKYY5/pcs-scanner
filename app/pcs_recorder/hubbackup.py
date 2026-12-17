@@ -104,6 +104,17 @@ def own_zips(folder: Path) -> list[Path]:
         return []
 
 
+def backup_date_ok(date: str, today=None) -> bool:
+    """X-Backup-Date: 8 digits that make a real calendar date, no later than tomorrow (the hub's clock may be a few
+    hours ahead); else the copy is refused, so no file named in the future can push real copies out."""
+    try:
+        d = datetime.strptime(date, "%Y%m%d").date()
+    except (ValueError, TypeError):
+        return False
+    today = today or datetime.now().date()
+    return (d - today).days <= 1
+
+
 def prune(folder: Path, keep: int, current: str = "") -> list[str]:
     """Keep the newest `keep` hub zips (at most MAX_KEEP), none dated MAX_AGE_DAYS or more before the newest; remove
     our own leftover .partial files. Nothing else is touched."""
@@ -111,8 +122,15 @@ def prune(folder: Path, keep: int, current: str = "") -> list[str]:
     zips = own_zips(folder)
     keep = max(1, min(MAX_KEEP, keep))
     old = zips[:-keep]
-    if zips:
-        newest = datetime.strptime(NAME_RE.fullmatch(zips[-1].name).group(1), "%Y%m%d")
+    days = []
+    for p in zips:
+        try:
+            days.append(datetime.strptime(NAME_RE.fullmatch(p.name).group(1), "%Y%m%d"))
+        except ValueError:                  # pcs-hub-20261399.zip: not a date, never the newest (security review M2)
+            pass
+    if days:
+        # a file named in the future (a wrong hub date) must not make every real copy "old": today at most
+        newest = min(max(days), datetime.now().replace(hour=0, minute=0, second=0, microsecond=0))
         for p in zips[-keep:]:
             try:
                 day = datetime.strptime(NAME_RE.fullmatch(p.name).group(1), "%Y%m%d")
@@ -344,6 +362,8 @@ class HubBackup:
             size = -1
         if not re.fullmatch(r"\d{8}", date) or size <= 0:
             return {"ok": False, "error": "the hub's answer has no backup date"}
+        if not backup_date_ok(date):        # a real date, no later than tomorrow (security review M2)
+            return {"ok": False, "error": "the hub's backup date is not a real date"}
         name = f"pcs-hub-{date}.zip"
         target = Path(folder)
         if not os.path.isdir(drive_of(folder) + "\\") and os.name == "nt":

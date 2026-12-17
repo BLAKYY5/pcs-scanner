@@ -1632,6 +1632,9 @@ class Backend:
                 a.s.share_asked = True                       # answered in Settings: the setup step stops asking
             if (a.s.comms_consent, a.s.send_mic) != voice_before[:2]:
                 a.s.voice_asked = True                       # a no now goes to the hub (it deletes his mic tracks)
+                drop = getattr(getattr(a, "rec", None), "drop_unsent_mic", None)
+                if drop and not (a.s.comms_consent and a.s.send_mic):
+                    drop()                                   # cut but not sent yet: never sent now (review M1)
             if "record_call" in body and a.s.record_call != voice_before[2]:
                 a.s.record_call_asked = True                 # answered in Settings: the setup step stops asking
                 if a.s.record_call:
@@ -1681,7 +1684,15 @@ class Backend:
         if choice == "autorecord":
             return self.set_autorecord(on)
         if choice == "share":
-            a.s.share_asked, a.s.share_tracks, a.s.voice_asked = True, on, True
+            # a "No" on a PC whose mic was never sent says nothing to the hub about the voice: `voice: false` would
+            # delete every mic track of this player (also the ones his main PC sent) (security review L5, 17 Dec 2026)
+            was_sent = bool(a.s.comms_consent and a.s.send_mic)
+            a.s.share_asked, a.s.share_tracks = True, on
+            if on or was_sent:
+                a.s.voice_asked = True
+            drop = getattr(getattr(a, "rec", None), "drop_unsent_mic", None)
+            if drop and was_sent and not on and not (a.s.comms_consent and a.s.send_mic):
+                drop()
             if on:
                 a.s.comms_consent = a.s.mic_audio = a.s.send_mic = True
         elif choice == "call":
