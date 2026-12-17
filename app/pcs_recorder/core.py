@@ -363,6 +363,12 @@ class Recorder:
         if not at or self.clock() < at:
             return
         self.rec_check_at = 0
+        note = getattr(self.obs, "note_screen", None)     # the screen Apex is on, for the next start's canvas
+        if note:
+            try:
+                note()
+            except Exception:
+                log.debug("Apex's screen not kept", exc_info=True)
         elapsed = getattr(self.obs, "elapsed", None)
         try:
             running = elapsed() if elapsed else True

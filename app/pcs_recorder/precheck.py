@@ -40,9 +40,10 @@ SIGNAL = 1e-5                  # any sound at all (-100 dBFS); a source that get
 LISTEN_S = 6                   # "Check again": seconds the meters are listened to
 CONFIRM_AFTER_S = 15           # after the recording starts, wait this long, then listen for Apex's sound…
 CONFIRM_MAX_S = 180            # …for at most this long
-ORDER = ("obs", "encoder", "folder", "game", "voice", "mic", "disk", "apps")
+ORDER = ("obs", "encoder", "folder", "game", "voice", "mic", "disk", "screen", "apps")
 LABELS = {"obs": "Recorder", "encoder": "Encoder", "folder": "Recordings folder", "game": "Game sound",
-          "voice": "Voice app", "mic": "Microphone", "disk": "Disk space", "apps": "Other capture apps"}
+          "voice": "Voice app", "mic": "Microphone", "disk": "Disk space", "screen": "Screen shape",
+          "apps": "Other capture apps"}
 DEFENDER_EVERY_S = 600         # Defender's settings are read at most every 10 min (PowerShell, about a second)
 
 # Programs known to make OBS's recording fail to start while they run (they hold the game capture or the encoder).
@@ -401,6 +402,31 @@ def disk_item(s, usage=shutil.disk_usage) -> dict:
     return item("disk", "ok", f"{free:.0f} GB free · a {SESSION_H} h session needs ~{need:.0f} GB")
 
 
+def screen_shape(w: int, h: int) -> str:
+    """'16:9', '4:3', '16:10', '21:9', '32:9', '5:4' or 'WxH' (as the scanner names them, pcs_scan.shape_of)."""
+    r = w / h if w > 0 and h > 0 else 0
+    for name, v, tol in (("16:9", 16 / 9, 0.03), ("4:3", 4 / 3, 0.03), ("16:10", 1.6, 0.03), ("21:9", 2.37, 0.04),
+                         ("32:9", 32 / 9, 0.03), ("5:4", 1.25, 0.03)):
+        if abs(r - v) <= tol:
+            return name
+    return f"{w}x{h}"
+
+
+def screen_item(size: tuple[int, int] | None) -> dict | None:
+    """Odd-resolution audit (17 Dec 2026): the screen OBS records. 16:9 and 4:3 (read as 4:3 stretched) are scanned;
+    any other shape records fine but the scanner reads nothing on it: amber, said before the first game."""
+    if not size or not size[0] or not size[1]:
+        return None
+    w, h = size
+    shape = screen_shape(w, h)
+    if shape == "16:9":
+        return item("screen", "ok", f"{w}x{h} (16:9)")
+    if shape == "4:3":
+        return item("screen", "ok", f"{w}x{h} (4:3, read as 4:3 stretched)")
+    return item("screen", "warn", f"{w}x{h} ({shape}): recorded, but the scanner reads 16:9 and 4:3 stretched only",
+                "For scanned games: a 16:9 screen size, or Apex's Aspect Ratio at 16:9 (black bars are fine).")
+
+
 def apps_item(procs: list[tuple[str, str]], amd_replay: bool = False, gamebar_bg: bool = False) -> dict:
     ours = tuple({os.path.normcase(str(obsmod.OBS_ROOT)), os.path.normcase(os.path.realpath(obsmod.OBS_ROOT))})
     bad, maybe = [], []
@@ -482,6 +508,7 @@ class RecCheck:
         self.defender_at = 0.0
         self.verified: str = ""                  # the folder our OBS recorded a test file in (Check again)
         self.confirm_after, self.confirm_max, self.listen_s = CONFIRM_AFTER_S, CONFIRM_MAX_S, LISTEN_S
+        self.screen = None                      # the canvas's screen size (None = ask the adapter: ObsAdapter.screen)
         self.threaded = True                    # tests: run in the calling thread
 
     # -- shared bits
@@ -523,6 +550,7 @@ class RecCheck:
             "voice": voice_item(self.s, names, apex=apex),
             "mic": mic_item(self.s, mics, self._safe(self.mic_blocked)),
             "disk": disk_item(self.s, self.disk),
+            **({"screen": sc} if (sc := screen_item(self._screen())) else {}),
             "apps": apps_item(procs, self._safe(self.amd_replay), self._safe(self.gamebar)),
         }
         # a level already heard keeps its green (voice / mic) until the next full check
@@ -531,6 +559,13 @@ class RecCheck:
                 out[k] = prev[k]
         self._names = names
         return out
+
+    def _screen(self) -> tuple[int, int] | None:
+        fn = self.screen or getattr(self.adapter, "screen", None)
+        try:
+            return tuple(fn()) if fn else None
+        except Exception:
+            return None
 
     @staticmethod
     def _text(fn) -> str:

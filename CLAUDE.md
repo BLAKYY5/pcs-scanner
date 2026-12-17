@@ -119,6 +119,14 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   OBS_BOUNDS_STRETCH, top left 0, 0, no crop; `OBS.fit_capture` after the source is made and at every recording start).
   OBS re-fits it itself when the source's size changes. A source already at the canvas size (16:9) is drawn at scale 1:
   the same pixels as before.
+  Odd-resolution audit (17 Dec 2026): the 4:3 / 5:4 desktop swap happens only on a 16:9 screen (its largest listed
+  size, the panel's own; a real 4:3 / 5:4 monitor lists 16:9 sizes through GPU scaling and was recorded stretched:
+  now its desktop is kept). The canvas follows the screen Apex is on (`runtime.target_screen`: Apex's biggest visible
+  window via EnumWindows + the process-name snapshot, no process opened, `MonitorFromWindow`; else the screen it was
+  last seen on while recording, `screen.json` in the data folder, written by `ObsAdapter.note_screen` at the recording
+  check a little after the start; else the primary one). `display` capture still takes OBS's default monitor.
+  Recording check item "Screen shape" (`precheck.screen_item`): 16:9 / 4:3 green, any other shape amber ("recorded,
+  but the scanner reads 16:9 and 4:3 stretched only").
 - **Recordings folder** (same player: `Unable to open file` in OBS's log; Windows Defender's Controlled folder access
   keeps unknown programs, our portable OBS included, from writing in Videos / Documents…): before every start
   `Recorder._folder_ready` makes the folder in Settings if missing (nothing else) and writes + removes a small file;

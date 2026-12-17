@@ -1331,5 +1331,10 @@
  "Updates": "Updates",
  "Experimental updates": "Experimental updates",
  "Get test versions early. They can be unstable.": "Get test versions early. They can be unstable.",
- "Click: watch from {n} s before": "Click: watch from {n} s before"
+ "Click: watch from {n} s before": "Click: watch from {n} s before",
+ "Screen shape": "Screen shape",
+ "{size} (16:9)": "{size} (16:9)",
+ "{size} (4:3, read as 4:3 stretched)": "{size} (4:3, read as 4:3 stretched)",
+ "{size} ({shape}): recorded, but the scanner reads 16:9 and 4:3 stretched only": "{size} ({shape}): recorded, but the scanner reads 16:9 and 4:3 stretched only",
+ "For scanned games: a 16:9 screen size, or Apex's Aspect Ratio at 16:9 (black bars are fine).": "For scanned games: a 16:9 screen size, or Apex's Aspect Ratio at 16:9 (black bars are fine)."
 }
