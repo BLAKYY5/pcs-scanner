@@ -124,9 +124,17 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   now its desktop is kept). The canvas follows the screen Apex is on (`runtime.target_screen`: Apex's biggest visible
   window via EnumWindows + the process-name snapshot, no process opened, `MonitorFromWindow`; else the screen it was
   last seen on while recording, `screen.json` in the data folder, written by `ObsAdapter.note_screen` at the recording
-  check a little after the start; else the primary one). `display` capture still takes OBS's default monitor.
-  Recording check item "Screen shape" (`precheck.screen_item`): 16:9 / 4:3 green, any other shape amber ("recorded,
-  but the scanner reads 16:9 and 4:3 stretched only").
+  check a little after the start, with that screen's canvas size; else the primary one; a remembered screen counts only
+  while `attached_screens` (EnumDisplayMonitors) lists it). At that check Apex's screen is compared with the one the
+  canvas was taken from (`ObsAdapter.canvas_screen`): different = one Activity line and events.json
+  `video.screenMismatch` {apex, canvas}; OBS can't change its canvas while it records, so that session keeps the other
+  screen's shape and the next one records Apex's screen. `display` capture still takes OBS's default monitor.
+  Windows' saved desktop size (ENUM_REGISTRY_SETTINGS) comes back 0 x 0 on some PCs (the coach's, even for the primary
+  screen): `desktop_mode` gives None then, and `known_desktop` uses the size seen while Apex was closed
+  (`screen.json` `desktops`), else the size right now (logged). Win32 calls go through a private
+  `ctypes.WinDLL("user32")` (`runtime._u32`), never `ctypes.windll` with changed argtypes.
+  Recording check item "Screen shape" (`precheck.screen_item`): 16:9 / 4:3 green, any other shape amber ("Apex drawn at
+  this shape can't be scanned"; a 16:9 / 4:3 game stretched or in black bars on that screen is read, #188).
 - **Recordings folder** (same player: `Unable to open file` in OBS's log; Windows Defender's Controlled folder access
   keeps unknown programs, our portable OBS included, from writing in Videos / Documents…): before every start
   `Recorder._folder_ready` makes the folder in Settings if missing (nothing else) and writes + removes a small file;

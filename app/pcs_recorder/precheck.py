@@ -413,8 +413,10 @@ def screen_shape(w: int, h: int) -> str:
 
 
 def screen_item(size: tuple[int, int] | None) -> dict | None:
-    """Odd-resolution audit (17 Dec 2026): the screen OBS records. 16:9 and 4:3 (read as 4:3 stretched) are scanned;
-    any other shape records fine but the scanner reads nothing on it: amber, said before the first game."""
+    """Odd-resolution audit (17 Dec 2026): the screen OBS records. 16:9 and 4:3 (read as 4:3 stretched) are scanned.
+    On any other shape the recording works and a 16:9 / 4:3 game on it is still read (stretched over the screen, or
+    inside black bars: #188); only Apex drawn at the screen's own shape (its HUD at 21:9, 16:10...) can't be: amber,
+    said before the first game."""
     if not size or not size[0] or not size[1]:
         return None
     w, h = size
@@ -423,8 +425,8 @@ def screen_item(size: tuple[int, int] | None) -> dict | None:
         return item("screen", "ok", f"{w}x{h} (16:9)")
     if shape == "4:3":
         return item("screen", "ok", f"{w}x{h} (4:3, read as 4:3 stretched)")
-    return item("screen", "warn", f"{w}x{h} ({shape}): recorded, but the scanner reads 16:9 and 4:3 stretched only",
-                "For scanned games: a 16:9 screen size, or Apex's Aspect Ratio at 16:9 (black bars are fine).")
+    return item("screen", "warn", f"{w}x{h} ({shape}): Apex drawn at this shape can't be scanned",
+                "For scanned games: run Apex at a 16:9 or 4:3 resolution (stretched or with black bars is fine).")
 
 
 def apps_item(procs: list[tuple[str, str]], amd_replay: bool = False, gamebar_bg: bool = False) -> dict:

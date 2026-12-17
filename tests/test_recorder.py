@@ -8254,8 +8254,8 @@ def test_screen_choice_for_odd_monitors():
     assert runtime.target_screen(found=False, remembered="\\\\.\\DISPLAY3", exists=lambda d: False) is None   # unplugged
     runtime.SCREEN_FILE.unlink(missing_ok=True)
     assert runtime.target_screen(found=False, exists=lambda d: True) is None
-    runtime.remember_screen(("\\\\.\\DISPLAY2", False))
-    assert json.loads(runtime.SCREEN_FILE.read_text()) == {"device": "\\\\.\\DISPLAY2"}
+    runtime.remember_screen(("\\\\.\\DISPLAY2", False), (3440, 1440))
+    assert json.loads(runtime.SCREEN_FILE.read_text()) == {"device": "\\\\.\\DISPLAY2", "size": [3440, 1440]}
     assert runtime.target_screen(found=False, exists=lambda d: True) == "\\\\.\\DISPLAY2"
     runtime.remember_screen(None)                                       # no window seen: kept as it was
     assert runtime.target_screen(found=False, exists=lambda d: True) == "\\\\.\\DISPLAY2"
@@ -8271,15 +8271,64 @@ def test_screen_choice_for_odd_monitors():
                                                                                           elapsed=lambda: 30.0))
         R._check_recording(fake)
         assert fake.rec_check_at == 0 and runtime.target_screen(found=False, exists=lambda d: True) == "\\\\.\\DISPLAY5"
+        # the canvas was taken from the primary screen but Apex is on DISPLAY5: one Activity line and a mark in
+        # events.json (OBS can't change its canvas while recording; the next session records Apex's screen)
+        a.canvas_screen = None
+        lines = []
+        rec = SimpleNamespace(rec_check_at=1.0, clock=lambda: 100.0, rec_video={"screen": [2560, 1440]}, _activity=lines.append,
+                              obs=SimpleNamespace(note_screen=a.note_screen, elapsed=lambda: 30.0))
+        R._check_recording(rec)
+        assert rec.rec_video["screenMismatch"] == {"apex": "\\\\.\\DISPLAY5", "canvas": "primary"}, rec.rec_video
+        assert lines and lines[0].startswith("Apex is on another screen than the one being recorded"), lines
+        a.canvas_screen = "\\\\.\\DISPLAY5"                              # same screen: nothing said
+        rec2 = SimpleNamespace(rec_check_at=1.0, clock=lambda: 100.0, rec_video={}, _activity=lines.append,
+                               obs=SimpleNamespace(note_screen=a.note_screen, elapsed=lambda: 30.0))
+        R._check_recording(rec2)
+        assert "screenMismatch" not in rec2.rec_video and len(lines) == 1
     finally:
         runtime.apex_monitor = real
         runtime.SCREEN_FILE.unlink(missing_ok=True)
+    # no saved desktop size from Windows (0 x 0 on some PCs): the size while Apex is closed is kept and used while it runs
+    assert runtime.known_desktop(None, (2560, 1440), lambda: True) is None            # nothing known yet
+    assert runtime.known_desktop(None, (2560, 1440), lambda: False) == (2560, 1440)
+    assert runtime.known_desktop(None, (1440, 1080), lambda: True) == (2560, 1440)    # a 4:3 fullscreen game: kept size
+    assert runtime.known_desktop("\\\\.\\DISPLAY2", (1920, 1080), lambda: True) is None
+    runtime.SCREEN_FILE.unlink(missing_ok=True)
+    # Win32 (CI): an existing visible window stands in for Apex (no window is made): its screen is one of the screens in
+    # use, and the screens list says which one is the primary
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        screens = runtime.attached_screens()
+        assert not screens or sum(screens.values()) == 1, screens       # one primary screen (a runner may show none)
+        u = ctypes.WinDLL("user32")
+        pids = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def each(hwnd, _):
+            if u.IsWindowVisible(hwnd):
+                pid = wintypes.DWORD()
+                u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                pids.append(pid.value)
+            return True
+        u.EnumWindows(each, 0)
+        if pids:
+            found = runtime.apex_monitor({pids[0]: "r5apex_dx12.exe"})
+            assert found is None or (found[0] in screens and found[1] == screens[found[0]]), (found, screens)
+        else:
+            print("  (no visible window on this runner: the Apex window lookup is not checked)")
+    # the recording check's shape names are the scanner's (#188)
+    SCAN = _scanner()
+    if hasattr(SCAN, "shape_of"):
+        for size in ((2560, 1440), (1920, 1080), (1280, 960), (1920, 1200), (3440, 1440), (2560, 1080), (5120, 1440),
+                     (1280, 1024), (2000, 1000)):
+            assert pc.screen_shape(*size) == SCAN.shape_of(*size), size
     # recording check: the shape of the screen OBS records, said before the first game
     assert pc.screen_item((2560, 1440))["state"] == "ok" and pc.screen_item((1920, 1080))["text"] == "1920x1080 (16:9)"
     assert pc.screen_item((1440, 1080)) == pc.item("screen", "ok", "1440x1080 (4:3, read as 4:3 stretched)")
     w = pc.screen_item((3440, 1440))
-    assert w["state"] == "warn" and w["text"] == "3440x1440 (21:9): recorded, but the scanner reads 16:9 and 4:3 stretched only"
-    assert w["label"] == "Screen shape" and "Aspect Ratio" in w["fix"]
+    assert w["state"] == "warn" and w["text"] == "3440x1440 (21:9): Apex drawn at this shape can't be scanned"
+    assert w["label"] == "Screen shape" and "16:9 or 4:3 resolution" in w["fix"]
     assert [pc.screen_shape(*x) for x in ((1920, 1200), (5120, 1440), (1280, 1024), (2000, 1000))] == \
         ["16:10", "32:9", "5:4", "2000x1000"]
     assert pc.screen_item(None) is None and pc.screen_item((0, 0)) is None
@@ -8294,7 +8343,8 @@ def test_screen_choice_for_odd_monitors():
     try:
         pcs_i18n.reset(); pcs_i18n.set_language("fr")
         assert pcs_i18n.tx("Screen shape") == "Format d'écran"
-        assert pcs_i18n.tx(w["text"]) == "3440x1440 (21:9) : enregistré, mais le scanner lit seulement le 16:9 et le 4:3 étiré"
+        assert pcs_i18n.tx(w["text"]) == "3440x1440 (21:9) : Apex affiché dans ce format ne peut pas être scanné"
+        assert pcs_i18n.tx(lines[0]).startswith("Apex est sur un autre écran")
     finally:
         pcs_i18n.set_language("en")
 

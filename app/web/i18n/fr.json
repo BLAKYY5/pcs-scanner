@@ -1335,6 +1335,7 @@
  "Screen shape": "Format d'écran",
  "{size} (16:9)": "{size} (16:9)",
  "{size} (4:3, read as 4:3 stretched)": "{size} (4:3, lu comme 4:3 étiré)",
- "{size} ({shape}): recorded, but the scanner reads 16:9 and 4:3 stretched only": "{size} ({shape}) : enregistré, mais le scanner lit seulement le 16:9 et le 4:3 étiré",
- "For scanned games: a 16:9 screen size, or Apex's Aspect Ratio at 16:9 (black bars are fine).": "Pour que tes parties soient scannées : une taille d'écran 16:9, ou l'Aspect Ratio d'Apex en 16:9 (les bandes noires ne gênent pas)."
+ "{size} ({shape}): Apex drawn at this shape can't be scanned": "{size} ({shape}) : Apex affiché dans ce format ne peut pas être scanné",
+ "For scanned games: run Apex at a 16:9 or 4:3 resolution (stretched or with black bars is fine).": "Pour que tes parties soient scannées : lance Apex dans une résolution 16:9 ou 4:3 (étirée ou avec des bandes noires, ça marche).",
+ "Apex is on another screen than the one being recorded: this session keeps that screen's size, the next one records Apex's screen.": "Apex est sur un autre écran que celui enregistré : cette session garde la taille de cet écran, la prochaine enregistre l'écran d'Apex."
 }
