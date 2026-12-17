@@ -278,7 +278,8 @@ def encoder_item(s, gpu_names: str | None, setting_up: bool = False, last_failed
     if not s.encoder:
         return item("encoder", "bad", "Not tested yet", fix)
     adapters = obsmod.log_adapters(obs_log) if obs_log else None
-    if gpu_names and s.encoder not in obsmod.encoder_candidates(obsmod.gpu_vendor(gpu_names), gpu_names, adapters):
+    if gpu_names and s.encoder not in obsmod.encoder_candidates(obsmod.gpu_vendor(gpu_names), gpu_names, adapters,
+                                                                hevc=True):
         return item("encoder", "bad", "Graphics card changed since the test", fix)
     render = next((a for a in (adapters or {}).get("adapters") or [] if a["index"] == adapters.get("render")), None)
     mine = encoder_vendor(s.encoder)
@@ -292,6 +293,14 @@ def encoder_item(s, gpu_names: str | None, setting_up: bool = False, last_failed
     if last_failed:
         return item("encoder", "warn", "Tested, but your last session wasn't recorded",
                     "Close other capture apps. Still failing: " + fix)
+    # HEVC needs Microsoft's HEVC Video Extensions to play in the review player: a HEVC encoder on a PC without them
+    # switches to H.264 at the next OBS start (obs.hevc_switch); an H.264 encoder there says why
+    if obsmod.is_hevc(s.encoder) and not obsmod.hevc_playable():
+        return item("encoder", "warn", obsmod.HEVC_NOTE,
+                    "Switches by itself before the next game. To record in HEVC: install Microsoft's HEVC Video "
+                    "Extensions, then Settings → Test encoder again.")
+    if s.encoder in obsmod.HEVC_FALLBACK.values() and not obsmod.hevc_playable():
+        return item("encoder", "ok", obsmod.HEVC_NOTE)
     return item("encoder", "ok", encoder_label(s.encoder) + " (tested)")
 
 

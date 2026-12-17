@@ -28,6 +28,10 @@ from pcs_recorder import games as _games  # noqa: E402
 # Tests never read this PC's programs or Windows' game list: no game runs unless a test says so (a game the
 # developer plays while the tests run must not change their results).
 _games.DETECTOR.procs, _games.DETECTOR.registry, _games.DETECTOR.foreground = (lambda: {}), (lambda: {}), (lambda: None)
+# Tests never ask this PC's Media Foundation whether HEVC plays (a CI runner has no HEVC Video Extensions): HEVC
+# plays unless a test says otherwise (test_hevc_needs_the_video_extensions).
+from pcs_recorder import obs as _obs  # noqa: E402
+_obs.HEVC_PROBE = lambda: True
 
 # Nothing the tests remove may land in the real Recycle Bin of the PC (or CI runner) running them: retention and the
 # Recorder (`Recorder.recycle`) use retention.to_recycle_bin, swapped here for a plain delete that keeps a list.
@@ -1339,6 +1343,130 @@ def test_encoder_test_restarts_obs_per_candidate():
     assert calls.count("close") == 3 and calls.count("launch") == 3
     s = obsmod.encoder_settings("obs_nvenc_hevc_tex", 12)
     assert s["preset2"] == "p5" and "preset" not in s and s["bitrate"] == 12000 and s["keyint_sec"] == 1
+
+
+def test_hevc_needs_the_video_extensions():
+    """Coach, 17 Dec 2026: HEVC only when this PC can play it (Microsoft's HEVC Video Extensions; the review player
+    plays through Windows' decoder). Faked both ways: without it HEVC is never tried, a HEVC encoder already chosen
+    becomes the same card's H.264 before OBS starts (saved, one Activity line), and the recording check says why."""
+    from pcs_recorder import obs as obsmod
+    from pcs_recorder import precheck as pc
+    saved_probe = obsmod.HEVC_PROBE
+    kept = settings.SETTINGS_FILE.read_bytes() if settings.SETTINGS_FILE.exists() else None
+    real = obsmod._hevc_check_now
+    try:
+        # the real check answers yes / no without raising (CI runner: usually no), and is cached
+        obsmod.HEVC_PROBE = None
+        asked = []
+        obsmod._hevc_check_now = lambda: (asked.append(1), False)[1]
+        obsmod._hevc_cache.clear()
+        clock = {"t": 1000.0}
+        assert obsmod.hevc_playable(clock=lambda: clock["t"]) is False
+        assert obsmod.hevc_playable(clock=lambda: clock["t"]) is False and len(asked) == 1        # cached
+        clock["t"] += obsmod.HEVC_RECHECK_S + 1
+        obsmod.hevc_playable(clock=lambda: clock["t"])
+        obsmod.hevc_playable(force=True, clock=lambda: clock["t"])
+        assert len(asked) == 3                                  # asked again after a while, and by the encoder test
+        obsmod._hevc_check_now = real
+        assert real() in (True, False) and obsmod._hevc_package() in (True, False, None)
+        assert obsmod._mf_hevc_decoder() in (True, False)
+        obsmod._hevc_cache.clear()
+
+        for playable in (True, False):
+            obsmod.HEVC_PROBE = lambda p=playable: p
+            for vendor, card in (("nvidia", "nvidia geforce rtx 3060"), ("amd", "amd radeon rx 6700 xt"),
+                                 ("intel", "intel arc a380")):
+                c = obsmod.encoder_candidates(vendor, card)
+                hevc = [e for e in c if obsmod.is_hevc(e)]
+                assert bool(hevc) == playable, (vendor, playable, c)
+                assert any("h264" in e or e in ("jim_nvenc", "obs_qsv11_v2") for e in c)     # H.264 always there
+            # the recording check: with the extensions, as before; without, the plain-words line
+            hv = pc.encoder_item(_check_settings(encoder="obs_nvenc_hevc_tex"), "nvidia geforce rtx 3060")
+            h264 = pc.encoder_item(_check_settings(encoder="obs_nvenc_h264_tex"), "nvidia geforce rtx 3060")
+            if playable:
+                assert hv["state"] == "ok" and hv["text"] == "HEVC on your NVIDIA card (tested)", hv
+                assert h264["text"] == "H.264 on your NVIDIA card (tested)", h264
+            else:
+                assert hv["state"] == "warn" and hv["text"] == obsmod.HEVC_NOTE and "Store" not in hv["fix"], hv
+                assert h264["state"] == "ok" and h264["text"] == obsmod.HEVC_NOTE, h264
+            av1 = pc.encoder_item(_check_settings(encoder="av1_texture_amf"), "amd radeon rx 9070 xt")
+            assert av1["text"] == "AV1 on your AMD card (tested)"                  # AV1 never concerned
+
+        # the encoder test without the extensions: never a HEVC try, H.264 first
+        obsmod.HEVC_PROBE = lambda: False
+        calls, current = [], {}
+
+        class Fake:
+            def __init__(self, s):
+                pass
+
+            def connect(self):
+                pass
+
+            def prepare(self, w, h, enc):
+                pass
+
+            @property
+            def c(self):
+                class C:
+                    def start_record(self):
+                        calls.append(current["enc"])
+                return C()
+
+            def recording(self):
+                return True
+
+            def stop(self):
+                return None
+        saved = (obsmod.OBS, obsmod.close, obsmod.write_config, obsmod.launch, obsmod.gpu_names, obsmod.time.sleep)
+        obsmod.OBS, obsmod.close, obsmod.launch = Fake, (lambda: None), (lambda: None)
+        obsmod.write_config = lambda s, enc, w, h: current.update(enc=enc)
+        obsmod.gpu_names = lambda: "nvidia geforce rtx 3060"
+        obsmod.time.sleep = lambda x: None
+        try:
+            enc = obsmod.pick_encoder(settings.Settings(), 1920, 1080, progress=lambda m: None)
+        finally:
+            obsmod.OBS, obsmod.close, obsmod.write_config, obsmod.launch, obsmod.gpu_names, obsmod.time.sleep = saved
+        assert enc == "obs_nvenc_h264_tex" and calls == ["obs_nvenc_h264_tex"], calls
+
+        # HEVC already chosen (an older version's test): the same card's H.264 before OBS starts, one Activity line
+        for old, new in (("obs_nvenc_hevc_tex", "obs_nvenc_h264_tex"), ("jim_hevc_nvenc", "jim_nvenc"),
+                         ("h265_texture_amf", "h264_texture_amf"), ("obs_qsv11_hevc", "obs_qsv11_v2")):
+            assert obsmod.hevc_fallback(old) == new
+        lines = []
+
+        class UI(FakeUI):
+            def activity(self, text):
+                lines.append(text)
+        s = _check_settings(encoder="h265_texture_amf")
+        r = Recorder(s, FakeOBS(s.folder_path), FakeHub(), UI(), fake_scan, is_apex_running=lambda: False)
+        obsmod._hevc_switched.clear()
+        r._hevc_check()
+        assert s.encoder == "h264_texture_amf" and lines == [obsmod.HEVC_NOTE + "."], (s.encoder, lines)
+        assert settings.load().encoder == "h264_texture_amf"                  # saved
+        r._hevc_check()
+        assert len(lines) == 1                                                 # told once
+        # a switch made at another OBS start (recording check, review talk) is told at the next game start
+        s2 = _check_settings(encoder="obs_nvenc_hevc_tex")
+        assert obsmod.hevc_switch(s2) == "obs_nvenc_hevc_tex" and s2.encoder == "obs_nvenc_h264_tex"
+        r._hevc_check()
+        assert len(lines) == 2
+        # with the extensions nothing changes
+        obsmod.HEVC_PROBE = lambda: True
+        s3 = _check_settings(encoder="obs_nvenc_hevc_tex")
+        assert obsmod.hevc_switch(s3) == "" and s3.encoder == "obs_nvenc_hevc_tex"
+        r._hevc_check()
+        assert len(lines) == 2
+        assert obsmod.HEVC_NOTE == ("HEVC not available on this PC (needs Microsoft's HEVC Video Extensions): "
+                                    "recording in H.264")
+    finally:
+        obsmod.HEVC_PROBE, obsmod._hevc_check_now = saved_probe, real
+        obsmod._hevc_switched.clear()
+        obsmod._hevc_cache.clear()
+        if kept is None:
+            settings.SETTINGS_FILE.unlink(missing_ok=True)
+        else:
+            settings.SETTINGS_FILE.write_bytes(kept)
 
 
 def test_encoder_test_deletes_only_its_own_file():

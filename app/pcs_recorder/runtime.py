@@ -183,6 +183,7 @@ class ObsAdapter:
         if not obsmod.installed():
             raise RuntimeError("OBS isn't set up yet: open PCS Scanner and turn on Auto-record")
         w, h = screen_size()
+        obsmod.hevc_switch(self.s)          # no HEVC playback on this PC: the same card's H.264 (before the signature)
         # the canvas size is part of what OBS was started with: a canvas made while a game had the screen in another
         # mode (1.15.0 and older: 1440 x 1080 under Apex 4:3 stretched, the right part of the picture cut off) is
         # replaced by a restart before the next recording, and basic.ini is written again with the right size

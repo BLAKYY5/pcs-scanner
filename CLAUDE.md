@@ -92,7 +92,14 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
 
 - **OBS**: portable OBS driven over obs-websocket (port 4466). The encoder is read only at OBS start, so the
   encoder test restarts OBS per candidate; only encoders of GPU vendors actually present are tried (otherwise a
-  "missing encoder" dialog blocks). AV1 only on RTX 40/50, RX 7000/9000, Arc (judged per vendor). Other capture software running
+  "missing encoder" dialog blocks). AV1 only on RTX 40/50, RX 7000/9000, Arc (judged per vendor).
+  HEVC only when this PC can play it (coach, 17 Dec 2026; the review player = WebView2 plays HEVC through Microsoft's
+  "HEVC Video Extensions"): `obs.hevc_playable` (cached 6 h, asked afresh by the encoder test) = the extension's AppX
+  package in this user's registry AND Media Foundation's HEVC decoder loads (`MFTEnumEx` + `ActivateObject`, ctypes, no
+  process, no window). No = no HEVC candidate, and a HEVC encoder already chosen becomes the same card's H.264 before
+  OBS starts (`hevc_switch`, from `ObsAdapter.ensure_ready` and `Recorder._hevc_check`; saved, one Activity line); the
+  recording check's Encoder item says "HEVC not available on this PC (...): recording in H.264". Nothing is installed,
+  the Store never opened. Tests fake it (`obs.HEVC_PROBE`). The scanner needs nothing: its bundled ffmpeg decodes HEVC. Other capture software running
   (Medal, etc.) can make recording start fail. Sources removed are awaited before being re-created.
   Sizes (`obs.video_sizes`): obs-websocket refuses a canvas or output side over 4096 (a 32:9 or 8K screen never
   recorded before this). Canvas = the screen unless a side is over 4096 (then scaled to fit); recorded size at most
