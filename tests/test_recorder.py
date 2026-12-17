@@ -8230,6 +8230,107 @@ def test_capture_fills_the_canvas():
         assert w > 0 and h > 0
 
 
+def test_record_size_cap():
+    """Old-app resolution audit, fix 2 (17 Dec 2026): obs-websocket refuses a canvas or output side above 4096, so a
+    32:9 (5120 x 1440) or 8K screen never recorded at all. OBS's canvas is the screen unless a side is over 4096 (then
+    scaled to fit), the recording is at most 1440 high and 4096 wide, aspect kept, never upscaled, width a multiple of
+    4 and height of 2 (what libobs did anyway). Screens up to 1440p record exactly as before."""
+    import json
+    from pcs_recorder import obs as obsmod
+    from pcs_recorder import runtime
+    want = {                       # screen: (canvas, recorded)
+        (5120, 1440): ((4096, 1152), (4096, 1152)),
+        (5120, 2160): ((4096, 1728), (3412, 1440)),
+        (7680, 4320): ((4096, 2304), (2560, 1440)),
+        (3840, 2160): ((3840, 2160), (2560, 1440)),
+        (3440, 1440): ((3440, 1440), (3440, 1440)),
+        (2560, 1080): ((2560, 1080), (2560, 1080)),
+        (1920, 1200): ((1920, 1200), (1920, 1200)),
+        (1366, 768): ((1366, 768), (1364, 768)),        # libobs already recorded 1364 x 768
+        (1919, 1079): ((1919, 1079), (1916, 1078)),     # libobs already recorded 1916 x 1078
+        (1280, 1024): ((1280, 1024), (1280, 1024)),
+        (1024, 768): ((1024, 768), (1024, 768)),
+        (2560, 1440): ((2560, 1440), (2560, 1440)),
+        (1920, 1080): ((1920, 1080), (1920, 1080)),
+    }
+    for (w, h), sizes in want.items():
+        got = obsmod.video_sizes(w, h)
+        assert got == sizes, ((w, h), got, sizes)
+        (bw, bh), (ow, oh) = got
+        assert 8 <= bw <= 4096 and 8 <= bh <= 4096 and 8 <= ow <= 4096 and 8 <= oh <= 1440, (w, h, got)
+        assert ow % 4 == 0 and oh % 2 == 0, (w, h, got)
+        assert ow <= min(w, bw) and oh <= min(h, bh), (w, h, got)                 # never upscaled
+        assert abs(ow / oh - w / h) / (w / h) < 0.005 and abs(bw / bh - w / h) / (w / h) < 0.005, (w, h, got)
+        if w <= 4096 and h <= 1440:        # up to 1440p: what OBS recorded before (libobs rounds the output down)
+            assert got == ((w, h), (w & ~3, h & ~1)), (w, h, got)
+
+    # the cases the scanner was validated on are unchanged, 4:3 stretched included (canvas_size as before)
+    modes = [(1280, 960), (1440, 1080), (1920, 1080), (2560, 1440)]
+    for saved, current, mds, screen in (((2560, 1440), (2560, 1440), None, (2560, 1440)),     # coach
+                                         ((1920, 1080), (1920, 1080), None, (1920, 1080)),
+                                         ((2560, 1440), (1280, 960), None, (2560, 1440)),     # 4:3 in game
+                                         ((1280, 960), (1280, 960), modes, (1920, 1080)),     # 4:3 desktop
+                                         ((1280, 960), (1280, 960), [(1280, 960)], (1280, 960))):
+        canvas = runtime.canvas_size(saved, current, mds)
+        assert canvas == screen, (saved, canvas)
+        assert obsmod.video_sizes(*canvas) == (screen, screen), canvas
+
+    # what is sent to OBS (fake remote control) and written to basic.ini never has a side over 4096
+    for (w, h), ((bw, bh), (ow, oh)) in want.items():
+        calls = []
+
+        class C:
+            def __getattr__(self, name):
+                def f(*a, **k):
+                    calls.append((name, a))
+                    if name == "get_scene_item_id":
+                        return type("x", (), {"scene_item_id": 7})()
+                    if name == "get_scene_list":
+                        return type("x", (), {"scenes": []})()
+                    if name == "get_input_list":
+                        return type("x", (), {"inputs": []})()
+                    if name == "get_special_inputs":
+                        return type("x", (), {})()
+                return f
+        o = obsmod.OBS(settings.Settings())
+        o.c = C()
+        o.prepare(w, h)
+        sent = [a for n, a in calls if n == "set_video_settings"]
+        assert sent == [(60, 1, bw, bh, ow, oh)], ((w, h), sent)
+        assert all(8 <= v <= 4096 for v in sent[0][2:]) and sent[0][4] % 4 == 0 and sent[0][5] % 2 == 0, sent
+        fit = [a for n, a in calls if n == "set_scene_item_transform"][-1][2]
+        assert (fit["boundsWidth"], fit["boundsHeight"]) == (float(bw), float(bh)), fit      # fills the canvas
+        assert o.video == {"screen": [w, h], "canvas": [bw, bh], "recorded": [ow, oh]}, o.video
+        obsmod.write_config(settings.Settings(folder=str(TMP / "cap")), "obs_nvenc_h264_tex", w, h)
+        ini = dict(x.split("=", 1) for x in (obsmod.CONFIG / "basic" / "profiles" / "PCS" / "basic.ini")
+                   .read_text(encoding="utf-8").splitlines() if "=" in x)
+        assert [int(ini[k]) for k in ("BaseCX", "BaseCY", "OutputCX", "OutputCY")] == [bw, bh, ow, oh], ((w, h), ini)
+
+    # the sizes are kept with the recording (events.json `video`); an OBS stand-in without them: no field
+    for video in ({"screen": [5120, 1440], "canvas": [4096, 1152], "recorded": [4096, 1152]}, None):
+        retention.INDEX_FILE.unlink(missing_ok=True)
+        s = settings.load()
+        s.folder = str(TMP / f"vids-{_uniq()}")
+        s.enabled = True
+        apex = {"on": False}
+        obs = FakeOBS(s.folder_path)
+        if video:
+            obs.video = video
+        r = Recorder(s, obs, FakeHub(), FakeUI(False), fake_scan, is_apex_running=lambda: apex["on"])
+        r._final_file = lambda p, wait_s=0: p
+        apex["on"] = True; r.tick()
+        apex["on"] = False; r.tick()
+        e = list(r.idx.values())[0]
+        data = json.loads(Path(e.path).with_suffix(".events.json").read_text(encoding="utf-8"))
+        assert data.get("video") == video, data
+    import types
+    a = runtime.ObsAdapter.__new__(runtime.ObsAdapter)
+    a.obs = types.SimpleNamespace()
+    assert a.video is None
+    a.obs.video = {"recorded": [2560, 1440]}
+    assert a.video == {"recorded": [2560, 1440]}
+
+
 def test_obs_start_failure_closes_obs():
     """OBS can't open the recording file: the adapter sees it in OBS's log within seconds, closes OBS (and its error
     box with it) and says why."""

@@ -286,6 +286,8 @@ class Recorder:
         layout = getattr(self.obs, "tracks", None)
         self.layout = list(layout) if isinstance(layout, (list, tuple)) and layout else self.s.tracks()
         self.layout_voice = self.s.voice_name()
+        video = getattr(self.obs, "video", None)          # screen / canvas / recorded size (events.json `video`)
+        self.rec_video = dict(video) if isinstance(video, dict) else None
         retention.save_index(self.idx)
         self.status = "Recording Apex"
         self.rec_check_at = self.clock() + RECORDING_CHECK_S
@@ -814,6 +816,8 @@ class Recorder:
         data = {"tracks": self.rec_tracks(), "events": self.events, "player": self.s.player}
         if "discord" in data["tracks"]:
             data["voice"] = getattr(self, "layout_voice", None) or self.s.voice_name()   # Discord, TeamSpeak…
+        if getattr(self, "rec_video", None):
+            data["video"] = self.rec_video      # {screen, canvas, recorded}: [w, h] each
         try:
             Path(e.path).with_suffix(".events.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
         except OSError as ex:
