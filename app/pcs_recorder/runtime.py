@@ -378,7 +378,10 @@ class ObsAdapter:
         LAST_SCREEN.clear()
         w, h = screen_size()
         self.canvas_screen = LAST_SCREEN.get("device")      # the screen the canvas was taken from (None = primary)
-        obsmod.hevc_switch(self.s)          # no HEVC playback on this PC: the same card's H.264 (before the signature)
+        try:                                # no HEVC playback on this PC: the same card's H.264 (before the signature)
+            obsmod.hevc_switch(self.s)
+        except Exception:                   # never keeps OBS from starting
+            log.warning("HEVC check before OBS start failed", exc_info=True)
         # the canvas size is part of what OBS was started with: a canvas made while a game had the screen in another
         # mode (1.15.0 and older: 1440 x 1080 under Apex 4:3 stretched, the right part of the picture cut off) is
         # replaced by a restart before the next recording, and basic.ini is written again with the right size

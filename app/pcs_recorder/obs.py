@@ -260,12 +260,12 @@ def unable_to_open(text: str) -> str:
 # be watched in the review: HEVC is then never picked, and a HEVC encoder already chosen falls back to the same card's
 # H.264 at the next OBS start. Two looks, both in this process (no window, no PowerShell, nothing installed): the
 # extension is registered for this Windows user (its AppX package in the registry: a graphics driver's own HEVC decoder
-# doesn't make Edge play HEVC), and Media Foundation lists a HEVC video decoder whose first one loads
-# (MFTEnumEx + IMFActivate::ActivateObject: proof that decoding works).
+# doesn't make Edge play HEVC), and Media Foundation lists a HEVC video decoder of which one loads
+# (MFTEnumEx + IMFActivate::ActivateObject: proof that decoding works). Couldn't tell = nothing changes.
 HEVC_FALLBACK = {"h265_texture_amf": "h264_texture_amf", "obs_nvenc_hevc_tex": "obs_nvenc_h264_tex",
                  "jim_hevc_nvenc": "jim_nvenc", "obs_qsv11_hevc": "obs_qsv11_v2"}
 HEVC_RECHECK_S = 6 * 3600          # a player may install the extension: asked again after this long
-HEVC_PROBE = None                   # tests: a function () -> bool used instead of Media Foundation
+HEVC_PROBE = None                   # tests: a function () -> True / False / None used instead of the check
 _hevc_cache: list = []              # [(checked at, ok)]
 HEVC_NOTE = "HEVC not available on this PC (needs Microsoft's HEVC Video Extensions): recording in H.264"
 
@@ -298,15 +298,27 @@ def _hevc_package() -> bool | None:
         return None
 
 
-def _hevc_check_now() -> bool:
+def _hevc_check_now() -> bool | None:
+    """True = HEVC plays here, False = clearly not (no extension, or no HEVC decoder at all), None = couldn't tell
+    (registry or Media Foundation unreadable, or the package listed but its decoder not loading: being updated)."""
     package = _hevc_package()
-    return package is not False and _mf_hevc_decoder()
-
-
-def _mf_hevc_decoder() -> bool:
-    """True when Media Foundation lists a HEVC video decoder and the first one loads."""
-    if os.name != "nt":
+    if package is False:
         return False
+    decoder = _mf_decoder(SUBTYPE_HEVC)
+    if package is True:
+        return True if decoder else None
+    return decoder
+
+
+SUBTYPE_HEVC = "43564548-0000-0010-8000-00AA00389B71"      # MFVideoFormat_HEVC ('HEVC')
+SUBTYPE_H264 = "34363248-0000-0010-8000-00AA00389B71"      # MFVideoFormat_H264 ('H264'): tests use the same path
+
+
+def _mf_decoder(subtype: str) -> bool | None:
+    """Media Foundation's video decoders for this subtype: True when one of them loads (IMFActivate::ActivateObject, each
+    tried in turn), False when none is listed or none loads, None when Media Foundation couldn't be asked."""
+    if os.name != "nt":
+        return None
     import ctypes
     import uuid
 
@@ -320,36 +332,41 @@ def _mf_hevc_decoder() -> bool:
 
     class TypeInfo(ctypes.Structure):
         _fields_ = [("major", GUID), ("sub", GUID)]
-    mf, ole = ctypes.WinDLL("mfplat"), ctypes.WinDLL("ole32")
-    co = ole.CoInitializeEx(None, 0) & 0xFFFFFFFF                  # COINIT_MULTITHREADED; S_OK / S_FALSE = ours
-    if mf.MFStartup(0x20070, 0) & 0x80000000:                     # MF_VERSION, full startup
-        if co in (0, 1):
-            ole.CoUninitialize()
-        return False
-    arr, n = ctypes.POINTER(ctypes.c_void_p)(), ctypes.c_uint32()
-    ok = False
 
     def method(obj, index, *argtypes):                              # a COM method by its vtable place
         vt = ctypes.cast(ctypes.c_void_p.from_address(obj).value, ctypes.POINTER(ctypes.c_void_p))
         return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)(vt[index])
     try:
-        info = TypeInfo(guid("73646976-0000-0010-8000-00AA00389B71"),        # MFMediaType_Video
-                        guid("43564548-0000-0010-8000-00AA00389B71"))        # MFVideoFormat_HEVC
+        mf, ole = ctypes.WinDLL("mfplat"), ctypes.WinDLL("ole32")   # missing (Windows N without the Media Pack): None
+    except OSError:
+        log.debug("Media Foundation not available", exc_info=True)
+        return None
+    co = ole.CoInitializeEx(None, 0) & 0xFFFFFFFF                  # COINIT_MULTITHREADED; S_OK / S_FALSE = ours
+    if mf.MFStartup(0x20070, 0) & 0x80000000:                     # MF_VERSION, full startup
+        if co in (0, 1):
+            ole.CoUninitialize()
+        return None
+    arr, n = ctypes.POINTER(ctypes.c_void_p)(), ctypes.c_uint32()
+    ok = None
+    try:
+        info = TypeInfo(guid("73646976-0000-0010-8000-00AA00389B71"), guid(subtype))   # MFMediaType_Video
         hr = mf.MFTEnumEx(guid("d6c02d4b-6833-45b4-971a-05a4b04bab91"),      # MFT_CATEGORY_VIDEO_DECODER
                           0x57, ctypes.byref(info), None, ctypes.byref(arr), ctypes.byref(n))  # sync|async|hw|local|sort
-        if hr & 0x80000000 or not n.value:
-            return False
-        first = arr[0]
-        out = ctypes.c_void_p()
-        iid = guid("bf94c121-5b05-4e6f-8000-ba598961414d")                  # IID_IMFTransform
-        hr = method(first, 33, ctypes.c_void_p, ctypes.c_void_p)(first, ctypes.byref(iid), ctypes.byref(out))
-        if not (hr & 0x80000000) and out.value:                          # IMFActivate::ActivateObject
-            ok = True
-            method(out.value, 2)(out.value)                               # Release the transform
-            method(first, 34)(first)                                      # ShutdownObject
-    except Exception:
-        log.debug("HEVC decoder check failed", exc_info=True)
+        if hr & 0x80000000:
+            return None
         ok = False
+        iid = guid("bf94c121-5b05-4e6f-8000-ba598961414d")                  # IID_IMFTransform
+        for i in range(n.value):
+            act, out = arr[i], ctypes.c_void_p()
+            hr = method(act, 33, ctypes.c_void_p, ctypes.c_void_p)(act, ctypes.byref(iid), ctypes.byref(out))
+            if not (hr & 0x80000000) and out.value:                      # IMFActivate::ActivateObject
+                method(out.value, 2)(out.value)                           # Release the transform
+                method(act, 34)(act)                                      # ShutdownObject
+                ok = True
+                break
+    except Exception:
+        log.debug("decoder check failed", exc_info=True)
+        ok = None
     finally:
         for i in range(n.value):
             try:
@@ -364,21 +381,30 @@ def _mf_hevc_decoder() -> bool:
     return ok
 
 
-def hevc_playable(force: bool = False, clock=time.time) -> bool:
-    """Can this PC play HEVC in the review player? Cached for HEVC_RECHECK_S (force: ask again, as the encoder test
-    does)."""
+def hevc_state(force: bool = False, clock=time.time) -> bool | None:
+    """Can this PC play HEVC in the review player? True / False, None = couldn't tell (never cached: asked again next
+    time). A clear answer is cached for HEVC_RECHECK_S; force asks again (the encoder test, a switch)."""
     if HEVC_PROBE is not None:
-        return bool(HEVC_PROBE())
+        r = HEVC_PROBE()
+        return None if r is None else bool(r)
     if _hevc_cache and not force and clock() - _hevc_cache[0][0] < HEVC_RECHECK_S:
         return _hevc_cache[0][1]
     try:
         ok = _hevc_check_now()
     except Exception:
-        log.debug("HEVC decoder check failed", exc_info=True)
-        ok = False
+        log.debug("HEVC playback check failed", exc_info=True)
+        ok = None
+    if ok is None:
+        log.info("HEVC playback on this PC: couldn't tell (encoder kept)")
+        return None
     _hevc_cache[:] = [(clock(), ok)]
     log.info("HEVC playback on this PC: %s", "yes" if ok else "no (no HEVC Video Extensions)")
     return ok
+
+
+def hevc_playable(force: bool = False, clock=time.time) -> bool:
+    """False only when this PC clearly can't play HEVC; couldn't tell = True (nothing changes on a doubt)."""
+    return hevc_state(force, clock) is not False
 
 
 def hevc_fallback(enc: str) -> str:
@@ -386,18 +412,29 @@ def hevc_fallback(enc: str) -> str:
     return HEVC_FALLBACK.get(enc, enc)
 
 
+# H.264 needs about 40 % more bits than HEVC for the same picture (HEVC saves 30-50 % at equal quality in the usual
+# encoder comparisons; 1.4 is the middle). A bitrate the player set by hand for HEVC is scaled by this on a switch, so
+# fights don't look worse in H.264; the encoder's default (bitrate_auto) already suits H.264.
+H264_PER_HEVC = 1.4
 _hevc_switched: list = []          # (old, new) switches not told in Activity yet (Recorder._hevc_check tells them)
 
 
 def hevc_switch(s: Settings) -> str:
-    """Before OBS starts: a HEVC encoder on a PC that can't play HEVC becomes the same card's H.264, saved. Returns
-    the old encoder when it switched, else "". Nothing is installed, the Store is never opened."""
+    """Before OBS starts: a HEVC encoder on a PC that clearly can't play HEVC (two answers in a row, the second asked
+    afresh) becomes the same card's H.264, saved, with `hevc_unplayable` set (the recording check says why) and a
+    hand-set bitrate scaled by H264_PER_HEVC. Couldn't tell = nothing changes. Returns the old encoder when it switched,
+    else "". Nothing is installed, the Store is never opened."""
     enc = s.encoder or ""
-    if not is_hevc(enc) or hevc_playable():
+    if not is_hevc(enc) or hevc_state() is not False or hevc_state(force=True) is not False:
         return ""
+    from .settings import MAX_MBPS, save
     s.encoder = hevc_fallback(enc)
+    s.hevc_unplayable = True
+    if not s.bitrate_auto:
+        old = s.bitrate_mbps
+        s.bitrate_mbps = min(MAX_MBPS, round(old * H264_PER_HEVC))
+        log.info("hand-set bitrate %s -> %s Mbit/s for H.264", old, s.bitrate_mbps)
     try:
-        from .settings import save
         save(s)
     except Exception:
         log.debug("settings not saved after the HEVC fallback", exc_info=True)
@@ -906,7 +943,11 @@ def pick_encoder(s: Settings, width: int, height: int, progress=print) -> str:
     names = gpu_names()
     vendor = gpu_vendor(names)
     adapters = obs_adapters()
-    hevc_playable(force=True)                            # the test asks afresh (an extension installed since)
+    hevc = hevc_state(force=True)                        # the test asks afresh (an extension installed since)
+
+    def chosen(enc):                                     # H.264 because HEVC can't play here: the check says why
+        s.hevc_unplayable = hevc is False and "av1" not in enc
+        return enc
     tried, why = [], []
     second_best = ""                                     # recorded, but on the wrong chip
     while True:
@@ -949,7 +990,7 @@ def pick_encoder(s: Settings, width: int, height: int, progress=print) -> str:
                     second_best = second_best or enc
                     continue
                 progress(f"Recording with {enc} ({vendor} graphics card).")
-                return enc
+                return chosen(enc)
             log.info("encoder %s didn't start", enc)
             why.append(f"{enc}: OBS couldn't start recording")
         except Exception as e:
@@ -961,7 +1002,7 @@ def pick_encoder(s: Settings, width: int, height: int, progress=print) -> str:
         write_config(s, second_best, width, height)
         launch()
         progress(f"Recording with {second_best} ({vendor} graphics card).")
-        return second_best
+        return chosen(second_best)
     close()                                                # also closes any error box OBS left open
     log.warning("no encoder worked on %r (tried %s)", names, tried)
     raise RuntimeError(f"No hardware encoder worked on this PC ({names.strip() or 'unknown graphics card'}): "

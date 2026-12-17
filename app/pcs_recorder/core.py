@@ -483,11 +483,14 @@ class Recorder:
         """Before OBS starts: a HEVC encoder on a PC that can't play HEVC (no Microsoft HEVC Video Extensions: the review
         player couldn't show the recording) becomes the same card's H.264, saved, with one Activity line. OBS restarts
         with it (the encoder is part of its signature). Nothing is installed, the Store is never opened."""
-        from . import obs as obsmod
-        obsmod.hevc_switch(self.s)
-        if obsmod._hevc_switched:          # also a switch made by an earlier OBS start (recording check, review talk)
-            obsmod._hevc_switched.clear()
-            self._activity(obsmod.HEVC_NOTE + ".")
+        try:                               # never stops a recording from starting
+            from . import obs as obsmod
+            obsmod.hevc_switch(self.s)
+            if obsmod._hevc_switched:      # also a switch made by an earlier OBS start (recording check, review talk)
+                obsmod._hevc_switched.clear()
+                self._activity(obsmod.HEVC_NOTE + ".")
+        except Exception:
+            log.warning("HEVC check before the recording failed", exc_info=True)
 
     def _activity(self, text: str) -> None:
         """One line in Home → Activity, no corner message."""

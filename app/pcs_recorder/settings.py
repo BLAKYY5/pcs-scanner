@@ -82,6 +82,7 @@ class Settings:
     max_gb: int = 100                                  # the recorder's files never take more than this
     bitrate_mbps: int = OTHER_MBPS                     # constant bitrate; 12 Mbit/s ~ 5.4 GB per hour
     bitrate_auto: bool = True                          # bitrate follows the encoder (default_mbps) until set by hand
+    hevc_unplayable: bool = False                      # H.264 chosen because this PC can't play HEVC (obs.hevc_switch)
     game_audio: bool = True                            # track 1: Apex's own sound only
     comms_consent: bool = False                        # the team agreed that voice comms are recorded
     discord_audio: bool = True                         # track 2: the voice app only (needs comms_consent + record_call)
