@@ -354,7 +354,34 @@ def renew_password(s: Settings) -> bool:
     return True
 
 
+MAX_SIDE = 4096       # obs-websocket SetVideoSettings refuses a base or output side above 4096 (and NVENC H.264 too)
+MAX_REC_H = 1440      # the scanner reads every frame at 2560 x 1440: a taller recording only costs GPU and disk
+
+
+def video_sizes(width: int, height: int) -> tuple[tuple[int, int], tuple[int, int]]:
+    """OBS's base canvas and the recorded (output) size for a screen of width x height.
+    Base: the screen itself, as before, unless a side is over 4096 (32:9 5120 x 1440, 8K): then scaled down to fit
+    4096, aspect kept. The capture is stretched over the whole canvas anyway (canvas_transform), so a smaller canvas
+    only means OBS draws the game smaller.
+    Output: at most 1440 high and 4096 wide, aspect kept, never larger than the screen; width a multiple of 4 and
+    height a multiple of 2 (libobs rounds the output down to that itself: 1366 x 768 was already recorded at
+    1364 x 768). Screens up to 1440 high and 4096 wide record exactly as before. A screen taller than 1440 now
+    records smaller: 2560 x 1600 -> 2304 x 1440, 3840 x 1600 -> 3456 x 1440, 4K -> 2560 x 1440, portrait
+    1080 x 1920 -> 808 x 1440. 32:9 / 8K players whose first setup failed (no encoder worked) need to run the
+    encoder test again after the update (Get set up, or Settings -> Test encoder again)."""
+    from fractions import Fraction
+    w, h = max(int(width), 8), max(int(height), 8)
+
+    def scaled(scale: Fraction) -> tuple[int, int]:
+        return max(8, int(w * scale) // 4 * 4), max(8, int(h * scale) // 2 * 2)
+    base = (w, h) if w <= MAX_SIDE and h <= MAX_SIDE else scaled(min(Fraction(MAX_SIDE, w), Fraction(MAX_SIDE, h)))
+    out = scaled(min(Fraction(1), Fraction(MAX_REC_H, h), Fraction(MAX_SIDE, w)))
+    return base, out
+
+
 def write_config(s: Settings, encoder: str, width: int, height: int) -> None:
+    """width x height: the screen's size (runtime.screen_size); OBS gets video_sizes() of it."""
+    (base_w, base_h), (out_w, out_h) = video_sizes(width, height)
     ws = CONFIG / "plugin_config" / "obs-websocket"
     ws.mkdir(parents=True, exist_ok=True)
     (ws / "config.json").write_text(json.dumps({
@@ -370,7 +397,7 @@ def write_config(s: Settings, encoder: str, width: int, height: int) -> None:
         f"RecEncoder={encoder}", f"RecTracks={rec_tracks(s)}",
         *[f"Track{i}Name={TRACK_NAMES[t]}" for i, t in enumerate(s.tracks(), 1)],
         *[f"Track{i}Bitrate=160" for i in range(1, 4)], "",
-        "[Video]", f"BaseCX={width}", f"BaseCY={height}", f"OutputCX={width}", f"OutputCY={height}",
+        "[Video]", f"BaseCX={base_w}", f"BaseCY={base_h}", f"OutputCX={out_w}", f"OutputCY={out_h}",
         "FPSType=1", "FPSInt=60", "AutoRemux=true", ""]), encoding="utf-8")
     # constant bitrate (predictable file sizes for the folder limit), keyframe every second
     # (the scanner seeks on keyframes). CBR and these keys are understood by AMD, NVIDIA and Intel encoders.
@@ -563,9 +590,12 @@ class OBS:
         raise RuntimeError(f"OBS didn't answer on port {self.s.obs_port}: {last}")
 
     def prepare(self, width: int, height: int, encoder: str | None = None) -> None:
-        """Make sure the PCS scene, the Apex source and the output settings are in place."""
+        """Make sure the PCS scene, the Apex source and the output settings are in place. width x height: the screen's
+        size; OBS's canvas and recorded size are video_sizes() of it (never a side over 4096: OBS refused it)."""
         c, s = self.c, self.s
-        c.set_video_settings(60, 1, width, height, width, height)
+        (base_w, base_h), (out_w, out_h) = video_sizes(width, height)
+        c.set_video_settings(60, 1, base_w, base_h, out_w, out_h)
+        self.video = {"screen": [int(width), int(height)], "canvas": [base_w, base_h], "recorded": [out_w, out_h]}
         c.set_record_directory(str(s.folder_path))
         c.set_profile_parameter("Output", "Mode", "Advanced")
         c.set_profile_parameter("Output", "FilenameFormatting", FILENAME)
@@ -594,7 +624,7 @@ class OBS:
             "display": ("monitor_capture", {"capture_cursor": False}),
         }[s.capture]
         c.create_input(SCENE, SOURCE, kind, settings, True)
-        self.canvas = (width, height)
+        self.canvas = (base_w, base_h)
         self.fit_capture()
         # sound: one source per track, each recorded on its own track only
         #   game    = Apex's sound only (application audio capture), never the rest of the PC

@@ -209,6 +209,11 @@ class ObsAdapter:
         writes this layout for the recording, never the settings at that moment (they may change during the start)."""
         return getattr(self.obs, "tracks", None)
 
+    @property
+    def video(self) -> dict | None:
+        """The screen, canvas and recorded sizes OBS was set up with (obs.OBS.prepare); None before it was."""
+        return getattr(self.obs, "video", None)
+
     START_WAIT_S = 8
 
     def start(self):
