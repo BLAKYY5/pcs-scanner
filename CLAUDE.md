@@ -145,6 +145,24 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   Firing Range-only recording was a failed scan. `no_game` needs the video to have been read, no games and no feed
   lines; those recordings are deleted first by retention. A lobby-only recording on a PC without the debug overlay
   still reads nothing (no reader knows the lobby): failed scan, kept.
+  **Screen shapes** (odd-resolution audit, 17 Dec 2026; `pcs_scan.layout_check`): the readers know 16:9 and 4:3
+  stretched only (a 4:3 video scaled to 16:9 is 4:3 stretched). Any other shape (16:10, 21:9, 32:9, 5:4, portrait,
+  `shape_of`, ±0.03) is first searched for a 16:9 / 4:3 picture inside centred black bars (`find_picture`: 8 grey frames
+  across the recording, a column / row is bar when it stays under 40 on all of them; e.g. Apex's 16:9 aspect setting on
+  a 16:10 screen): found = cut out (`HUD.CROP`, first in every `-vf` chain: keyframes, 60 fps corner reads, summary
+  frames; `perf.crop`) and read as usual. The file's shape alone never refuses a scan: a 16:9 / 4:3 game stretched by
+  OBS over a 21:9 / 16:10 canvas (exclusive fullscreen on an ultrawide, bounds stretch, no bars) reads fine once scaled.
+  An odd shape is scanned as before (`perf.videoSize`, `perf.shape`); only when that scan found no game, fewer than
+  `UNSUPPORTED_VOTES` (10) layout votes and no Firing Range (`unsupported_verdict`; never with `--layout` forced) is it
+  marked: `perf.layout` 'unsupported' (+ `layoutReason`) and top level `layoutUnsupported` {size, shape, reason}. The app
+  writes the game picture's own size at the recording check (`OBS.source_size`, obs-websocket scene item transform
+  `sourceWidth/Height` -> events.json `video.source`): a 16:9 / 4:3 source is readable whatever the canvas
+  (`perf.sourceSize`, no bar search, no verdict). The app (`core.unsupported_shape`) counts a marked scan neither as a
+  failed scan nor as no game (never deleted early), notes "Recorded at WxH (shape): the scanner reads 16:9 and 4:3
+  stretched only", one sticky corner message per shape (`odd-shapes.json`), then Activity lines; the lists show a
+  "Screen shape not supported" pill. Such scans still go to the hub (`games: []`). `mode_probe` sends only 16:9
+  recordings to the team server.
+  `keyframes()` always scales to 2560 x 1440 (no-op at that size: same bytes, checked CPU and d3d11va).
 - **Retention** (`retention.enforce`, after every session and at start-up; coach 29 Nov 2026: "Yes, Recycle Bin"):
   older than `keep_days`, no-game ones after `nogame_keep_h`, then the oldest while the app's own recordings take more
   than `max_gb`. Each one goes to the Windows Recycle Bin (`to_recycle_bin`, SHFileOperationW + FOF_ALLOWUNDO, no

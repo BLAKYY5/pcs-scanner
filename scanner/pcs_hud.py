@@ -30,6 +30,7 @@ PRE_T = {k: np.array(v) for k, v in _F['pre'].items()}
 RSLOTS = [(295, 313), (335, 353), (355, 373)]       # m : s s   (x at 2560 wide)
 PSLOTS = [(203, 229), (231, 254), (280, 307), (307, 333)]   # pre-ring clock 'mm:ss' next to the round icon
 SPEC_OFF = 85                                        # HUD drops 85 px while spectating
+CROP = ''   # 'crop=w:h:x:y,' when the picture sits inside black bars (pcs_scan.layout_check): cut out before the scale
 SOFT = False   # recording 1200 high or less (1080p...), scaled up: text is softer (pcs_scan.soft_text)
 STRETCH = False   # 4:3 stretched recording (decided by the scanner): the 60 fps corner reads unsquash rows too
 LOOSE = False   # set by the scanner for 4:3 stretched recordings (softer, rescaled text): looser text thresholds
@@ -337,7 +338,7 @@ def _corner(path, a, b, W=2560, H=1440, cw=420, ch=570):
         if c is None: return
         src, ss = c[0], max(0, a) - c[1]
     cmd = ['ffmpeg', '-v', 'error'] + DEC + ['-ss', f'{ss:.3f}', '-i', src, '-t', f'{b - a:.3f}',
-           '-vf', sw_format(src) + (f'scale={W}:{H},crop={cw}:{round(ch * 0.75)}:0:0,scale={cw}:{ch}:flags=neighbor' if STRETCH else f'scale={W}:{H},crop={cw}:{ch}:0:0'),
+           '-vf', sw_format(src) + CROP + (f'scale={W}:{H},crop={cw}:{round(ch * 0.75)}:0:0,scale={cw}:{ch}:flags=neighbor' if STRETCH else f'scale={W}:{H},crop={cw}:{ch}:0:0'),
            '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
     raw = subprocess.run(cmd, capture_output=True, timeout=180).stdout
     n = cw * ch * 3

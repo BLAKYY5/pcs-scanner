@@ -416,6 +416,96 @@ def probe(path):
         return int(o[0]), int(o[1])
     except Exception: return 0, 0
 
+# ---------- screen shapes (odd-resolution audit, 17 Dec 2026) ----------
+# Every frame is scaled to 2560 x 1440 and the readers know two layouts: 16:9, and 4:3 stretched to 16:9 (a 4:3 video
+# scaled to 16:9 is exactly that). Apex keeps its HUD at the screen's own shape, so a 16:10, 21:9, 32:9 or 5:4 recording
+# scaled to 16:9 puts every HUD element off its box: nothing read, or a few stray reads, and the recording could even
+# pass for one with no game (deleted early). But a 16:9 / 4:3 game stretched by OBS over a 21:9 or 16:10 canvas (exclusive
+# fullscreen on an ultrawide) reads fine once scaled, so the file's shape alone never refuses a scan: an odd shape is
+# scanned as before, and only when that scan found no game and (nearly) no layout vote does it say why (`perf.layout`
+# 'unsupported', top level `layoutUnsupported`). The app writes the game picture's own size (`video.source` in
+# events.json): a 16:9 / 4:3 source is readable whatever the canvas. A readable picture inside black bars (Apex's own
+# aspect setting, e.g. 16:9 on a 16:10 screen) is cut out of the bars first (`perf.crop`) and read as usual.
+SHAPE_TOL = 0.03                                    # |w / h - shape| allowed
+READABLE = (('16:9', 16 / 9), ('4:3', 4 / 3))
+NAMED = (('16:10', 16 / 10), ('21:9', 2.37), ('32:9', 32 / 9), ('5:4', 5 / 4), ('3:2', 3 / 2))   # names for the message only
+BAR_LEVEL = 40          # a column / row whose brightest grey over the sampled frames stays below this is black bar
+BAR_FRAMES = 8          # frames sampled across the recording to find the bars
+
+def shape_of(w, h):
+    """'16:9', '4:3' (the readable shapes), else a name for the message: '16:10', '21:9' (2560 x 1080 to 3840 x 1600),
+    '32:9', '5:4', '3:2', 'portrait' or '<w>x<h>'."""
+    if w <= 0 or h <= 0: return ''
+    r = w / h
+    for name, v in READABLE:
+        if abs(r - v) <= SHAPE_TOL: return name
+    if r < 1: return 'portrait'
+    for name, v in NAMED:
+        if abs(r - v) <= (0.04 if name == '21:9' else SHAPE_TOL): return name
+    return f'{w}x{h}'
+
+def find_picture(frames, w, h):
+    """A readable picture inside black bars, from grey frames (h x w) sampled across the recording: [x, y, cw, ch]
+    (even numbers, for ffmpeg's crop), or None (no bars, bars not even on both sides, or the picture inside is not
+    16:9 / 4:3 either). A column or row is bar only when it stays black on every sampled frame."""
+    if not frames: return None
+    mx = np.max(np.stack(frames), axis=0)
+    cols, rows = np.nonzero(mx.max(0) >= BAR_LEVEL)[0], np.nonzero(mx.max(1) >= BAR_LEVEL)[0]
+    if not len(cols) or not len(rows): return None
+    x0, x1, y0, y1 = int(cols[0]), int(cols[-1]) + 1, int(rows[0]), int(rows[-1]) + 1
+    if x0 + (w - x1) + y0 + (h - y1) < 8: return None                     # no bars
+    if abs(x0 - (w - x1)) > max(4, 0.01 * w) or abs(y0 - (h - y1)) > max(4, 0.01 * h): return None   # not centred
+    x0, y0 = x0 // 2 * 2, y0 // 2 * 2
+    cw, ch = (x1 - x0) // 2 * 2, (y1 - y0) // 2 * 2
+    if cw < 320 or ch < 180 or shape_of(cw, ch) not in ('16:9', '4:3'): return None
+    return [x0, y0, cw, ch]
+
+def sample_grey(path, w, h, n=BAR_FRAMES):
+    """n grey frames at the recording's own size, spread over its length (one seek each, CPU decoding)."""
+    total = duration(path); out = []
+    for k in range(n):
+        t = total * (k + 0.5) / n if total > 0 else 0.0
+        try:
+            raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{t:.2f}', '-i', path, '-frames:v', '1', '-f', 'rawvideo',
+                                  '-pix_fmt', 'gray', '-'], stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                                 creationflags=0x08000000 if os.name == 'nt' else 0).stdout
+        except Exception: continue
+        if len(raw) == w * h: out.append(np.frombuffer(raw, np.uint8).reshape(h, w))
+    return out
+
+UNSUPPORTED_VOTES = 10   # an odd shape whose scan found no game and fewer layout votes than this: not read
+
+def source_size(path):
+    """The game picture's own size in OBS before it was stretched over the canvas: events.json `video.source` [w, h]
+    next to the recording (app 17 Dec 2026 and later), else None."""
+    try:
+        with open(os.path.splitext(path)[0] + '.events.json', encoding='utf-8') as fh:
+            w, h = (json.load(fh).get('video') or {}).get('source') or (0, 0)
+        return (int(w), int(h)) if int(w) > 0 and int(h) > 0 else None
+    except Exception: return None
+
+def layout_check(path, sample=None, source=None):
+    """Can the readers read this recording's shape? -> {'size': [w, h], 'shape', 'crop': [x, y, cw, ch] or None,
+    'source': the game picture's size from events.json or None, 'unsupported': the reason it may not be readable, or
+    None}. The scan always runs (a 16:9 / 4:3 game stretched by OBS over a 21:9 or 16:10 canvas reads fine once scaled
+    to 2560 x 1440); 'unsupported' is only a suspicion that `unsupported_verdict` confirms after the scan. A size that
+    can't be read (ffprobe failed) passes as before."""
+    w, h = probe(path); shape = shape_of(w, h)
+    src = source if source is not None else source_size(path)
+    res = {'size': [w, h], 'shape': shape, 'crop': None, 'source': list(src) if src else None, 'unsupported': None}
+    if not shape or shape in ('16:9', '4:3'): return res
+    if src and shape_of(*src) in ('16:9', '4:3'): return res      # a readable game stretched over the canvas
+    crop = find_picture((sample or sample_grey)(path, w, h), w, h)
+    if crop:
+        res['crop'] = crop
+        return res
+    res['unsupported'] = f'recorded at {w}x{h} ({shape}): the scanner reads 16:9 and 4:3 stretched only'
+    return res
+
+def crop_filter(crop):
+    """ffmpeg's crop for the picture inside black bars ('' without bars), first in the chain before the scale."""
+    return f'crop={crop[2]}:{crop[3]}:{crop[0]}:{crop[1]},' if crop else ''
+
 SOFT_H = 1200      # recordings this high or lower (1080p, 900p, 768p) are scaled up x1.2 or more: softer text
 
 def soft_text(path, height=None):
@@ -494,9 +584,10 @@ def keyframes(path, start=0.0, end=None, every=0.0):
     every > 0: only one keyframe per `every` seconds is converted and handed over (the mode probe); the others are
     dropped by ffmpeg right after decoding (no RGB conversion, no pipe)."""
     name, dec = pick_decoder(path)
-    w, h = probe(path)
     pick = f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{every - 0.05:.2f})'," if every > 0 else ''
-    vf = pick + HUD.sw_format(path, dec) + ('showinfo' if (w, h) == (W, H) else f'scale={W}:{H},showinfo')
+    # always scaled (a no-op at 2560 x 1440: the same bytes), so every frame has the size read below, also when a
+    # recording joined after a crash holds parts of two sizes (the size used to be decided from the first part only)
+    vf = pick + HUD.sw_format(path, dec) + HUD.CROP + f'scale={W}:{H},showinfo'
     cmd = ['ffmpeg', '-hide_banner', '-nostats', '-v', 'info'] + dec + ['-skip_frame', 'nokey', '-copyts'] + \
           (['-ss', f'{start:.2f}'] if start > 0 else []) + \
           ['-i', path, '-fps_mode', 'passthrough', '-vf', vf, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
@@ -549,7 +640,7 @@ def recap_frames(path, a, b):
         src, ss = c[0], max(0.0, a) - c[1]
     y0, y1 = RECAP_ROWS
     cmd = ['ffmpeg', '-v', 'error'] + HUD.DEC + ['-ss', f'{ss:.3f}', '-i', src, '-t', f'{b - max(0.0, a):.3f}',
-           '-vf', HUD.sw_format(src) + f'scale={W}:{H},fps={pcs_recap.FINE_FPS},crop={W}:{y1 - y0}:0:{y0}',
+           '-vf', HUD.sw_format(src) + HUD.CROP + f'scale={W}:{H},fps={pcs_recap.FINE_FPS},crop={W}:{y1 - y0}:0:{y0}',
            '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
     raw = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=180,
                          creationflags=0x08000000 if os.name == 'nt' else 0).stdout
@@ -845,15 +936,19 @@ def mode_probe(path, every=PROBE_EVERY):
     """Which modes a recording holds, from one keyframe every `every` s (16:9 only: a 4:3 stretched recording reads
     nothing and is never sent). -> probe_verdict's answer, plus the seconds it took."""
     t0 = time.time()
+    if shape_of(*probe(path)) not in ('16:9', ''):      # 4:3, black bars, other shapes: scanned on the player's PC
+        return {'send': False, 'why': 'not a 16:9 recording', 'stretches': [], 'firingRange': False, 'frames': 0,
+                'seconds': round(time.time() - t0, 1)}
     v = probe_verdict(probe_reads(keyframes(path, every=every)))
     v['seconds'] = round(time.time() - t0, 1)
     return v
 
 def _segment(args):
     """Worker: scan one chunk of the recording (runs in its own process)."""
-    path, start, end, snap, dec, layout = args
-    global DECODER, LAYOUT; DECODER = dec; HUD.DEC = dec[1]; LAYOUT = layout
-    HUD.SOFT = soft_text(path)
+    path, start, end, snap, dec, layout, crop = args
+    global DECODER, LAYOUT; DECODER = dec; HUD.DEC = dec[1]; LAYOUT = layout; HUD.CROP = crop
+    m = re.match(r'crop=\d+:(\d+):', crop or '')       # a picture cut out of black bars: its own height
+    HUD.SOFT = soft_text(path, height=int(m.group(1)) if m else None)
     perf = {}
     ev, sm, lb = scan_frames(keyframes(path, start, end), snap, quiet=True, perf=perf)
     return start, ev, sm, [(r, n) for r, n in zip(lb.reps, lb.n)], perf
@@ -876,7 +971,8 @@ class Resume:
         try: stt = os.stat(path); f = [os.path.basename(path), stt.st_size, stt.st_mtime_ns]
         except OSError: f = [os.path.basename(path)]
         self.key = json.dumps({'file': f, 'edges': [round(e, 3) for e in edges], 'decoder': list(dec[1]), 'layout': LAYOUT,
-                               'snaps': bool(snap), 'build': build_stamp()}, sort_keys=True)
+                               'snaps': bool(snap), 'build': build_stamp(), **({'crop': HUD.CROP} if HUD.CROP else {})},
+                              sort_keys=True)
     def _f(self, k): return os.path.join(self.folder, f'chunk{k:02d}.pkl')
     def load(self):
         """-> {chunk number: result} of the chunks finished earlier (nothing when anything differs)."""
@@ -928,7 +1024,7 @@ def scan_video(path, snap=None, workers=0, chunks=0, resume=None, total=None):
     chunks = chunks or default_chunks(total)
     workers = max(1, min(workers or WORKERS, chunks))
     edges = [total * k / chunks for k in range(chunks + 1)]; edges[-1] = total + 5
-    jobs = [(path, edges[k], edges[k + 1], snap, dec, LAYOUT) for k in range(chunks)]
+    jobs = [(path, edges[k], edges[k + 1], snap, dec, LAYOUT, HUD.CROP) for k in range(chunks)]
     rs = Resume(resume, path, edges, dec, snap) if resume else None
     done = {}
     if rs:
@@ -1250,6 +1346,23 @@ def game_ends(games, samples, squads=None, own=None):
                 if r.get('endsAt') is not None and r['endsAt'] > end: r['endsAfterGame'] = True
     return games
 
+def unsupported_verdict(shape, games, perf, firing=None, layout=None):
+    """The scan of an odd shape (16:10, 21:9, 32:9, 5:4..., no 16:9 / 4:3 picture in bars, no readable game picture in
+    events.json) read nothing: no game, fewer than UNSUPPORTED_VOTES layout votes, no Firing Range. Then its HUD was
+    at the screen's own shape, which no reader knows: the scan says so instead of passing for a recording with no game.
+    A layout forced with --layout (developers) never gets the verdict."""
+    if not shape.get('unsupported') or layout is not None or games or firing: return False
+    return sum((perf.get('layoutVotes') or {}).values()) < UNSUPPORTED_VOTES
+
+def mark_unsupported(res, shape):
+    """`perf.layout` 'unsupported' (else '16:9' / '4:3 stretched') + `layoutReason`, top level `layoutUnsupported`
+    {size, shape, reason}: the app keeps such a recording (never 'no game') and says so."""
+    w, h = shape['size']
+    res['perf'].update(layout='unsupported', layoutReason=shape['unsupported'], videoSize=[w, h], shape=shape['shape'])
+    res['layoutUnsupported'] = {'size': [w, h], 'shape': shape['shape'], 'reason': shape['unsupported']}
+    print(f"  layout: unsupported, {shape['unsupported']}: nothing read", flush=True)
+    return res
+
 def main():
     ap = argparse.ArgumentParser(description='Scan Apex recordings for dropship spots and Evo harvesters.')
     ap.add_argument('files', nargs='*'); ap.add_argument('--image', action='append', default=[])
@@ -1286,10 +1399,17 @@ def main():
             img = np.array(Image.open(path).convert('RGB').resize((W, H)))
             perf = {}; events, samples, labels = scan_frames([(0.0, img)], snap, perf=perf)
         else:
+            shape = layout_check(path)
+            HUD.CROP = crop_filter(shape['crop'])
+            if shape['crop']: print(f"  picture inside black bars: {shape['crop'][2]}x{shape['crop'][3]} read from "
+                                    f"{shape['size'][0]}x{shape['size'][1]}", flush=True)
             resume = os.path.join(A.out, name + '.partial')       # finished chunks, until the scan is complete
             if A.fresh: Resume(resume, path, [], ('', []), snap).clear()
-            HUD.SOFT = soft_text(path)            # the timeline marks soft-text squads counts (squadsLeftSoft)
+            HUD.SOFT = soft_text(path, height=shape['crop'][3] if shape['crop'] else None)   # squadsLeftSoft
             events, samples, labels, perf = scan_video(path, snap, A.workers, A.chunks, resume, A.duration or None)
+            if shape['crop']: perf['crop'] = shape['crop']
+            if shape['shape'] not in ('16:9', ''): perf['videoSize'] = shape['size']; perf['shape'] = shape['shape']
+            if shape['source']: perf['sourceSize'] = shape['source']
             if HUD.SOFT: perf['softText'] = True
         t_tl = time.time()
         # Firing Range: its stretches, then (unless --firing-range) every read inside them is dropped
@@ -1407,6 +1527,8 @@ def main():
                'events': len(events), 'perf': {k: (round(v, 1) if isinstance(v, float) else v) for k, v in perf.items()},
                'ringLabels': labels.export(), 'games': games}
         if skip: res['skippedGames'] = sum(1 for g in games if g.get('skipped'))
+        if kind == 'video' and unsupported_verdict(shape, games, perf, firing, LAYOUT):
+            mark_unsupported(res, shape)
         if firing:              # Firing Range stretches [{t0, t1, reads}]: left out of every game (kept with --firing-range)
             res['firingRange'] = firing
             res['perf']['feedLinesFiringRange'] = range_lines

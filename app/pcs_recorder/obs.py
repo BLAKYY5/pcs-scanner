@@ -675,6 +675,18 @@ class OBS:
             log.warning("couldn't fit the capture to the %dx%d canvas: %s", w, h, e)
             return False
 
+    def source_size(self) -> tuple[int, int] | None:
+        """The size the game's picture has in OBS (the capture source before it is stretched over the canvas), e.g.
+        2560 x 1440 for a 16:9 game stretched over a 3440 x 1440 canvas; None if OBS doesn't say (no window yet)."""
+        try:
+            item = self.c.get_scene_item_id(SCENE, SOURCE).scene_item_id
+            t = self.c.get_scene_item_transform(SCENE, item).scene_item_transform
+            w, h = int(t.get("sourceWidth") or 0), int(t.get("sourceHeight") or 0)
+            return (w, h) if w > 0 and h > 0 else None
+        except Exception as e:
+            log.info("capture source size not read: %s", e)
+            return None
+
     def version(self) -> tuple[int, ...]:
         """The running OBS's version (e.g. (33, 0, 1)); () if it can't be read."""
         try:
