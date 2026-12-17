@@ -50,28 +50,55 @@ class _DevMode(ctypes.Structure):
                 ("dmReserved2", ctypes.c_ulong), ("dmPanningWidth", ctypes.c_ulong), ("dmPanningHeight", ctypes.c_ulong)]
 
 
-def desktop_mode() -> tuple[int, int] | None:
-    """The primary screen's size as saved in Windows' display settings (ENUM_REGISTRY_SETTINGS). A game in exclusive
-    fullscreen changes the screen's mode only for as long as it runs (Apex 4:3 stretched: 1440 x 1080 on a 2560 x 1440
-    screen) and never this saved size. None if Windows doesn't say."""
+_USER32 = None
+
+
+def _u32():
+    """A private user32 handle: its argtypes / restype are set here without touching ctypes.windll (shared by every
+    module of the app)."""
+    global _USER32
+    if _USER32 is None:
+        from ctypes import wintypes
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        u.EnumDisplaySettingsW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
+        u.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        u.MonitorFromWindow.restype = wintypes.HMONITOR
+        u.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
+        u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.c_void_p]
+        u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
+        u.IsWindowVisible.argtypes = [wintypes.HWND]
+        u.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
+        u.GetWindow.restype = wintypes.HWND
+        _USER32 = u
+    return _USER32
+
+
+def desktop_mode(device: str | None = None, which: int = -2) -> tuple[int, int] | None:
+    """A screen's size as saved in Windows' display settings (ENUM_REGISTRY_SETTINGS, -2; -1 = the mode right now).
+    A game in exclusive fullscreen changes the screen's mode only for as long as it runs (Apex 4:3 stretched:
+    1440 x 1080 on a 2560 x 1440 screen) and never this saved size. device: a screen's name ('\\\\.\\DISPLAY2'),
+    None = the primary screen. None if Windows doesn't say: a screen unplugged since, or the saved size given as
+    0 x 0 (seen on the coach's PC, even for the primary screen: the canvas then fell back to the size right now
+    without a word, so a fullscreen game's mode could become the canvas again, as before #156)."""
     try:
         dm = _DevMode()
         dm.dmSize = ctypes.sizeof(_DevMode)
-        if ctypes.windll.user32.EnumDisplaySettingsW(None, -2, ctypes.byref(dm)):
-            return int(dm.dmPelsWidth), int(dm.dmPelsHeight)
+        if _u32().EnumDisplaySettingsW(device, which & 0xFFFFFFFF, ctypes.byref(dm)):
+            w, h = int(dm.dmPelsWidth), int(dm.dmPelsHeight)
+            return (w, h) if w > 0 and h > 0 else None
     except Exception:
         pass
     return None
 
 
-def display_modes() -> list[tuple[int, int]]:
-    """Every size the primary screen offers (EnumDisplaySettings), [] if Windows doesn't say."""
+def display_modes(device: str | None = None) -> list[tuple[int, int]]:
+    """Every size a screen offers (EnumDisplaySettings; None = the primary screen), [] if Windows doesn't say."""
     out = set()
     try:
         dm = _DevMode()
         dm.dmSize = ctypes.sizeof(_DevMode)
         i = 0
-        while i < 2000 and ctypes.windll.user32.EnumDisplaySettingsW(None, i, ctypes.byref(dm)):
+        while i < 2000 and _u32().EnumDisplaySettingsW(device, i, ctypes.byref(dm)):
             out.add((int(dm.dmPelsWidth), int(dm.dmPelsHeight)))
             i += 1
     except Exception:
@@ -83,10 +110,15 @@ def canvas_size(saved: tuple[int, int] | None, current: tuple[int, int],
                 modes: list[tuple[int, int]] | None = None) -> tuple[int, int]:
     """OBS's canvas: the screen's saved desktop size (what the player's screen shows, a 4:3 stretched game included),
     else the size right now. 16:9 players: both are the same, so nothing changes for them.
-    A desktop itself set to 4:3 or 5:4 (the graphics driver stretches it to a 16:9 screen) while the screen offers
-    16:9 sizes: the 16:9 size of the same height (else the smallest taller one), so the recording looks like the screen."""
+    A desktop itself set to 4:3 or 5:4 (the graphics driver stretches it to a 16:9 screen) on a 16:9 screen: the 16:9
+    size of the same height (else the smallest taller one), so the recording looks like the screen.
+    A 16:9 screen = its largest size is 16:9 (odd-resolution audit fix 8, 17 Dec 2026): a real 4:3 or 5:4 monitor
+    often lists 16:9 sizes too (GPU scaling), and its picture was then stretched to 16:9 although the player sees it
+    unstretched. Its largest size (the panel's own; DSR / VSR add larger ones of the same shape) is not 16:9: the
+    desktop is kept (4:3: read as 4:3 stretched, 5:4: "screen shape not supported")."""
     w, h = saved if saved and saved[0] >= 640 and saved[1] >= 360 else current
-    if h > 0 and w / h < 1.55 and modes:
+    native = max(modes, key=lambda m: (m[0] * m[1], m[0])) if modes else None
+    if h > 0 and w / h < 1.55 and native and 1.7 <= native[0] / native[1] <= 1.8:
         wide = [m for m in modes if 1.7 <= m[0] / m[1] <= 1.8]
         same = [m for m in wide if m[1] == h]
         taller = sorted((m for m in wide if m[1] > h), key=lambda m: m[1])
@@ -95,19 +127,180 @@ def canvas_size(saved: tuple[int, int] | None, current: tuple[int, int],
     return w, h
 
 
-def screen_size() -> tuple[int, int]:
-    """The size OBS records at (its canvas): see canvas_size."""
+class _Rect(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+class _MonitorInfoEx(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", _Rect), ("rcWork", _Rect), ("dwFlags", ctypes.c_ulong),
+                ("szDevice", ctypes.c_wchar * 32)]
+
+
+def _monitor_info(mon) -> tuple[str, bool] | None:
+    mi = _MonitorInfoEx()
+    mi.cbSize = ctypes.sizeof(_MonitorInfoEx)
+    if not mon or not _u32().GetMonitorInfoW(mon, ctypes.byref(mi)):
+        return None
+    return mi.szDevice, bool(mi.dwFlags & 1)                                   # MONITORINFOF_PRIMARY
+
+
+def attached_screens() -> dict[str, bool]:
+    """{screen name: primary?} of the screens in use now (EnumDisplayMonitors), {} if Windows doesn't say."""
+    if os.name != "nt":
+        return {}
+    out: dict[str, bool] = {}
+    try:
+        from ctypes import wintypes
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.c_void_p, wintypes.LPARAM)
+        def each(mon, _dc, _rect, _):
+            info = _monitor_info(mon)
+            if info:
+                out[info[0]] = info[1]
+            return True
+        _u32().EnumDisplayMonitors(None, None, each, 0)
+    except Exception:
+        log.debug("screens not listed", exc_info=True)
+    return out
+
+
+def apex_monitor(names=None) -> tuple[str, bool] | None:
+    """(screen name, primary?) of the screen holding Apex's biggest visible window, None when Apex shows no window yet
+    or Windows doesn't say (odd-resolution audit fix 7, 17 Dec 2026: the canvas followed the primary screen even with
+    Apex on another one). Only window handles and the process names snapshot (games.DETECTOR: no process is opened)
+    are read; nothing touches the game."""
+    if os.name != "nt":
+        return None
+    try:
+        from ctypes import wintypes
+        from . import games
+        pids = {pid for pid, n in (names if names is not None else games.DETECTOR.names()).items() if n in games.APEX_EXES}
+        if not pids:
+            return None
+        u = _u32()
+        best = [0, None]
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def each(hwnd, _):
+            if u.IsWindowVisible(hwnd) and not u.GetWindow(hwnd, 4):          # top-level windows only
+                pid = wintypes.DWORD()
+                u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                r = _Rect()
+                if pid.value in pids and u.GetWindowRect(hwnd, ctypes.byref(r)):
+                    area = max(0, r.right - r.left) * max(0, r.bottom - r.top)
+                    if area > best[0]:
+                        best[0], best[1] = area, hwnd
+            return True
+        u.EnumWindows(each, 0)
+        if not best[1]:
+            return None
+        return _monitor_info(u.MonitorFromWindow(best[1], 2))                 # MONITOR_DEFAULTTONEAREST
+    except Exception:
+        log.debug("Apex's screen not found", exc_info=True)
+        return None
+
+
+# screen.json in the data folder: {"device": the screen Apex was last seen on (None = the primary one), "size": that
+# screen's canvas then, "desktops": {"primary" | screen name: its desktop size, seen while Apex was closed}}
+SCREEN_FILE = st.APP_DIR / "screen.json"
+LAST_SCREEN: dict = {}                         # the screen the last screen_size() call used: {"device", "size"}
+
+
+def _screen_state() -> dict:
+    import json
+    try:
+        d = json.loads(SCREEN_FILE.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_screen_state(d: dict) -> None:
+    import json
+    try:
+        SCREEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SCREEN_FILE.write_text(json.dumps(d), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def remember_screen(found: tuple[str, bool] | None, size: tuple[int, int] | None = None) -> None:
+    """Keeps the screen Apex is on (seen during a recording) and its canvas size, for the next start (when Apex has no
+    window yet)."""
+    if found is None:
+        return
+    device = None if found[1] else found[0]
+    d = _screen_state()
+    new = {"device": device, "size": list(size) if size else None}
+    if {k: d.get(k) for k in new} != new:
+        d.update(new)
+        _save_screen_state(d)
+        log.info("Apex runs on %s", device or "the primary screen")
+
+
+def target_screen(found=None, remembered=None, exists=None) -> str | None:
+    """The screen to record (None = the primary one): the one Apex's window is on now, else the one it was last seen
+    on while recording (screen.json; Apex shows its window a few seconds after it starts, when OBS is set up), if that
+    screen is still in use (EnumDisplayMonitors)."""
+    found = apex_monitor() if found is None else found
+    if found:
+        return None if found[1] else found[0]
+    if remembered is None:
+        remembered = _screen_state().get("device")
+    if remembered and (exists or (lambda dev: dev in attached_screens()))(remembered):
+        return remembered
+    return None
+
+
+def known_desktop(device: str | None, now: tuple[int, int], apex_running) -> tuple[int, int] | None:
+    """The desktop size when Windows gives no saved size (0 x 0): while Apex is closed the mode right now is the desktop
+    (kept in screen.json per screen); while it runs, the size kept then (a fullscreen game may have changed the mode)."""
+    key = device or "primary"
+    d = _screen_state()
+    desk = d.get("desktops") if isinstance(d.get("desktops"), dict) else {}
+    if not apex_running():
+        if desk.get(key) != list(now):
+            desk[key] = list(now)
+            d["desktops"] = desk
+            _save_screen_state(d)
+        return now
+    kept = desk.get(key)
+    return (int(kept[0]), int(kept[1])) if isinstance(kept, list) and len(kept) == 2 else None
+
+
+def screen_size(device: str | None = "", apex_running=None) -> tuple[int, int]:
+    """The size OBS records at (its canvas): see canvas_size. device: '' = the screen Apex is on (target_screen),
+    None = the primary screen, or a screen's name. The screen used is kept in LAST_SCREEN."""
+    if device == "":
+        device = target_screen()
     try:
         u = ctypes.windll.user32
         u.SetProcessDPIAware()
         current = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
     except Exception:
         return 2560, 1440
-    saved = desktop_mode()
+    if device:
+        now = desktop_mode(device, -1)                    # ENUM_CURRENT_SETTINGS of that screen
+        if now is None:
+            device = None                                 # gone: the primary screen, as before
+        else:
+            current = now
+    saved = desktop_mode(device)
+    if saved is None:                                     # Windows gives no saved size: what we know of the desktop
+        if apex_running is None:
+            from . import games
+            apex_running = games.apex_running
+        saved = known_desktop(device, current, apex_running)
+        if saved is None:
+            log.info("no saved desktop size for %s: the size right now is used", device or "the primary screen")
     w, h = saved if saved and saved[0] >= 640 and saved[1] >= 360 else current
-    size = canvas_size(saved, current, display_modes() if h > 0 and w / h < 1.55 else None)
+    size = canvas_size(saved, current, display_modes(device) if h > 0 and w / h < 1.55 else None)
     if size != current:
         log.info("screen is at %dx%d now (a game in fullscreen?): OBS canvas %dx%d", *current, *size)
+    if device:
+        log.info("Apex's screen is not the primary one: OBS canvas %dx%d from %s", *size, device)
+    LAST_SCREEN.clear()
+    LAST_SCREEN.update(device=device, size=list(size))
     return size
 
 
@@ -182,7 +375,9 @@ class ObsAdapter:
     def ensure_ready(self) -> None:
         if not obsmod.installed():
             raise RuntimeError("OBS isn't set up yet: open PCS Scanner and turn on Auto-record")
+        LAST_SCREEN.clear()
         w, h = screen_size()
+        self.canvas_screen = LAST_SCREEN.get("device")      # the screen the canvas was taken from (None = primary)
         obsmod.hevc_switch(self.s)          # no HEVC playback on this PC: the same card's H.264 (before the signature)
         # the canvas size is part of what OBS was started with: a canvas made while a game had the screen in another
         # mode (1.15.0 and older: 1440 x 1080 under Apex 4:3 stretched, the right part of the picture cut off) is
@@ -209,6 +404,27 @@ class ObsAdapter:
         """The audio tracks OBS was set up with (obs.OBS.prepare), in file order; None before it was. The Recorder
         writes this layout for the recording, never the settings at that moment (they may change during the start)."""
         return getattr(self.obs, "tracks", None)
+
+    def screen(self) -> tuple[int, int]:
+        """The screen size OBS's canvas follows now (the recording check's Screen item)."""
+        return screen_size()
+
+    def note_screen(self) -> dict | None:
+        """While recording (Apex's window is up by then): keeps the screen Apex is on for the next start. -> None, or
+        {apex, canvas} (screen names, "primary") when Apex is on another screen than the one the canvas was taken from:
+        this recording has the other screen's shape (OBS can't change its canvas while it records; the next session
+        records Apex's screen)."""
+        found = apex_monitor()
+        if found is None:
+            return None
+        apex_dev = None if found[1] else found[0]
+        size = screen_size(apex_dev) if apex_dev != getattr(self, "canvas_screen", apex_dev) else \
+            tuple((getattr(self.obs, "video", None) or {}).get("screen") or ()) or None
+        remember_screen(found, size)
+        canvas = getattr(self, "canvas_screen", apex_dev)
+        if canvas == apex_dev:
+            return None
+        return {"apex": apex_dev or "primary", "canvas": canvas or "primary"}
 
     def source_size(self) -> tuple[int, int] | None:
         """The game picture's own size in OBS (obs.OBS.source_size), None before OBS is ready or when it doesn't say."""
