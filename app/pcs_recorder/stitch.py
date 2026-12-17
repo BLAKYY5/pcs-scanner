@@ -138,6 +138,33 @@ def _size(path: str) -> tuple[int, int]:
         return 0, 0
 
 
+def video_format(path: str) -> tuple[int, int, str]:
+    """(width, height, codec) of the first video stream; (0, 0, '') when it can't be read."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                            "stream=width,height,codec_name", "-of", "default=noprint_wrappers=1", str(path)],
+                           capture_output=True, text=True, timeout=60, creationflags=_quiet())
+        f = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+        return int(f.get("width") or 0), int(f.get("height") or 0), f.get("codec_name") or ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0, 0, ""
+
+
+def different_formats(paths: list[str], probe=None) -> str:
+    """'' when the parts can be joined by stream copy, else why not (odd-resolution audit fix 5, 17 Dec 2026): parts
+    recorded at two sizes (the screen changed between the crash and the restart) or with two codecs (encoder test run
+    in between) would make one file whose picture changes size halfway; players and the review can't follow that,
+    so they stay separate recordings. A part that can't be read is left to the join's own checks."""
+    fmts = [f for f in map(probe or video_format, paths) if f[0] and f[1]]
+    sizes = sorted({f"{w}x{h}" for w, h, _ in fmts})
+    if len(sizes) > 1:
+        return "the parts were recorded at different sizes: " + ", ".join(sizes)
+    codecs = sorted({c for _, _, c in fmts if c})
+    if len(codecs) > 1:
+        return "the parts were recorded with different encoders: " + ", ".join(codecs)
+    return ""
+
+
 def _hud():
     try:
         import pcs_hud

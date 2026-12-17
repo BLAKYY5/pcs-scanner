@@ -30,6 +30,8 @@ PRE_T = {k: np.array(v) for k, v in _F['pre'].items()}
 RSLOTS = [(295, 313), (335, 353), (355, 373)]       # m : s s   (x at 2560 wide)
 PSLOTS = [(203, 229), (231, 254), (280, 307), (307, 333)]   # pre-ring clock 'mm:ss' next to the round icon
 SPEC_OFF = 85                                        # HUD drops 85 px while spectating
+CROP = ''   # 'crop=w:h:x:y,' when the picture sits inside black bars (pcs_scan.layout_check): cut out before the scale
+SOFT = False   # recording 1200 high or less (1080p...), scaled up: text is softer (pcs_scan.soft_text)
 STRETCH = False   # 4:3 stretched recording (decided by the scanner): the 60 fps corner reads unsquash rows too
 LOOSE = False   # set by the scanner for 4:3 stretched recordings (softer, rescaled text): looser text thresholds
 NUMRX = re.compile(r'(?<![\d])(-?\d{1,6})[.?\-](\d\d)(?!\d)')
@@ -336,7 +338,7 @@ def _corner(path, a, b, W=2560, H=1440, cw=420, ch=570):
         if c is None: return
         src, ss = c[0], max(0, a) - c[1]
     cmd = ['ffmpeg', '-v', 'error'] + DEC + ['-ss', f'{ss:.3f}', '-i', src, '-t', f'{b - a:.3f}',
-           '-vf', sw_format(src) + (f'scale={W}:{H},crop={cw}:{round(ch * 0.75)}:0:0,scale={cw}:{ch}:flags=neighbor' if STRETCH else f'scale={W}:{H},crop={cw}:{ch}:0:0'),
+           '-vf', sw_format(src) + CROP + (f'scale={W}:{H},crop={cw}:{round(ch * 0.75)}:0:0,scale={cw}:{ch}:flags=neighbor' if STRETCH else f'scale={W}:{H},crop={cw}:{ch}:0:0'),
            '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
     raw = subprocess.run(cmd, capture_output=True, timeout=180).stdout
     n = cw * ch * 3
@@ -1532,6 +1534,8 @@ class Banner43(Banner):
 class SquadsLeft43(SquadsLeft):
     """SquadsLeft on a 4:3 stretched recording, read on the scanner's remapped top (pcs_scan.view_top). The text is
     softer (the game draws the HUD at its 4:3 render size), so the white cut is lower and the shapes may differ more;
+    also the second try on 16:9 recordings 1200 high or less (SOFT: 1080p scaled up x1.33; on synthetic 1080p frames
+    the 16:9 reader read no squads count at all: its white cut and digit heights are tight for native 1440p);
     in exchange each digit must also be read the same by the own-stats digit test (same font as the big kills digits,
     grey cells at the digit's own contrast, shapes softened like the text): on synthetic stretched frames from two
     recordings the cut alone took a faint 8 for a 9 or a 6 now and then."""
@@ -1550,6 +1554,13 @@ class SquadsLeft43(SquadsLeft):
             small = np.bincount(lab.ravel(), minlength=n + 1) < cls.SPECK; small[0] = False
             m &= ~small[lab]
         return m
+
+def read_squads(a):
+    """The squads count on a 16:9 frame: SquadsLeft, then on soft text (SOFT: 1080p and smaller, scaled up) the soft-text
+    reader SquadsLeft43. On synthetic 1080p counters (dark plate) it reads 41 of 60 counts, none wrong; counts ending in
+    6, 8 or 9 and 60 are never read there (its second digit test refuses them): games[].squadsLeftSoft says so."""
+    v = SquadsLeft.read(a)
+    return SquadsLeft43.read(a) if v is None and SOFT else v
 
 def _soften(T, sx=0.5625, sy=0.75):
     """Digit shapes (font -> labels, n x 216 grey cells 12 x 18, widths) as a 4:3 stretched recording shows them: the

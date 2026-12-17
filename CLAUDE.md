@@ -161,6 +161,24 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   Firing Range-only recording was a failed scan. `no_game` needs the video to have been read, no games and no feed
   lines; those recordings are deleted first by retention. A lobby-only recording on a PC without the debug overlay
   still reads nothing (no reader knows the lobby): failed scan, kept.
+  **Screen shapes** (odd-resolution audit, 17 Dec 2026; `pcs_scan.layout_check`): the readers know 16:9 and 4:3
+  stretched only (a 4:3 video scaled to 16:9 is 4:3 stretched). Any other shape (16:10, 21:9, 32:9, 5:4, portrait,
+  `shape_of`, ±0.03) is first searched for a 16:9 / 4:3 picture inside centred black bars (`find_picture`: 8 grey frames
+  across the recording, a column / row is bar when it stays under 40 on all of them; e.g. Apex's 16:9 aspect setting on
+  a 16:10 screen): found = cut out (`HUD.CROP`, first in every `-vf` chain: keyframes, 60 fps corner reads, summary
+  frames; `perf.crop`) and read as usual. The file's shape alone never refuses a scan: a 16:9 / 4:3 game stretched by
+  OBS over a 21:9 / 16:10 canvas (exclusive fullscreen on an ultrawide, bounds stretch, no bars) reads fine once scaled.
+  An odd shape is scanned as before (`perf.videoSize`, `perf.shape`); only when that scan found no game, fewer than
+  `UNSUPPORTED_VOTES` (10) layout votes and no Firing Range (`unsupported_verdict`; never with `--layout` forced) is it
+  marked: `perf.layout` 'unsupported' (+ `layoutReason`) and top level `layoutUnsupported` {size, shape, reason}. The app
+  writes the game picture's own size at the recording check (`OBS.source_size`, obs-websocket scene item transform
+  `sourceWidth/Height` -> events.json `video.source`): a 16:9 / 4:3 source is readable whatever the canvas
+  (`perf.sourceSize`, no bar search, no verdict). The app (`core.unsupported_shape`) counts a marked scan neither as a
+  failed scan nor as no game (never deleted early), notes "Recorded at WxH (shape): the scanner reads 16:9 and 4:3
+  stretched only", one sticky corner message per shape (`odd-shapes.json`), then Activity lines; the lists show a
+  "Screen shape not supported" pill. Such scans still go to the hub (`games: []`). `mode_probe` sends only 16:9
+  recordings to the team server.
+  `keyframes()` always scales to 2560 x 1440 (no-op at that size: same bytes, checked CPU and d3d11va).
 - **Retention** (`retention.enforce`, after every session and at start-up; coach 29 Nov 2026: "Yes, Recycle Bin"):
   older than `keep_days`, no-game ones after `nogame_keep_h`, then the oldest while the app's own recordings take more
   than `max_gb`. Each one goes to the Windows Recycle Bin (`to_recycle_bin`, SHFileOperationW + FOF_ALLOWUNDO, no
@@ -597,6 +615,19 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   "Hub backup copy failed: <reason>" after failures on 3 days in a row. State in `hub-backup.json` (never the key).
 - **Scanner robustness**: never trust a single read. Ring clock via countdown consistency, harvesters only if
   seen in ≥ 25 % of map opens, feed lines matched by time AND names. 4:3 stretched recordings are supported.
+  **1080p** (odd-resolution audit fix 1, 17 Dec 2026): the HUD scales with the screen's height, so a 1080p recording
+  is the 1440p picture at 0.75 scaled back up x1.33: same places, softer text. Synthetic HUD pictures through a real
+  1080p H.264 file (`test_readers_at_1080p`): ring clock, own stats and playlist emblem read as at 1440p, layout votes
+  16:9, no wrong value. The squads counter's 16:9 reader read nothing there; on recordings 1200 high or less
+  (`pcs_scan.soft_text` -> `HUD.SOFT`) `SquadsLeft43` (soft text, confirmed by the own-stats digit test) is tried after
+  it (`HUD.read_squads`; also in `tools/region_cache.py` / `check_set.py`, from the cache's `size` / the recording).
+  All 60 counts on synthetic 1080p (dark plate): none wrong, but counts ending in 6, 8, 9 and 60 are never read (its
+  second digit test refuses them), so the first `squadsLeft` entry is not the start count and the last may be above the
+  placement: such games carry `squadsLeftSoft: true`, the scan `perf.softText: true`. Not checked on real 1080p
+  footage yet (no 1080p recording on hand; the check sets are 1440p): run check-scan on a 1080p copy before a release. The debug overlay is engine text (not scaled like the HUD): at 1080p it likely reads nothing.
+  **Crash joins of two sizes** (audit fix 5): parts recorded at two sizes or with two codecs (screen or encoder changed
+  between the crash and the restart) are not joined (`stitch.different_formats`, before ffmpeg): kept as separate
+  recordings, "Not joined after Apex crash (the parts were recorded at different sizes: ...)".
 - **Game end**: `games[].tEnd` is the last drop screen / legend select / full map frame (often = `tStart`), kept for
   compatibility. `tEndGame` (1.10.9+) = the last in-game HUD read (ring clock, squads counter, own strip, full map)
   before the next game's start; the debug overlay alone does not count (it also shows in the firing range). Ring

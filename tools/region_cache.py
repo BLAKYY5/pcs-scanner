@@ -92,7 +92,7 @@ def _ringreveal(a):
 READERS = {
     'legends': (('left',), _legends),
     'banner':  (('left', 'banner'), HUD.Banner.read),
-    'squads':  (('counters',), HUD.SquadsLeft.read),
+    'squads':  (('counters',), HUD.read_squads),                             # HUD.SOFT: set from the cache's size
     'own':     (('counters',), lambda a: HUD.OwnStats.read(a) or None),
     'ranked':  (('counters',), lambda a: HUD.ranked(a) or None),
     'ring':    (('left',), _ring),
@@ -185,7 +185,7 @@ def build(path, root=None, start=0.0, end=None, verify=False, workers=0, boxes=N
                 out.append(r); print(f'  part {k}/{len(jobs)} done  [{time.time() - t0:.0f}s]', flush=True)
     out.sort(key=lambda r: r[0])
     n = sum(r[1] for r in out); wall = time.time() - t0
-    idx = write_index(d, boxes, recording=os.path.basename(path), path=os.path.abspath(path), recSize=os.path.getsize(path), duration=total,
+    idx = write_index(d, boxes, recording=os.path.basename(path), path=os.path.abspath(path), recSize=os.path.getsize(path), duration=total, size=[w, h],
                       start=start, end=end, frames=n, decoder=dec[0], workers=len(jobs), buildSeconds=round(wall, 1))
     size = idx['bytes']
     if verify:
@@ -203,6 +203,8 @@ class Cache:
     def __init__(self, d):
         self.dir = d; self.index = json.load(open(os.path.join(d, 'index.json')))
         self.boxes = {k: tuple(v) for k, v in self.index['boxes'].items()}
+        size = self.index.get('size') or [0, 0]       # caches built before 17 Dec 2026: none (1440p, as before)
+        self.soft = 0 < int(size[1]) <= 1200          # the readers as the scanner runs them on 1080p (HUD.SOFT)
         self.minutes = sorted(int(f[1:5]) for f in os.listdir(d) if f.startswith('m') and f.endswith('.npz') and '.tmp' not in f)
     def crops(self, start=0.0, end=None, boxes=None):
         """-> (t, {box: crop array}) per keyframe in [start, end)."""
@@ -237,6 +239,7 @@ def paste(crops, boxes=BOXES):
 def run_readers(cache, readers, start=0.0, end=None):
     """-> {reader: [(t, value)]} with the non-empty reads."""
     out = {r: [] for r in readers}
+    HUD.SOFT = getattr(cache, 'soft', False)
     feed = HUD.Feed() if 'feed' in readers else None
     for t, a in cache.frames(start, end, boxes_for(readers)):
         for r in readers:

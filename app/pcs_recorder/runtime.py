@@ -425,6 +425,11 @@ class ObsAdapter:
             return None
         return {"apex": apex_dev or "primary", "canvas": canvas or "primary"}
 
+    def source_size(self) -> tuple[int, int] | None:
+        """The game picture's own size in OBS (obs.OBS.source_size), None before OBS is ready or when it doesn't say."""
+        fn = getattr(self.obs, "source_size", None)
+        return fn() if fn and self.ready else None
+
     @property
     def video(self) -> dict | None:
         """The screen, canvas and recorded sizes OBS was set up with (obs.OBS.prepare); None before it was."""
