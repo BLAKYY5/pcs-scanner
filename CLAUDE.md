@@ -97,7 +97,10 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.15.0 is
   Sizes (`obs.video_sizes`): obs-websocket refuses a canvas or output side over 4096 (a 32:9 or 8K screen never
   recorded before this). Canvas = the screen unless a side is over 4096 (then scaled to fit); recorded size at most
   1440 high and 4096 wide, aspect kept, never upscaled, width a multiple of 4, height of 2 (libobs does that anyway).
-  Up to 1440p nothing changes. The sizes are in the recording's events.json `video` {screen, canvas, recorded}.
+  Up to 1440p nothing changes. A screen taller than 1440 now records smaller: 2560x1600 -> 2304x1440,
+  3840x1600 -> 3456x1440, 4K -> 2560x1440, portrait 1080x1920 -> 808x1440. 32:9 / 8K players whose first setup
+  failed (no encoder worked) need to run the encoder test again after the update (Get set up, or Settings ->
+  Test encoder again). The sizes are in the recording's events.json `video` {screen, canvas, recorded}.
   **Which chip** (20 Nov 2026, a player's RTX 5070 + Ryzen 7800X3D got AMD's encoder on the CPU's Radeon chip:
   "Wrong adapter", then a slow `fallback-amf`): the order follows the chip OBS draws on, read from OBS's own log
   (`obs.log_adapters`: "Adapter N", "Dedicated VRAM", "Loading up D3D11 on adapter … (N)"), then other cards;

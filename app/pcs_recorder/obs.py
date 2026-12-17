@@ -365,7 +365,10 @@ def video_sizes(width: int, height: int) -> tuple[tuple[int, int], tuple[int, in
     only means OBS draws the game smaller.
     Output: at most 1440 high and 4096 wide, aspect kept, never larger than the screen; width a multiple of 4 and
     height a multiple of 2 (libobs rounds the output down to that itself: 1366 x 768 was already recorded at
-    1364 x 768). Screens up to 1440 high and 4096 wide record exactly as before."""
+    1364 x 768). Screens up to 1440 high and 4096 wide record exactly as before. A screen taller than 1440 now
+    records smaller: 2560 x 1600 -> 2304 x 1440, 3840 x 1600 -> 3456 x 1440, 4K -> 2560 x 1440, portrait
+    1080 x 1920 -> 808 x 1440. 32:9 / 8K players whose first setup failed (no encoder worked) need to run the
+    encoder test again after the update (Get set up, or Settings -> Test encoder again)."""
     from fractions import Fraction
     w, h = max(int(width), 8), max(int(height), 8)
 
