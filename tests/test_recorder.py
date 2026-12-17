@@ -8681,6 +8681,125 @@ def test_capture_fills_the_canvas():
         assert w > 0 and h > 0
 
 
+def test_screen_choice_for_odd_monitors():
+    """Odd-resolution audit (17 Dec 2026), fixes 7 and 8, and the Screen shape item of the recording check.
+    8: a 4:3 / 5:4 desktop is swapped to a 16:9 size only on a 16:9 screen (its largest size, the panel's own): a real
+    4:3 or 5:4 monitor lists 16:9 sizes through GPU scaling and was recorded stretched. 7: the canvas follows the screen
+    Apex is on (its window now, else the screen it was last seen on while recording), not always the primary one."""
+    import json
+    from types import SimpleNamespace
+    from pcs_recorder import runtime, precheck as pc
+    from pcs_recorder.core import Recorder as R
+    # fix 8
+    assert runtime.canvas_size((1280, 1024), (1280, 1024), [(800, 600), (1024, 768), (1280, 720), (1280, 1024)]) == (1280, 1024)
+    assert runtime.canvas_size((1024, 768), (1024, 768), [(1024, 768), (1280, 720), (1600, 900), (1600, 1200)]) == (1024, 768)
+    assert runtime.canvas_size((1440, 1080), (1440, 1080),                          # 16:10 screen, 4:3 desktop: kept
+                               [(1440, 1080), (1680, 1050), (1920, 1080), (1920, 1200)]) == (1440, 1080)
+    assert runtime.canvas_size((1440, 1080), (1440, 1080),                          # 16:9 screen (+ DSR sizes): as before
+                               [(1440, 1080), (1920, 1080), (2560, 1440), (3840, 2160)]) == (1920, 1080)
+    assert runtime.canvas_size((1280, 960), (1280, 960), [(1280, 960), (1920, 1080), (2560, 1440)]) == (1920, 1080)
+    # fix 7: Apex's screen now, else the remembered one if still there, else the primary one
+    assert runtime.target_screen(found=("\\\\.\\DISPLAY2", False)) == "\\\\.\\DISPLAY2"
+    assert runtime.target_screen(found=("\\\\.\\DISPLAY1", True)) is None
+    assert runtime.target_screen(found=False, remembered="\\\\.\\DISPLAY3", exists=lambda d: True) == "\\\\.\\DISPLAY3"
+    assert runtime.target_screen(found=False, remembered="\\\\.\\DISPLAY3", exists=lambda d: False) is None   # unplugged
+    runtime.SCREEN_FILE.unlink(missing_ok=True)
+    assert runtime.target_screen(found=False, exists=lambda d: True) is None
+    runtime.remember_screen(("\\\\.\\DISPLAY2", False), (3440, 1440))
+    assert json.loads(runtime.SCREEN_FILE.read_text()) == {"device": "\\\\.\\DISPLAY2", "size": [3440, 1440]}
+    assert runtime.target_screen(found=False, exists=lambda d: True) == "\\\\.\\DISPLAY2"
+    runtime.remember_screen(None)                                       # no window seen: kept as it was
+    assert runtime.target_screen(found=False, exists=lambda d: True) == "\\\\.\\DISPLAY2"
+    runtime.remember_screen(("\\\\.\\DISPLAY1", True))                  # back on the primary screen
+    assert runtime.target_screen(found=False, exists=lambda d: True) is None
+    assert runtime.apex_monitor({}) is None                             # Apex not running: nothing looked up
+    # the recorder keeps the screen once Apex's window is up (the check a little after the start)
+    real = runtime.apex_monitor
+    try:
+        runtime.apex_monitor = lambda names=None: ("\\\\.\\DISPLAY5", False)
+        a = runtime.ObsAdapter(settings.Settings())
+        fake = SimpleNamespace(rec_check_at=1.0, clock=lambda: 100.0, obs=SimpleNamespace(note_screen=a.note_screen,
+                                                                                          elapsed=lambda: 30.0))
+        R._check_recording(fake)
+        assert fake.rec_check_at == 0 and runtime.target_screen(found=False, exists=lambda d: True) == "\\\\.\\DISPLAY5"
+        # the canvas was taken from the primary screen but Apex is on DISPLAY5: one Activity line and a mark in
+        # events.json (OBS can't change its canvas while recording; the next session records Apex's screen)
+        a.canvas_screen = None
+        lines = []
+        rec = SimpleNamespace(rec_check_at=1.0, clock=lambda: 100.0, rec_video={"screen": [2560, 1440]}, _activity=lines.append,
+                              obs=SimpleNamespace(note_screen=a.note_screen, elapsed=lambda: 30.0))
+        R._check_recording(rec)
+        assert rec.rec_video["screenMismatch"] == {"apex": "\\\\.\\DISPLAY5", "canvas": "primary"}, rec.rec_video
+        assert lines and lines[0].startswith("Apex is on another screen than the one being recorded"), lines
+        a.canvas_screen = "\\\\.\\DISPLAY5"                              # same screen: nothing said
+        rec2 = SimpleNamespace(rec_check_at=1.0, clock=lambda: 100.0, rec_video={}, _activity=lines.append,
+                               obs=SimpleNamespace(note_screen=a.note_screen, elapsed=lambda: 30.0))
+        R._check_recording(rec2)
+        assert "screenMismatch" not in rec2.rec_video and len(lines) == 1
+    finally:
+        runtime.apex_monitor = real
+        runtime.SCREEN_FILE.unlink(missing_ok=True)
+    # no saved desktop size from Windows (0 x 0 on some PCs): the size while Apex is closed is kept and used while it runs
+    assert runtime.known_desktop(None, (2560, 1440), lambda: True) is None            # nothing known yet
+    assert runtime.known_desktop(None, (2560, 1440), lambda: False) == (2560, 1440)
+    assert runtime.known_desktop(None, (1440, 1080), lambda: True) == (2560, 1440)    # a 4:3 fullscreen game: kept size
+    assert runtime.known_desktop("\\\\.\\DISPLAY2", (1920, 1080), lambda: True) is None
+    runtime.SCREEN_FILE.unlink(missing_ok=True)
+    # Win32 (CI): an existing visible window stands in for Apex (no window is made): its screen is one of the screens in
+    # use, and the screens list says which one is the primary
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        screens = runtime.attached_screens()
+        assert not screens or sum(screens.values()) == 1, screens       # one primary screen (a runner may show none)
+        u = ctypes.WinDLL("user32")
+        pids = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def each(hwnd, _):
+            if u.IsWindowVisible(hwnd):
+                pid = wintypes.DWORD()
+                u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                pids.append(pid.value)
+            return True
+        u.EnumWindows(each, 0)
+        if pids:
+            found = runtime.apex_monitor({pids[0]: "r5apex_dx12.exe"})
+            assert found is None or (found[0] in screens and found[1] == screens[found[0]]), (found, screens)
+        else:
+            print("  (no visible window on this runner: the Apex window lookup is not checked)")
+    # the recording check's shape names are the scanner's (#188)
+    SCAN = _scanner()
+    if hasattr(SCAN, "shape_of"):
+        for size in ((2560, 1440), (1920, 1080), (1280, 960), (1920, 1200), (3440, 1440), (2560, 1080), (5120, 1440),
+                     (1280, 1024), (2000, 1000)):
+            assert pc.screen_shape(*size) == SCAN.shape_of(*size), size
+    # recording check: the shape of the screen OBS records, said before the first game
+    assert pc.screen_item((2560, 1440))["state"] == "ok" and pc.screen_item((1920, 1080))["text"] == "1920x1080 (16:9)"
+    assert pc.screen_item((1440, 1080)) == pc.item("screen", "ok", "1440x1080 (4:3, read as 4:3 stretched)")
+    w = pc.screen_item((3440, 1440))
+    assert w["state"] == "warn" and w["text"] == "3440x1440 (21:9): Apex drawn at this shape can't be scanned"
+    assert w["label"] == "Screen shape" and "16:9 or 4:3 resolution" in w["fix"]
+    assert [pc.screen_shape(*x) for x in ((1920, 1200), (5120, 1440), (1280, 1024), (2000, 1000))] == \
+        ["16:10", "32:9", "5:4", "2000x1000"]
+    assert pc.screen_item(None) is None and pc.screen_item((0, 0)) is None
+    s = _check_settings()
+    c = _check_for(s)
+    c.screen = lambda: (2560, 1080)
+    c.start(manual=True)
+    items = {i["id"]: i for i in c.public()["items"]}
+    assert items["screen"]["state"] == "warn" and list(items)[-2:] == ["screen", "apps"], list(items)
+    # in the player's language
+    import pcs_i18n
+    try:
+        pcs_i18n.reset(); pcs_i18n.set_language("fr")
+        assert pcs_i18n.tx("Screen shape") == "Format d'écran"
+        assert pcs_i18n.tx(w["text"]) == "3440x1440 (21:9) : Apex affiché dans ce format ne peut pas être scanné"
+        assert pcs_i18n.tx(lines[0]).startswith("Apex est sur un autre écran")
+    finally:
+        pcs_i18n.set_language("en")
+
+
 def test_record_size_cap():
     """Old-app resolution audit, fix 2 (17 Dec 2026): obs-websocket refuses a canvas or output side above 4096, so a
     32:9 (5120 x 1440) or 8K screen never recorded at all. OBS's canvas is the screen unless a side is over 4096 (then

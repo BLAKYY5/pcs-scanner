@@ -370,6 +370,17 @@ class Recorder:
             src = None
         if src and isinstance(getattr(self, "rec_video", None), dict):
             self.rec_video["source"] = [int(src[0]), int(src[1])]   # events.json `video.source`: the scanner reads it
+        note = getattr(self.obs, "note_screen", None)     # the screen Apex is on, for the next start's canvas
+        try:
+            other = note() if note else None
+        except Exception:
+            other = None
+            log.debug("Apex's screen not kept", exc_info=True)
+        if isinstance(other, dict):                       # Apex on another screen than the one being recorded
+            if isinstance(getattr(self, "rec_video", None), dict):
+                self.rec_video["screenMismatch"] = dict(other)      # events.json: this recording has the other shape
+            self._activity("Apex is on another screen than the one being recorded: this session keeps that screen's "
+                           "size, the next one records Apex's screen.")
         elapsed = getattr(self.obs, "elapsed", None)
         try:
             running = elapsed() if elapsed else True
