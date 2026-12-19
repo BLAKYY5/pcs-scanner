@@ -5021,6 +5021,7 @@ class BackupHub:
         import threading
         self.zips, self.fail, self.lie, self.calls = {}, 0, 0, []
         self.fail_code, self.ping_ok = "x", False      # the error code with `fail`; /api/ping answered without a key
+        self.hub_id, self.status_port = "h-" + "ab" * 16, 0    # /api/status (keyed): this hub's id and LAN port
         hub = self
 
         class H(BaseHTTPRequestHandler):
@@ -5039,13 +5040,15 @@ class BackupHub:
             def _go(self):
                 hub.calls.append((self.command, self.path))
                 if hub.ping_ok and self.path == "/api/ping":
-                    return self._json(200, {"ok": True, "version": "0.7.0"})
+                    return self._json(200, {"ok": True, "version": "0.7.0", "hub_id": hub.hub_id})
                 auth = self.headers.get("Authorization", "")
                 role = {"Bearer " + GOOD_KEY: "coach", "Bearer " + PLAYER_KEY: "player"}.get(auth)
                 if not role:
                     return self._json(401, {"error": "bad_key"})
                 if self.path == "/api/me":
                     return self._json(200, {"name": "Blakey" if role == "coach" else "Moe", "role": role})
+                if self.path == "/api/status":
+                    return self._json(200, {"version": "0.7.0", "hub_id": hub.hub_id, "http_port": hub.status_port})
                 if self.path.startswith("/api/backup/latest"):
                     if role != "coach":
                         return self._json(403, {"error": "coach_only"})
@@ -6274,11 +6277,19 @@ def test_hub_uploads_in_parts():
         a.write_bytes(b"x" * 900_000); b.write_bytes(b"y" * 900_000)
         hub.upload(fake.url, [a, b])
         assert fake.got["a.feed.json"] == a.read_bytes() and fake.got["a.scan.json"] == b.read_bytes()
-        # hub before 0.6: one request, as before
-        hub.upload(older.url, [scan, feed, mic], "Tester")
+        # hub before 0.6: one request, as before, while it stays under ONESHOT_MAX (Cloudflare refuses bodies over
+        # 100 MB; 19 Dec 2026); over it, nothing is sent (all or nothing) and the hub's no is a lasting 413
+        _, _, mic_small = _parts_files("parts1b", 1.2)
+        hub.upload(older.url, [scan, feed, mic_small], "Tester")
         assert len(older.oneshot) == 1 and sorted(older.oneshot[0][0]) == ["rec.feed.json", "rec.mic.m4a",
                                                                          "rec.scan.json"]
         assert not older.puts()
+        try:
+            hub.upload(older.url, [scan, feed, mic], "Tester")
+            raise AssertionError("a 2.5 MB body went in one request")
+        except hub.HubError as e:
+            assert e.status == 413 and e.code == "too_large" and hub.lasting(e) and "rec.mic.m4a" in str(e), e
+        assert len(older.oneshot) == 1 and not older.puts()
         # hub 0.6, small files only: one request, /api/uploads never asked
         n = len(fake.seen)
         hub.upload(fake.url, [scan, feed])
@@ -7239,7 +7250,7 @@ def test_hub_backup_public_address():
     isn't the coach's", and the coach role stays. With the public hub address and the hub on this PC (its local
     address answers /api/ping), the copy uses the local address."""
     hubbackup, hub, fake, b, hb, srv, clock, target = _backup_setup()
-    real_sd, real_local, real_public = hubbackup.system_drive, hubbackup.LOCAL_HUB, hubbackup.PUBLIC_HOSTS
+    real_sd, real_public = hubbackup.system_drive, hubbackup.PUBLIC_HOSTS
     hubbackup.system_drive = lambda: "Q:"
     try:
         assert hb.role() == "coach"
@@ -7254,28 +7265,65 @@ def test_hub_backup_public_address():
         fake.fail_code = "coach_only"
         res = hb.copy_once()
         assert res["error"] == "this key isn't the coach's", res
-        # the public address with the hub on this PC: the local address is used, nothing goes to the public one
-        assert hb.role() == "coach"
-        fake.fail, fake.zips, fake.ping_ok = 0, {"20261118": _zip_bytes("local")}, True
-        hubbackup.LOCAL_HUB = fake.url
-        hubbackup.PUBLIC_HOSTS = ("hub.example.test",)
-        assert hb.source("https://hub.example.test") == fake.url
+        # the public address with the same hub on this PC: proved by the hub id (public keyed /api/status = local
+        # /api/ping asked without a key), port from the hub's status; then the local address is used.
+        # Here "localhost" plays the public name and 127.0.0.1 the local listener (both the fake hub).
+        assert "hub.godspot.cc" in real_public and hubbackup.NEED_HTTPS is True
+        assert hb.source("http://hub.godspot.cc") == "http://hub.godspot.cc"      # never without https
+        hubbackup.PUBLIC_HOSTS, hubbackup.NEED_HTTPS = ("localhost",), False
+        port = int(fake.url.rsplit(":", 1)[1])
+        public = f"http://localhost:{port}"
+        fake.fail, fake.zips, fake.ping_ok, fake.status_port = 0, {"20261118": _zip_bytes("local")}, True, port
+        assert hb.source(public) == fake.url
         assert hb.source(fake.url) == fake.url and hb.source("http://100.74.1.2:8420") == "http://100.74.1.2:8420"
-        hb.hub_url = lambda: "https://hub.example.test"
+        hb.hub_url = lambda: public
         fake.calls.clear()
         res = hb.copy_once()
         assert res["ok"] and (target / "pcs-hub-20261118.zip").read_bytes() == fake.zips["20261118"], res
-        assert fake.calls[0] == ("GET", "/api/ping") and ("HEAD", "/api/backup/latest") in fake.calls
-        # no hub on this PC: the address as set
-        fake.ping_ok = False
-        assert hb.source("https://hub.example.test") == "https://hub.example.test"
-        hubbackup.LOCAL_HUB = "http://127.0.0.1:9"                # nothing listens there
-        assert hb.source("https://hub.example.test") == "https://hub.example.test"
-        assert hubbackup.PUBLIC_HOSTS == ("hub.example.test",) and "hub.godspot.cc" in real_public
+        assert fake.calls[:2] == [("GET", "/api/status"), ("GET", "/api/ping")], fake.calls
+        assert ("HEAD", "/api/backup/latest") in fake.calls
+        # a local service that answers {"ok": true} (or another hub's id) but isn't this hub never gets the key
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        seen = []
+        other = {"id": None}
+
+        class Impostor(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                seen.append((self.command, self.path, self.headers.get("Authorization")))
+                body = json.dumps({"ok": True, **({"hub_id": other["id"]} if other["id"] else {})}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            do_HEAD = do_POST = do_GET
+
+        imp = ThreadingHTTPServer(("127.0.0.1", 0), Impostor)
+        imp.daemon_threads = True
+        threading.Thread(target=imp.serve_forever, daemon=True).start()
+        try:
+            fake.status_port = imp.server_address[1]
+            for other["id"] in (None, "h-" + "cd" * 16):
+                assert hb.source(public) == public
+            fake.calls.clear()
+            res = hb.copy_once()                       # the public address: here the fake hub's backup answers
+            assert res["ok"] and ("HEAD", "/api/backup/latest") in fake.calls, res
+            assert seen and all(p == "/api/ping" and a is None for _, p, a in seen), seen
+        finally:
+            imp.shutdown()
+            imp.server_close()
+        # nothing on the local port, or a hub whose status has no id (older hub): the address as set
+        fake.status_port = 9
+        assert hb.source(public) == public
+        fake.status_port, fake.hub_id = port, ""
+        assert hb.source(public) == public
         for lang in ("en", "fr"):
             assert _i18n_tables()[lang].get(hubbackup.LOCAL_ONLY), lang
     finally:
-        hubbackup.system_drive, hubbackup.LOCAL_HUB, hubbackup.PUBLIC_HOSTS = real_sd, real_local, real_public
+        hubbackup.system_drive, hubbackup.PUBLIC_HOSTS, hubbackup.NEED_HTTPS = real_sd, real_public, True
         _backup_done(srv, fake)
 
 

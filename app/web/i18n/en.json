@@ -1355,7 +1355,7 @@
  "The team hub refused these results. Tried again later, or at once with another hub address": "The team hub refused these results. Tried again later, or at once with another hub address",
  "Too big for the hub": "Too big for the hub",
  "not sent: {why}": "not sent: {why}",
- "Results of {what} not sent: the team hub refused them ({why}). The other recordings are sent as usual; this one is tried again later.": "Results of {what} not sent: the team hub refused them ({why}). The other recordings are sent as usual; this one is tried again later.",
+ "Results of {n} recording(s) not sent: the team hub refused them ({why}). The other recordings are sent as usual; these are tried again later.": "Results of {n} recording(s) not sent: the team hub refused them ({why}). The other recordings are sent as usual; these are tried again later.",
  "{n} recording(s) older than {days} days kept: their results are not on the team hub yet.": "{n} recording(s) older than {days} days kept: their results are not on the team hub yet.",
  "The backup copy works only on the hub's home or Tailscale address": "The backup copy works only on the hub's home or Tailscale address"
 }

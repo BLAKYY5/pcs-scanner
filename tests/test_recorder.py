@@ -9249,6 +9249,88 @@ def test_upload_refused_recording_never_blocks_the_others():
         assert table.get("Refused by hub") and table.get("Too big for the hub"), lang
 
 
+def test_upload_refusal_rules():
+    """Review of #194: a 403 with no code (Cloudflare's HTML page, a key's role) on every recording is not a refusal
+    of one recording: nothing is marked refused, the round stops at the first and backs off. Several refusals in one
+    round = one Activity line. A refusal merges into the recording's sent.json record; a refusal time in the future
+    counts as expired. A new key (fingerprint) starts the tries afresh. _retry_hub handles refusals the same way."""
+    from pcs_recorder import hub as hubmod, runtime
+    clock = {"t": 5000.0}
+
+    def forbidden(stem):
+        e = hubmod.HubError("the team hub answered 403", "http", 403)
+        return runtime.NotTaken(str(e), e)
+    hub = AnswerHub(forbidden)
+    r, s, ui = _upload_recorder(hub, _scanned_recordings(TMP / f"rules403-{_uniq()}", 3), clock)
+    r._retry_uploads()
+    assert hub.tries == ["Apex Legends_r0"] and not any(v.get("hub") == "refused" for v in r.sent.values()), r.sent
+    assert r.upload_fails == 1 and r.next_upload == clock["t"] + 60 and not ui.lines
+    # a new key: at once, without waiting for the backoff
+    real_key = hubmod.get_key
+    try:
+        hubmod.get_key = lambda: "pcs_" + "k" * 43
+        r._retry_uploads()
+        assert hub.tries == ["Apex Legends_r0"] * 2 and r.upload_fails == 1, hub.tries
+    finally:
+        hubmod.get_key = real_key
+    # three refusals in one round: one Activity line; the record keeps its other fields
+    hub.answer = _too_large
+    r.sent["r1"] = {"hub": "", "why": "", "drive": "", "note": "kept"}
+    r.next_upload = 0
+    r._retry_uploads()
+    assert all(r.sent[k]["hub"] == "refused" for k in ("r0", "r1", "r2")), r.sent
+    assert r.sent["r1"]["note"] == "kept" and r.sent["r1"]["drive"] == ""
+    assert len(ui.lines) == 1 and ui.lines[0].startswith("Results of 3 recording(s) not sent"), ui.lines
+    hub.tries.clear()
+    r._retry_uploads()
+    assert hub.tries == [] and len(ui.lines) == 1                  # within 6 h: not asked, not told again
+    # a refusal time in the future (clock set back): expired, tried again; same reason = no new line
+    r.sent["r0"]["at"] = clock["t"] + 10 * 86400
+    r._retry_uploads()
+    assert hub.tries == ["Apex Legends_r0"] and len(ui.lines) == 1
+    # _retry_hub (results that reached Drive with an older version): a refusal goes on to the next one
+    idx = _scanned_recordings(TMP / f"rules-hub-{_uniq()}", 2)
+    for e in idx.values():
+        e.status = "uploaded"
+    hub2 = AnswerHub(lambda stem: _too_large(stem) if stem == "Apex Legends_r0" else None)
+    hub2.upload_hub = lambda files: (hub2.upload(files), "Sent to hub: 1 game")[1]
+    hub2.hub_blocked = lambda: ""
+    r2, s2, ui2 = _upload_recorder(hub2, idx, clock)
+    r2.sent = {k: {"hub": "pending", "why": ""} for k in idx}
+    r2._retry_hub()
+    assert hub2.tries == ["Apex Legends_r0", "Apex Legends_r1"], hub2.tries
+    assert r2.sent["r0"]["hub"] == "refused" and r2.sent["r1"]["hub"] == "sent", r2.sent
+    assert len(ui2.lines) == 1 and "refused" in ui2.lines[0]
+    hub2.tries.clear()
+    r2._retry_hub()
+    assert hub2.tries == []                                         # refused: waits its 6 h
+    clock["t"] += r2.REFUSED_WAIT_S + 1
+    hub2.answer = lambda stem: None
+    r2._retry_hub()
+    assert hub2.tries == ["Apex Legends_r0"] and r2.sent["r0"] == {"hub": "sent", "why": ""}, r2.sent
+    assert r2.results_waiting() == set()
+
+
+def test_retention_size_cap_keeps_waiting_results_last():
+    """The size cap removes recordings whose results still wait for the hub last of all (no-game ones first, then
+    the rest oldest first), and keeps their entries; the "files already gone" step never forgets them."""
+    folder = TMP / f"capwait-{_uniq()}"
+    folder.mkdir()
+    idx = {}
+    for i, (k, status) in enumerate([("waiting", "scanned"), ("done1", "uploaded"), ("done2", "uploaded")]):
+        v = make_file(folder, f"{k}.mp4", UNIT)
+        idx[k] = retention.Entry(path=str(v), started=time.time() - (10 - i) * 3600, status=status)
+    removed = retention.enforce(idx, keep_days=30, max_gb=1.5 * UNIT / GB, keep={"waiting"}, delete=_test_recycle)
+    assert [n for n, _ in removed] == ["done1.mp4", "done2.mp4"] and set(idx) == {"waiting"}, removed
+    assert Path(idx["waiting"].path).exists()                       # the oldest, but waiting: kept whole
+    removed = retention.enforce(idx, keep_days=30, max_gb=0.0, keep={"waiting"}, delete=_test_recycle)
+    assert [n for n, _ in removed] == ["waiting.mp4"] and set(idx) == {"waiting"}, removed
+    assert not Path(idx["waiting"].path).exists()
+    assert retention.enforce(idx, keep_days=0, max_gb=0.0, keep={"waiting"}, delete=_test_recycle) == []
+    assert set(idx) == {"waiting"}                                  # files gone, still waiting: the entry stays
+    assert retention.enforce(idx, keep_days=30, max_gb=100, delete=_test_recycle) == [] and idx == {}   # sent: goes
+
+
 def test_upload_other_errors_still_wait_and_back_off():
     """Not a lasting no (hub not reachable, 401, 429, a lost upload): the round stops there as before, and the next
     try follows HUB_BACKOFF: 1, 2, 4, 8, then every 15 min (it was every minute forever). Another hub address = at
@@ -9274,14 +9356,16 @@ def test_upload_other_errors_still_wait_and_back_off():
     n = len(hub.tries)
     r._retry_uploads()
     assert len(hub.tries) == n + 1 and r.upload_fails == 1
-    # transient hub answers are not refusals
+    # only 413 / too_large and 400 bad_file / bad_request are about one recording; everything else stops the round
     for e in (hubmod.HubError("refused", "refused", 401), hubmod.HubError("wait", "wait", 429),
               hubmod.HubError("lost", "http", 404, code="restart"), hubmod.HubError("x", "http", 400, code="bad_checksum"),
               hubmod.HubError("busy", "http", 429, code="too_many_uploads"), hubmod.HubError("down", "http", 502),
-              hubmod.HubError("x", "network", reach="down"), hubmod.HubError("paused", "paused")):
+              hubmod.HubError("x", "network", reach="down"), hubmod.HubError("paused", "paused"),
+              hubmod.HubError("cloudflare", "http", 403), hubmod.HubError("no", "http", 403, code="forbidden"),
+              hubmod.HubError("no", "http", 404), hubmod.HubError("no", "http", 405), hubmod.HubError("x", "http", 400)):
         assert not hubmod.lasting(e) and not hubmod.lasting(runtime.NotTaken(str(e), e)), (e.kind, e.status, e.code)
     for e in (hubmod.HubError("big", "http", 413), hubmod.HubError("big", "http", 400, code="too_large"),
-              hubmod.HubError("no", "http", 403, code="forbidden"), hubmod.HubError("no", "http", 400, code="bad_request")):
+              hubmod.HubError("no", "http", 400, code="bad_file"), hubmod.HubError("no", "http", 400, code="bad_request")):
         assert hubmod.lasting(runtime.NotTaken(str(e), e)), (e.status, e.code)
     assert hubmod.reason(hubmod.HubError("big", "http", 413)) == "Too big for the hub"
     # Apex starting during a part: 1 min, the count stays
@@ -9299,9 +9383,8 @@ def test_upload_other_errors_still_wait_and_back_off():
 
 
 def test_one_shot_never_over_90_mb():
-    """A hub without uploads in parts (before 0.6): a file over ONESHOT_MAX is never sent in one request (Cloudflare
-    refuses bodies over 100 MB): a lasting 413 instead. Small files that add up to more go in several requests, the
-    .json results first and together."""
+    """A hub without uploads in parts (before 0.6): never one request over ONESHOT_MAX (Cloudflare refuses bodies
+    over 100 MB): a lasting 413 instead, nothing sent (all or nothing: never split into several requests)."""
     from pcs_recorder import hub as hubmod
     saved = hubmod.ONESHOT_MAX, hubmod.PART_FILE, hubmod.send_in_parts, hubmod._one_shot
     sent = []
@@ -9319,12 +9402,18 @@ def test_one_shot_never_over_90_mb():
         except hubmod.HubError as e:
             assert e.status == 413 and e.code == "too_large" and hubmod.lasting(e) and "rec.mic.m4a" in str(e), e
         assert sent == []                                          # nothing sent at all for that recording
+        # small files that add up to more: all or nothing, never split into several requests
         track = make_file(folder, "rec2.mic.m4a", 450)
-        answer = hubmod.upload("http://hub.test:8420", [track, scan, feed])
-        assert sent == [["rec.scan.json", "rec.feed.json"], ["rec2.mic.m4a"]] or \
-            sent == [["rec.feed.json", "rec.scan.json"], ["rec2.mic.m4a"]], sent
-        assert all(sum((folder / n).stat().st_size for n in b) <= 1000 for b in sent)
-        assert answer["scan_ids"] == [1, 1]
+        try:
+            hubmod.upload("http://hub.test:8420", [track, scan, feed])
+            raise AssertionError("sent")
+        except hubmod.HubError as e:
+            assert e.status == 413 and hubmod.lasting(e), e
+        assert sent == []
+        # under the limit: one request, as before
+        small = make_file(folder, "rec3.mic.m4a", 300)
+        answer = hubmod.upload("http://hub.test:8420", [small, scan, feed])
+        assert sent == [["rec3.mic.m4a", "rec.scan.json", "rec.feed.json"]] and answer["scan_ids"] == [1], sent
     finally:
         hubmod.ONESHOT_MAX, hubmod.PART_FILE, hubmod.send_in_parts, hubmod._one_shot = saved
 
@@ -9353,10 +9442,14 @@ def test_retention_keeps_recordings_waiting_for_results():
     assert len(ui.lines) == 1 and ui.lines[0].startswith("2 recording(s) older than 7 days kept"), ui.lines
     r.cleanup()
     assert len(ui.lines) == 1                                      # told once, not at every clean-up
-    # the size cap still applies to them
+    # the size cap may remove their videos (last of all), never their entries: the upload still needs them
     s.max_gb = 0.0
-    r.cleanup()
-    assert r.idx == {}
+    removed = r.cleanup()
+    assert sorted(n for n, _ in removed) == ["Apex Legends_r0.mp4", "Apex Legends_r1.mp4"], removed
+    assert set(r.idx) == {"r0", "r1"} and not any(Path(e.path).exists() for e in r.idx.values())
+    assert all(Path(e.path).with_suffix(".scan").is_dir() for e in r.idx.values())
+    assert r.cleanup() == [] and set(r.idx) == {"r0", "r1"}        # files gone: entries stay, nothing told again
+    assert len(ui.lines) == 1
     # no hub address: nothing waits for a hub, keep_days as before
     idx2 = _scanned_recordings(TMP / f"keepwait-nohub-{_uniq()}", 1, age_days=30)
     r2, s2, ui2 = _upload_recorder(FakeHub(), idx2, clock, url="")

@@ -166,8 +166,9 @@ def enforce(idx: dict[str, Entry], keep_days: int, max_gb: float, protect: set[s
             now: float | None = None, nogame_keep_h: float = 24,
             delete: Callable[[str], None] | None = None, keep: set[str] | None = None) -> list[tuple[str, str]]:
     """Remove what the rules say. Returns [(file name, reason)] for what was removed.
-    `keep`: recordings the keep_days rule leaves alone (results still waiting for the team hub); the other rules
-    (no game, size cap) still apply to them.
+    `keep`: recordings whose results still wait for the team hub. Their index entry is never removed (the upload
+    needs it; the results folder stays anyway); the keep_days rule leaves them whole; the no-game rule and the size
+    cap may remove their video and side files (the size cap last of all), the entry stays.
     `delete` takes one path (file or folder) and raises OSError when it didn't happen; None = to_recycle_bin
     (looked up at call time, so tests can swap it and leave the real Recycle Bin alone)."""
     now = now or time.time()
@@ -176,22 +177,28 @@ def enforce(idx: dict[str, Entry], keep_days: int, max_gb: float, protect: set[s
     delete = delete or to_recycle_bin
     removed: list[tuple[str, str]] = []
 
-    def drop(key: str, reason: str) -> None:
+    def drop(key: str, reason: str) -> bool:
         # the video first: it's the one that can be open in a player, and then none of its files is touched.
         # files_of gives files only, so the <recording>.scan results folder stays (kept on purpose).
+        files = files_of(idx[key])
+        if key in keep and not files:
+            return False            # its files went earlier: the entry waits for its results upload
         video = Path(idx[key].path)
-        for f in sorted(files_of(idx[key]), key=lambda f: f != video):
+        for f in sorted(files, key=lambda f: f != video):
             try:
                 delete(str(f))
             except OSError as ex:
                 log.info("recording not removed yet (%s): %s", f.name, ex)
-                return              # file in use (opened in a player); try again next time
+                return False        # file in use (opened in a player); try again next time
         removed.append((Path(idx[key].path).name, reason))
-        del idx[key]
+        if key not in keep:
+            del idx[key]
+        return True
 
-    # forget entries whose files are already gone
+    # forget entries whose files are already gone (not those whose results still wait for the hub)
     # (a recording that never had a file, path "", stays listed as failed until the keep limit, then goes)
-    for k in [k for k, e in idx.items() if k not in protect and e.path and not files_of(e) and e.status != "recording"]:
+    for k in [k for k, e in idx.items() if k not in protect and k not in keep and e.path and not files_of(e)
+              and e.status != "recording"]:
         del idx[k]
 
     for k in sorted(idx, key=lambda k: idx[k].started):
@@ -210,13 +217,12 @@ def enforce(idx: dict[str, Entry], keep_days: int, max_gb: float, protect: set[s
     cap = max_gb * 1024 ** 3
     total = sum(size_of(e) for e in idx.values())
     order = sorted((k for k in idx if k not in protect and idx[k].status not in ("recording", "scanning", "waiting")),
-                   key=lambda k: (not idx[k].nogame, idx[k].status not in DONE, idx[k].started))   # no-game first
-    for k in order:
+                   key=lambda k: (k in keep, not idx[k].nogame, idx[k].status not in DONE, idx[k].started))
+    for k in order:                  # results still waiting for the hub last, then no-game first
         if total <= cap:
             break
         s = size_of(idx[k])
-        drop(k, f"folder over {max_gb:g} GB")
-        if k not in idx:
+        if drop(k, f"folder over {max_gb:g} GB"):
             total -= s
     return removed
 
