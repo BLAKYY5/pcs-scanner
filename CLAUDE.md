@@ -1312,14 +1312,14 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   RGB; other sizes / black bars go the scan's whole-frame way), the scanner's own `MapReader.is_map` and
   `pcs_inventory.is_open` on each; a map frame must also not be an inventory frame nor show a wider keycap than the
   map's "M" (`wide_key`: x 116..122 lit at rows 1380..1415). **`is_map` alone also passes the inventory and menus
-  ("ESC Back") and the death / spectate screen ("LSHIFT Show Player Banner")**: on 6 Dec 21.31, 101 of the scan's 253
+  ("ESC Back") and the death / spectate screen ("LSHIFT Show Player Banner")**: on 6 Dec 21.31, 105 of the scan's 253
   keyframe `mapOpens` (1.16.2) were such screens (the scan's ring / icon readers are not fooled: they need the map's
   beacons). Opens = gate frames < 0.5 s apart, at least 2 frames. Writes `<rec>.flashes.json`
   (every open found, times only) and a copy of the scan with the missed opens ADDED (`mapOpens` += `[t0, t1, "map",
   "flash"]`, `inventoryOpens` += `[t0, t1, "inventory", "flash"]`; the scan's own entries never change; an open
   overlapping one the scan has is not added; a second run replaces only "flash" entries; top level `flashPass`). The
   app and the hub read `[a, b]` of each entry, so the added opens show like the others. 16:9 only, scans 1.16.2+.
-  Numbers (6 Dec 21.31) in the PR.
+  Numbers (6 Dec 21.31 and 16.51, ~6.5 min per hour of game on the RTX 3060) in the PR.
 - **Synthetic 4:3 stretched video** (`tools/stretch43.py video <16:9 rec> <out.mp4>`): each keyframe rebuilt as a 4:3
   stretched player's recording shows its HUD (top band squashed to the top, bottom band to the bottom, middle centred,
   then down to 1440 x 1080 and up again), all-intra H.264 with the same times and the game audio. HUD readers only:
