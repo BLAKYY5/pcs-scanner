@@ -228,7 +228,7 @@ def _ring_round(ring, t):
 
 def care_packages(reads, g):
     """reads: [(t, care read)] of one game. -> games[].carePackages [{t, tLast, n, nSure, mapX, mapY, seenCount, styles,
-    openedAt?, nextRing, inNextRing, nextRingDist}], first seen first."""
+    openedAt?}], first seen first; ring_check adds inRings, nextRing, inNextRing, nextRingDist."""
     ring = g.get('ring') or []
     w1 = next((r['endsAt'] for r in sorted(ring, key=lambda r: r.get('endsAt') or 0)
                if r.get('round') == 1 and r.get('kind') == 'wait' and r.get('endsAt') is not None), None)
@@ -254,8 +254,35 @@ def care_packages(reads, g):
         e['n'] = n; used = n
         # sure: first seen in its own announcement round (1-2 in round 1, 3 in round 2, 4 in round 3)
         e['nSure'] = rnd == {1: 1, 2: 1, 3: 2, 4: 3}[n]
+    return out
+
+
+def _end_circles(g):
+    """{ring: circle} the packages are checked against: games[].ringEnds, then ringReveals (ring console discs) for
+    the rings ringEnds lacks, numbered by their radius on the map (pcs_ring.RING_END_R; fitting no ring: not used;
+    maps without a table, and a reveal whose own ring by size is estimated or past the table: that ring). -> (ends, rings taken from reveals)."""
+    import pcs_ring
     ends = {e['ring']: e for e in g.get('ringEnds') or [] if e.get('r')}
-    for e in out:
+    rev = []
+    for e in sorted(g.get('ringReveals') or [], key=lambda e: -(e.get('reads') or 0)):
+        k = pcs_ring.ring_by_end_radius(e.get('r'), g.get('map'))
+        if k is None or (k == 0 and not pcs_ring.ring_end_checked(e.get('ring'), g.get('map'))): k = e.get('ring')
+        if not k or not e.get('r') or k in ends: continue
+        ends[k] = e; rev.append(k)
+    return ends, sorted(rev)
+
+
+RING_KEYS = ('inRings', 'nextRing', 'nextRingDist', 'inNextRing')
+
+
+def ring_check(g):
+    """Care packages against the end circles read (_end_circles): per package inRings, nextRing, nextRingDist,
+    inNextRing, and games[].carePackageRingCheck. Run again once ringReveals is known (it replaces the earlier result)."""
+    P = g.get('carePackages')
+    if P is None: return g
+    ends, rev = _end_circles(g)
+    for e in P:
+        for k in RING_KEYS: e.pop(k, None)
         # inside each end circle that was read ({ring: bool}): the coach's rule is checked with the next ring,
         # the circle the ring was closing to when the package dropped is ring n - 1 (1 for packages 1-2)
         if ends:
@@ -269,7 +296,21 @@ def care_packages(reads, g):
             d = float(np.hypot(e['mapX'] - c['cx'], e['mapY'] - c['cy']))
             e['nextRingDist'] = round(d / c['r'], 2)
             e['inNextRing'] = bool(d <= c['r'])
-    return out
+    g.pop('carePackageRingCheck', None)
+    chk = [e for e in P if 'inNextRing' in e]
+    prev = [e for e in P if e.get('nextRing') and str(e['nextRing'] - 1) in e.get('inRings', {})]
+    if chk or prev:
+        g['carePackageRingCheck'] = {'checked': len(chk), 'inside': sum(e['inNextRing'] for e in chk),
+                                     'checkedClosing': len(prev),
+                                     'insideClosing': sum(e['inRings'][str(e['nextRing'] - 1)] for e in prev)}
+        if rev: g['carePackageRingCheck']['fromReveals'] = rev
+    return g
+
+
+def ring_checks(games):
+    """ring_check for every game (after pcs_ring.attach_reveals)."""
+    for g in games: ring_check(g)
+    return games
 
 
 def strongholds(reads, g):
@@ -299,10 +340,5 @@ def attach(games, reads):
         if not R: continue
         g['carePackages'] = care_packages([(t, q) for t, r in R for q in r.get('care', [])], g)
         g['strongholds'] = strongholds([(t, q) for t, r in R for q in r.get('strongholds', [])], g)
-        chk = [e for e in g['carePackages'] if 'inNextRing' in e]
-        prev = [e for e in g['carePackages'] if e.get('nextRing') and str(e['nextRing'] - 1) in e.get('inRings', {})]
-        if chk or prev:
-            g['carePackageRingCheck'] = {'checked': len(chk), 'inside': sum(e['inNextRing'] for e in chk),
-                                         'checkedClosing': len(prev),
-                                         'insideClosing': sum(e['inRings'][str(e['nextRing'] - 1)] for e in prev)}
+        ring_check(g)
     return games

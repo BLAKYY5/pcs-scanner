@@ -958,6 +958,18 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   circle in round k + 1's wait; `rUnits` from the map scale in `CAL`), `ringSpeed` (`closing`: radius change per
   second while the player watches it close; `ends`: radius drop / closing time). Stage = the ring phase running at
   that moment (`games[].ring`), so rounds must be numbered for stages (None otherwise).
+  Ring ends are then checked by radius (`check_ring_ends`, 1.16.2): each ring closes to the same radius on a map
+  (`RING_END_R`, map %, rings 1-4 per map from our scans), within `RING_END_TOL` (8 %). A missed ring phase numbers
+  an end one off ("ring 3" with ring 2's radius): renumbered (`renumberedFrom`), or refused when it fits no ring or
+  that ring is already read (`games[].ringEndsRefused` [{ring, r, cx, cy, why: noRing | duplicate, fits?}]).
+  KC / OL / unknown maps (no table): unchanged. Ring 4 on SP / BM (`RING_END_ESTIMATED`: 0.51 x ring 3, not read
+  yet) is never matched or refused against; an end numbered 4 there, or 5 and later anywhere, is renumbered when it
+  fits a ring read for real ("ring 4" with ring 3's radius) and kept as numbered when it fits none.
+  Only `ringEnds` is renumbered: `ringCircles[].stage`, the `games[].ring` rounds and care-package `n` stay numbered
+  by the ring phases on screen. So when the rounds are one off, a package's `n` (and so its `nextRing`, which is
+  ring 2 for packages 1-2 and ring n for 3-4) can be one off too, while it is checked against the true-numbered
+  ends. The 'ends' closing speed skips renumbered ends (it pairs ends with the round-numbered countdowns).
+  Scans on this PC (19 Dec, newest of 36 recordings): 120 ends unchanged, 4 renumbered, 5 refused, in 6 games.
   **Ring console disc** (21 Nov 2026): after a ring console use the full map also shows the ring after the white next
   ring as a see-through GREEN disc, tint strongest at its edge, fading inwards (teal / purple discs are other features).
   `read` gives it as `reveal`: edges where green rises much more than red and blue (`edges_reveal`, `measure_reveal`),
@@ -985,6 +997,8 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   arrows), strongholds 7 of 7 (one, drawn large, was missed until the size limit was raised).
   First data on the coach's rule (packages 1-2 inside ring 2): in our scrims they landed inside ring 1's end circle
   and outside ring 2's (see the PR); keep `inRings` for every read ring.
+  The ring check (`ring_check`) runs again after `attach_reveals`: `inRings` / `nextRing` also use `ringReveals` for
+  rings `ringEnds` lacks (numbered by radius on the map; `carePackageRingCheck.fromReveals` lists them).
 - **Respawns** (`pcs_respawn.py`): teammate cards bottom left (names at x 184, rows 1058 / 1146 at 1440p in own
   view and on the full map; 85 px higher while spectating). Dead = a lime status line under the name (DEATHBOX
   RECOVERY, RECOVER BANNER, CRAFT BANNER, DELIVER TO BEACON, AWAITING RESPAWN, RESPAWNING); alive = the health bar.

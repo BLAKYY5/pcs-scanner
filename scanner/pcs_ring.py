@@ -352,9 +352,61 @@ def game_circles(reads, ring, mp, t0, t1):
     return out
 
 
-def ring_ends(circles, mp):
+# End radius of rings 1-4 per map, in map % (the radius each ring closes to is the same in every game of a map).
+# Derived from our own scans (newest scan of each of 36 recordings, Oct-Dec 2026, scrims and ranked: medians of the
+# ringEnds and ringReveals reads that agree, 2-35 reads each, spread under 2.5 %). Ring 4 on SP and BM is not read yet:
+# 0.51 x ring 3 (the ratio read on ED 4.79 / 9.38 and WE 4.65 / 9.02), an estimate only (RING_END_ESTIMATED): never
+# matched or checked against until real reads replace it.
+RING_END_R = {'ED': (30.88, 15.20, 9.38, 4.79),
+              'SP': (30.34, 14.76, 7.97, 4.06),      # ring 4 estimated
+              'BM': (33.22, 15.21, 9.45, 4.82),      # ring 4 estimated
+              'WE': (29.50, 14.52, 9.02, 4.65)}
+RING_END_ESTIMATED = {'SP': {4}, 'BM': {4}}
+RING_END_TOL = 0.08       # a ring end within 8 % of that ring's radius (reads spread under 4 %; next ring: 46-62 %)
+
+
+def ring_end_checked(k, mp):
+    """Ring k's end radius on map mp is known from real reads (in RING_END_R, not estimated): only those are checked."""
+    R = RING_END_R.get(mp)
+    return bool(R) and isinstance(k, int) and 1 <= k <= len(R) and k not in RING_END_ESTIMATED.get(mp, ())
+
+
+def ring_by_end_radius(r, mp):
+    """Which ring closes to a circle of radius r (map %) on map mp: the one within RING_END_TOL of its end radius,
+    among the rings read for real (ring_end_checked). 0 = fits none of those; None = no table for that map."""
+    R = RING_END_R.get(mp)
+    if not R or r is None: return None
+    return next((k for k, v in enumerate(R, 1) if ring_end_checked(k, mp) and abs(r / v - 1) <= RING_END_TOL), 0)
+
+
+def check_ring_ends(ends, mp):
+    """Ring ends numbered by the ring phase on screen are one off when a phase was missed: checks each one's radius
+    against the map's ring radii (RING_END_R). Renumbered when it fits another ring (renumberedFrom: the old number;
+    refused when that ring is already there), refused when it fits no ring. -> (ends, refused [{ring, r, cx, cy,
+    why: 'noRing' | 'duplicate', fits?}]). Maps without a table: unchanged. An end numbered with an estimated ring
+    (ring 4 on SP / BM) or past the table (ring 5 and later) is renumbered (or refused as a duplicate) when it fits a
+    ring read for real, and kept as numbered when it fits none (never refused against an estimate)."""
+    if mp not in RING_END_R: return ends, []
+    ok, moved, refused = [], [], []
+    for e in ends:
+        k = ring_by_end_radius(e['r'], mp)
+        if k == e['ring']: ok.append(e)
+        elif k: moved.append((k, e))
+        elif not ring_end_checked(e['ring'], mp): ok.append(e)
+        else: refused.append({'ring': e['ring'], 'r': e['r'], 'cx': e['cx'], 'cy': e['cy'], 'why': 'noRing'})
+    have = {e['ring'] for e in ok}
+    for k, e in sorted(moved, key=lambda x: -x[1].get('reads', 0)):
+        if k in have:
+            refused.append({'ring': e['ring'], 'r': e['r'], 'cx': e['cx'], 'cy': e['cy'], 'why': 'duplicate', 'fits': k})
+            continue
+        e = dict(e, ring=k, renumberedFrom=e['ring']); have.add(k); ok.append(e)
+    return sorted(ok, key=lambda e: e['ring']), sorted(refused, key=lambda e: e['ring'])
+
+
+def ring_ends(circles, mp, refused=None):
     """End circle of each ring stage k: the next ring shown during round k, or the current circle during the wait of
-    round k + 1 (both when seen: they must agree). rUnits = radius in world units (map scale from pcs_hud.CAL)."""
+    round k + 1 (both when seen: they must agree). rUnits = radius in world units (map scale from pcs_hud.CAL).
+    Then checked by radius (check_ring_ends); refused ones are added to the list `refused` when given."""
     k_u = units_per_pct(mp)
     cand = {}
     for e in circles:
@@ -370,13 +422,16 @@ def ring_ends(circles, mp):
              'agree': n == len(C)}
         if k_u: d['rUnits'] = int(round(r * k_u))
         out.append(d)
+    out, bad = check_ring_ends(out, mp)
+    if refused is not None: refused.extend(bad)
     return out
 
 
 def closing_speed(ends, ring, circles=(), mp=None):
     """Closing speed of the ring, two ways:
     'ends': radius drop / closing time for each stage whose own end and the previous end are both read
-            (closing time = the round's closing countdown end - its wait end);
+            (closing time = the round's closing countdown end - its wait end; the rounds are numbered by the phases
+            on screen, so an end renumbered by its radius (renumberedFrom) is not paired with them);
     'closing': the current circle read several times while it closes (radius change per second).
     [{ring, method, unitsPerS, ...}]."""
     k_u = units_per_pct(mp) if mp else None
@@ -385,7 +440,7 @@ def closing_speed(ends, ring, circles=(), mp=None):
         if e.get('rPerS') is not None and k_u:
             out.append({'ring': e['stage'], 'method': 'closing', 'unitsPerS': round(-e['rPerS'] * k_u, 1),
                         'seconds': e['rPerSSpan'], 'reads': e['rPerSReads']})
-    E = {e['ring']: e for e in ends if e.get('rUnits')}
+    E = {e['ring']: e for e in ends if e.get('rUnits') and 'renumberedFrom' not in e}
     W = {r['round']: r['endsAt'] for r in ring or [] if r.get('kind') == 'wait' and r.get('round') and not r.get('fromSpectate')}
     C = {r['round']: r['endsAt'] for r in ring or [] if r.get('kind') == 'closing' and r.get('round') and not r.get('fromSpectate')}
     for k in sorted(E):
@@ -495,7 +550,9 @@ def attach(games, reads):
         circles = game_circles(reads, g.get('ring'), g.get('map'), g['tStart'] - 120, t1)
         if not circles: continue
         g['ringCircles'] = circles
-        g['ringEnds'] = ring_ends(circles, g.get('map'))
+        bad = []
+        g['ringEnds'] = ring_ends(circles, g.get('map'), bad)
+        if bad: g['ringEndsRefused'] = bad
         sp = closing_speed(g['ringEnds'], g.get('ring'), circles, g.get('map'))
         if sp: g['ringSpeed'] = sp
     return games
