@@ -169,6 +169,7 @@ GAME_FIELDS = ("map", "mode", "tStart", "tEnd", "tEndGame", "ring", "landing", "
                "ammoEvents", "ammoSummary",
                "highlights",
                "recap",   # pcs_recap: end-of-game summary {fields {kills, assists, knocks, damage...}}: real knocks in the game bar
+               "mapOpens", "inventoryOpens", "ringEnds",   # scanner: [[t0, t1]] full map open, [[t0, t1, "inventory"]] inventory open; ring ends: the Map · ring list
                "ringIntel", "ringReveals")   # ring console: feed reveal lines [{t, by, mapOpenAt, mapCheck}], green discs             # pcs_highlights: key plays [{t0, t1, kind, count, score...}], best first   # pcs_ammo: low-ammo fights and out-of-heals marks, a summary in the game bar
 
 

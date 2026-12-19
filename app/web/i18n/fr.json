@@ -1357,5 +1357,21 @@
  "not sent: {why}": "pas envoyé : {why}",
  "Results of {n} recording(s) not sent: the team hub refused them ({why}). The other recordings are sent as usual; these are tried again later.": "Résultats de {n} enregistrement(s) pas envoyés : le hub de l'équipe les a refusés ({why}). Les autres enregistrements sont envoyés comme d'habitude ; ceux-ci seront réessayés plus tard.",
  "{n} recording(s) older than {days} days kept: their results are not on the team hub yet.": "{n} enregistrement(s) de plus de {days} jours gardé(s) : leurs résultats ne sont pas encore sur le hub de l'équipe.",
- "The backup copy works only on the hub's home or Tailscale address": "La copie de la sauvegarde ne marche que sur l'adresse du hub à la maison ou Tailscale"
+ "The backup copy works only on the hub's home or Tailscale address": "La copie de la sauvegarde ne marche que sur l'adresse du hub à la maison ou Tailscale",
+ "Map · inventory open": "Carte · inventaire ouverts",
+ "Map · ring": "Carte · ring",
+ "Map opened": "Carte ouverte",
+ "Inventory opened": "Inventaire ouvert",
+ "a moment (one keyframe)": "un instant (une image clé)",
+ "Ring{n} countdown": "Compte à rebours du ring{n}",
+ "Ring{n} closed": "Ring{n} fermé",
+ "current ring": "ring actuel",
+ "next ring": "ring suivant",
+ "Ring {n} read on the map": "Ring {n} lu sur la carte",
+ "{n} reads": "{n} lectures",
+ "map open at {time}": "carte ouverte à {time}",
+ "Ring {n} end found": "Fin du ring {n} trouvée",
+ "Map and inventory opens: scan again with this version": "Carte et inventaire ouverts : scanner à nouveau avec cette version",
+ "No map, inventory or ring data in this scan.": "Pas de données de carte, d'inventaire ou de ring dans ce scan.",
+ "1 read": "1 lecture"
 }

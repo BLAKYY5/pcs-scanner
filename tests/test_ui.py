@@ -4295,6 +4295,45 @@ def test_minimap_revealed_ring():
         srv.stop()
 
 
+def test_review_map_ring_list():
+    """Review player: map and inventory opens and the ring data in a list and a lane of their own (coach, 19 Dec 2026:
+    "a separate list than the killfeed and fight UI"), each entry seeks; a flash seen on one keyframe stays a thin mark;
+    no animation. Checked in the page: what the list holds for a game, in time order, and the lane only with opens."""
+    web = Path(pcs_server.WEB)
+    js = (web / "app.js").read_text(encoding="utf-8")
+    css = (web / "app.css").read_text(encoding="utf-8")
+    assert 'data-t="opens"' in js and 'id="laneO"' in js and "function opensHTML" in js
+    opn = "".join(l for l in css.splitlines() if l.startswith(".open"))           # the lane's marks: thin, never animated
+    assert "min-width:2px" in opn and "animation" not in opn and "transition" not in opn, opn
+    for k in ("mapOpens", "inventoryOpens", "ring", "ringCircles", "ringEnds", "ringDamage"):
+        assert k in pcs_server.GAME_FIELDS, k
+    b = pcs_server.Backend()
+    srv = pcs_server.Server(b)
+    srv.start()
+    try:
+        page = _Page(srv.url)                                  # skipped without Edge
+        try:
+            g = {"map": "BM", "mapOpens": [[662.0, 662.0], [684.0, 690.0]], "inventoryOpens": [[594.0, 597.0, "inventory"]],
+                 "ring": [{"kind": "wait", "round": 1, "appearedAt": 589.5, "firstSeen": 590.0, "endsAt": 664.5},
+                          {"kind": "closing", "round": 1, "firstSeen": 747.0, "endsAt": 935.5}],
+                 "ringCircles": [{"stage": 1, "phase": "wait", "t": 662.0, "reads": 1, "next": {"cx": 40, "cy": 48, "r": 33}},
+                                 {"stage": 2, "phase": "wait", "t": 938.0, "reads": 2, "cx": 40, "cy": 48, "r": 33}],
+                 "ringEnds": [{"ring": 1, "from": ["current", "next"], "reads": 15}],
+                 "ringDamage": {"segments": [{"t0": 912.5, "t1": 918.75, "damage": 10}, "junk"]}}
+            got = json.loads(page.js(f"JSON.stringify(opensList({json.dumps(g)}).map(e => [e.t, e.k]))"))
+            assert got == [[589.5, "ring"], [594, "inv"], [662, "map"], [662, "ringread"], [662, "ringend"], [664.5, "ringclose"],
+                           [684, "map"], [912.5, "ringout"], [935.5, "ringclose"], [938, "ringread"]], got
+            sub = page.js(f"opensList({json.dumps(g)}).find(e => e.k === 'ringread').sub")
+            assert "11:02" in sub, sub                                                     # tied to the map open it came from
+            assert page.js(f"openFor(662, 662)") != page.js(f"openFor(684, 690)")          # a flash says so
+            assert page.js("opensOn({games: [{}]})") is False and page.js(f"opensOn({{games: [{json.dumps(g)}]}})") is True
+            assert page.js("opensList({}).length") == 0
+        finally:
+            page.close()
+    finally:
+        srv.stop()
+
+
 def _edge():
     for base in (os.environ.get("ProgramFiles(x86)", ""), os.environ.get("ProgramFiles", ""), os.environ.get("LOCALAPPDATA", "")):
         p = Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
@@ -6082,6 +6121,7 @@ def test_ring_calls_from_the_hub():
         _fresh_hub()
         shutil.rmtree(data, ignore_errors=True)
     assert "ringIntel" in pcs_server.GAME_FIELDS and "ringReveals" in pcs_server.GAME_FIELDS
+    assert "mapOpens" in pcs_server.GAME_FIELDS and "inventoryOpens" in pcs_server.GAME_FIELDS   # for the review player later
     js = (Path(pcs_server.WEB) / "app.js").read_text(encoding="utf-8")
     assert "function ringScanEvents" in js and "/api/ringcalls?id=" in js and "ringCalls(d);" in js
     # question 96: 15 s; older scans judged with 20 s are judged again from mapOpenAt

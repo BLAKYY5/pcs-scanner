@@ -1165,11 +1165,13 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   held ammo slot crop, 18 Nov 22.28 / 15 Nov / 7 Nov, split as above, before scoring; signs and limits set on dev):
   295 / 295 numbers right, none wrong, 5 slots showing no number left unread. Stacks seen: up to 80 (7 Nov light /
   heavy), 60 (later), shotgun 20; no 3-digit count. Not read yet: attachment kinds, survival item, legend upgrade tree.
-- **Minimap position** (`pcs_minimap.py`): where the player is, every few seconds, without the debug overlay (only
+- **Minimap position** (`pcs_minimap.py`): where the player is, every second, without the debug overlay (only
   the coach has it). The HUD minimap (top left, 16:9, centre (226.5, 226) at 1440p) is north-up (only the arrow
   turns) and its centre is the player. Its zoom is one of a few fixed levels, the same world scale on every map:
-  78, 62.5, 56.5 or 45 world units per screen pixel (it changes inside a game; cause unknown). Scan side: every 3 s
-  of normal HUD (`EVERY`) the box rows 104..384, x 70..386 (below the debug overlay's lines) is kept as 70 x 79 grey
+  78, 62.5, 56.5 or 45 world units per screen pixel (it changes inside a game; cause unknown). Scan side: every keyframe
+  of normal HUD (`EVERY` = 1 s since 19 Dec 2026, coach: "a lot can happen in 3 seconds"; OBS writes a keyframe every
+  second, `keyint_sec` 1, so no extra decoding; 0.05 s slack in `scan_frames`, the extra keyframes of a scene change
+  are left out) the box rows 104..384, x 70..386 (below the debug overlay's lines) is kept as 70 x 79 grey
   cells + a mask of icon cells (saturated or very bright: arrows, pings, ring lines) when the minimap's white corner
   brackets are at their normal place (spectating moves the HUD 85 px down: someone else's minimap; menus, map open,
   death screens: no brackets). `attach` then matches each game's reads on the map's own minimap picture (local
@@ -1186,7 +1188,33 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   of the map, 99th percentile 0.3-1.4 %, 98.7 % within 1 %, one point of 979 wrong (107 %: dropship off the map's edge).
   The POS reader itself misreads now and then (a minus sign lost, 9 read as 8, a dropped digit): the minimap was
   right in every case looked at; those POS rows were the "errors".
-  Cost: ~1 ms per read at scan time (0.3 ms per keyframe), matching ~3-8 ms per read after the chunks are done.
+  Cost: ~1 ms per read at scan time, matching ~2-4 ms per read after the chunks are done (games in `THREADS` (4)
+  threads at once; the whole-map search keeps the picture's two transforms per zoom, `Ref._spec`: same numbers).
+  **Every second** (19 Dec 2026, 6 Dec 21.31: 10 Broken Moon ranked games, 3.2 h, never used for tuning; the
+  region caches with the minimap box were not available to this check): points 1,359 -> 3,812, median gap 3.0 ->
+  1.0 s; of 3,120 own-view POS moments from the jump to the end 72.5 -> 75.8 % have a point within 1 s; error on the
+  same keyframe median 0.062 -> 0.063 %, > 300 units 68 -> 199 of 789 / 2,292 (8.6 %, both rates): all of them POS misreads (193 with one axis off by about a
+  multiple of 1,000: a digit misread; the rest a sign lost or a minus read as a digit): the minimap was right in every one looked at. Against POS at
+  20 Hz (4 games, POS misreads that flip from frame to frame dropped), the position at any moment (track interpolated)
+  is 0.099 % of the map off at 3 s (2.2 m), 0.067 % at 1 s (1.5 m), 0.064-0.065 % at 2, 5 and 20 Hz (1.4 m): about one
+  minimap pixel, the read's own limit, so reads above 1 Hz add almost nothing for walking / running. Same tracks as
+  before from the same reads (track() old vs new, 0 differences); feed, games and every other reader unchanged
+  except the ring reads below.
+- **Map and inventory opens** (19 Dec 2026, coach: "sometimes players simply flash their map on screen for a very
+  brief moment"): every keyframe (one a second) goes through the full map's cheap gate (`MapReader.is_map`, ~1 ms: dark
+  key-hint bar + M keycap / Close Map; also zoomed or half-open maps, which the map readers skip) and the inventory
+  screen's (`pcs_inventory.is_open`, 0.4 ms). Per game (`screen_opens`): `mapOpens` = [[t0, t1]] (keyframes <= 1.5 s
+  apart joined; t0 = t1 = seen on one keyframe) and `inventoryOpens` = [[t0, t1, "inventory"]] (the inventory reader's
+  opens, 16:9 only; a death box screen is not told apart). A map open's first unzoomed keyframe always gets its ring
+  circle and care package reads (`map_before`), also when the last ones were less than `RING_EVERY` / `ICONS_EVERY` ago
+  (a map closed and opened again): on 6 Dec 21.31 15 more ring reads (83 -> 98, values within 0.07 % of the map, one
+  ring reveal seen 17 s earlier), ~2.3 s each on this PC. A map shown for less than a second between two keyframes is
+  not seen: that needs every frame decoded (see the PR's numbers). Both fields are in `GAME_FIELDS`; the review
+  player's **Map · ring** tab (`opensHTML`) lists the opens, ring phases (countdown, closing start, closed), the rings
+  read on the map (`ringCircles`, with the map open they came from), ring ends (`ringEnds`, at the first map read that
+  showed them) and time outside the ring (`ringDamage`), apart from Events, the kill feed and the fights; the lane
+  "Map · inventory open" draws them (a one-keyframe flash = a 2 px mark). Click = seek. Scans before this have no
+  opens: the tab says so and shows the ring data.
 - **Ring console reveals**: `pcs_hud.ring_reveal` finds the feed line "<name> revealed the next ring on map" (a squad
   member used a ring console: the squad knows the next ring early) by the shape of the words after the name
   (`pcs_banner.json` `ringReveal`, grey cells from our own recordings; English text only). Feed lines get `ringReveal`

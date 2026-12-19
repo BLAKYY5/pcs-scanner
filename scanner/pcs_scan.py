@@ -243,9 +243,10 @@ class MapReader:
         if (HUD.minmax(a[1375:1420, 80:120])[0] > 200).mean() > 0.3: return True
         wf = (HUD.minmax(a[1375:1420, 40:320])[0] > 170).mean()
         return 0.04 < wf < 0.5
-    def read(self, a, stretched=False):
-        """a: the frame (uint8 or int16); the map area is made int16 here for its arithmetic."""
-        if not self.is_map(a): return None
+    def read(self, a, stretched=False, gate=None):
+        """a: the frame (uint8 or int16); the map area is made int16 here for its arithmetic. gate = is_map(a) when
+        the caller has it already."""
+        if not (self.is_map(a) if gate is None else gate): return None
         X0 = 560; c = a[0:1340, X0:1960].astype(np.int16)          # map area only (all image work on this crop)
         r, g, b = c[..., 0], c[..., 1], c[..., 2]
         sh = lambda L: [(x + X0, y, s_) for x, y, s_ in L]
@@ -658,13 +659,14 @@ def duration(path):
 def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
     mr = MapReader(); labels = HUD.Labels(); feed = HUD.Feed(); rpfeed = pcs_ranked.Tracker(); events = []; samples = []; t0 = time.time(); last = 0
     legends = HUD.Legends(); legends43 = HUD.Legends43(like=legends); ring_at = -99.0; icons_at = -99.0; mm_at = -99.0; emb_at = -99.0
+    map_before = False     # the keyframe before read the full map (a new map open gets its ring and icon reads at once)
     bans = pcs_bans.Bans()
     perf = perf if perf is not None else {}; tw = time.time()
     mode = LAYOUT; votes = {False: 0, True: 0}     # layout: 16:9 (False) or 4:3 stretched (True), voted from successful reads
     for t, img in frames:
         tp = time.time(); perf['decode'] = perf.get('decode', 0) + tp - tw
         cands = [mode] if mode is not None else ([True, False] if votes[True] > votes[False] else [False, True])
-        d = None; hud = None; top = []; bn = None
+        d = None; hud = None; top = []; bn = None; map_open = False; map_read = False
         def view_top_once():    # 4:3 stretched: the remapped top, built once per keyframe
             if not top: top.append(view_top(img))
             return top[0]
@@ -719,22 +721,29 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
                 if DROP_MARKS is not None: d['marks'] = DROP_MARKS   # every squad's marker: rankedDrops
                 events.append({'t': round(t, 2), 'kind': 'rankedDrop', 'data': d}); break
             if d: events.append({'t': round(t, 2), 'kind': 'drop', 'data': d}); votes[st] += 1; break
-            d = mr.read(view_map(img) if st else img, st)
+            vm = view_map(img) if st else img
+            gate = MapReader.is_map(vm)      # the full map is open (also zoomed or half open: those are not read)
+            map_open = map_open or gate
+            d = mr.read(vm, st, gate)
             if d:
-                events.append({'t': round(t, 2), 'kind': 'map', 'data': d}); votes[st] += 1
-                if t - ring_at >= RING_EVERY:     # ring circles on the full map (about 2 s a read)
+                events.append({'t': round(t, 2), 'kind': 'map', 'data': d}); votes[st] += 1; map_read = True
+                # A map open's first keyframe is always read for rings and icons: a map flashed on screen for a moment
+                # (often one keyframe) right after another open was left out by the 3 s / 2 s rhythm
+                if t - ring_at >= RING_EVERY or not map_before:     # ring circles on the full map (about 2 s a read)
                     ring_at = t
                     R = perf.get('_rings') or [(None, None, None)]
                     hint = R[-1][2] if R[-1][1] == d['map'] and t - R[-1][0] < 90 else None    # same ring a moment ago
                     try: rr = pcs_ring.read(view_map(img) if st else img, mr.cache[1], hint)
                     except Exception: rr = None
                     if rr and (rr['cur'] or rr['next'] or rr.get('reveal')): perf.setdefault('_rings', []).append((round(t, 2), d['map'], rr))
-                if t - icons_at >= ICONS_EVERY:    # care packages and strongholds (pcs_mapicons)
+                if t - icons_at >= ICONS_EVERY or not map_before:    # care packages and strongholds (pcs_mapicons)
                     icons_at = t
                     try: ic = pcs_mapicons.read(view_map(img) if st else img, mr.cache[1], pcs_mapicons.SCALE_43 if st else 1.0)
                     except Exception: ic = None
                     if ic and (ic['care'] or ic['strongholds']): perf.setdefault('_icons', []).append((round(t, 2), d['map'], ic))
                 break
+        map_before = map_read
+        if map_open: perf.setdefault('_mapOpen', []).append(round(t, 2))     # games[].mapOpens
         if bn and not d: d = bn     # a loading banner only: as before (no HUD reads on it)
         if not d:   # normal HUD: ring clock + debug overlay + event feed
             for st in cands:
@@ -772,7 +781,9 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
             try: rng = HUD.RangePanel.read(view_top_once() if st else img)     # the Firing Range's settings box
             except Exception: rng = False
             if rng: perf.setdefault('_range', []).append(round(t, 2))
-            if t - mm_at >= pcs_minimap.EVERY and not (hud and hud[2] and hud[2]['spec']):   # HUD minimap: position
+            # HUD minimap: position. Every keyframe (OBS writes one a second; 0.05 s slack for the times' rounding,
+            # the extra keyframes of a scene change in between are left out)
+            if t - mm_at >= pcs_minimap.EVERY - 0.05 and not (hud and hud[2] and hud[2]['spec']):
                 try: mm = pcs_minimap.grab(view_top_once() if st else img)     # 4:3: at the top, squashed (view_top)
                 except Exception: mm = None
                 if mm is not None: mm_at = t; perf.setdefault('_minimap', []).append((round(t, 2), mm))
@@ -1045,9 +1056,9 @@ def scan_video(path, snap=None, workers=0, chunks=0, resume=None, total=None):
     out.sort(key=lambda r: r[0])
     labels = HUD.Labels(); events = []; samples = []; perf = {}; feed = []; rpc = []; rpl = []; rps = []; rank = []; squads = []; own = []
     rings = []; cards = []; icons = []; bars = []; storm = []; usage = []; minimap = []; emblem = []; ammo = []; inventory = []
-    bans = []; rng = []; recap = []
+    bans = []; rng = []; recap = []; map_open = []
     for start, ev, sm, reps, pf in out:
-        rng += pf.pop('_range', [])
+        rng += pf.pop('_range', []); map_open += pf.pop('_mapOpen', [])
         feed += pf.pop('_feed', []); rpc += pf.pop('_rp', []); rpl += pf.pop('_rpLines', []); rps += pf.pop('_rpSeen', []); rank += pf.pop('_rank', []); squads += pf.pop('_squads', []); own += pf.pop('_own', [])
         rings += pf.pop('_rings', []); cards += pf.pop('_cards', []); icons += pf.pop('_icons', []); bars += pf.pop('_bars', []); storm += pf.pop('_storm', [])
         usage += pf.pop('_usage', []); minimap += pf.pop('_minimap', []); emblem += pf.pop('_emblem', []); pf.pop('_usageMaskAt', None)
@@ -1076,6 +1087,7 @@ def scan_video(path, snap=None, workers=0, chunks=0, resume=None, total=None):
     perf['_minimap'] = sorted(minimap, key=lambda r: r[0])
     perf['_emblem'] = sorted(emblem, key=lambda r: r[0])
     perf['_range'] = sorted(rng)
+    perf['_mapOpen'] = sorted(map_open)
     return events, samples, labels, perf
 
 def split_restarts(games, samples):
@@ -1182,6 +1194,35 @@ def _read_t(r):
     elif isinstance(r, (list, tuple)): r = r[0] if r else None
     try: return float(r)
     except (TypeError, ValueError): return None
+
+OPEN_JOIN = 1.5    # s: keyframes of one screen open (one a second); a longer gap = the screen was closed in between
+
+
+def _spans(ts, join=OPEN_JOIN):
+    """Times a screen was seen open (keyframes, sorted) -> [[t0, t1]] (t1 = its last keyframe: t0 = t1 when it was
+    seen on one keyframe only)."""
+    out = []
+    for t in ts:
+        if out and t - out[-1][1] <= join: out[-1][1] = t
+        else: out.append([t, t])
+    return out
+
+
+def screen_opens(games, map_open):
+    """Per game (added, nothing changed): mapOpens = [[t0, t1]] every time the full map was open (also zoomed or half
+    open, also in the dropship), from every keyframe; inventoryOpens = [[t0, t1, "inventory"]] from the inventory
+    reader's opens (`games[].inventory`, 16:9 only). Keyframes are one a second: a map flashed for less than that
+    between two keyframes is not seen. Window: the game's start to the next game's start, at most 2 s after tEndGame."""
+    spans = _spans(sorted(map_open))
+    for i, g in enumerate(games):
+        if g.get('skipped'): continue
+        t0 = g['tStart']; t1 = games[i + 1]['tStart'] if i + 1 < len(games) else float('inf')
+        end = g.get('tEndGame')
+        if end is not None: t1 = min(t1, end + 2)
+        g['mapOpens'] = [[round(a, 2), round(b, 2)] for a, b in spans if t0 <= a < t1]
+        g['inventoryOpens'] = [[e['t'], e['tEnd'], 'inventory'] for e in g.get('inventory') or []]
+    return games
+
 
 def drop_skipped(reads, W):
     """The reads (tuples / lists starting with t, dicts with 't', or plain times) outside the skipped games' windows."""
@@ -1428,7 +1469,7 @@ def main():
         skip = skip_windows(games)          # Wildcard games: their reads go before any reader works on them
         if skip:
             for k in ('_rings', '_icons', '_cards', '_bars', '_minimap', '_usage', '_storm', '_ammo', '_inventory', '_bans', '_recap', '_rp',
-                      '_rpLines', '_rpSeen', '_feed'):
+                      '_rpLines', '_rpSeen', '_feed', '_mapOpen'):
                 if k in perf: perf[k] = drop_skipped(perf[k], skip)
             own_reads = drop_skipped(own_reads, skip)
         ring_reads = perf.pop('_rings', [])
@@ -1494,6 +1535,8 @@ def main():
         except Exception as e: perf['ammoError'] = f'{type(e).__name__}: {e}'[:200]
         try: pcs_inventory.attach(games, perf.pop('_inventory', []))       # what the player carried at each inventory open
         except Exception as e: perf['inventoryError'] = f'{type(e).__name__}: {e}'[:200]
+        try: screen_opens(games, perf.pop('_mapOpen', []))               # mapOpens, inventoryOpens
+        except Exception as e: perf['opensError'] = f'{type(e).__name__}: {e}'[:200]
         try: pcs_highlights.attach(games, feed_lines, own_reads, bar_reads, pcs_highlights.parse_rules(A.highlights))   # key plays
         except Exception as e: perf['highlightsError'] = f'{type(e).__name__}: {e}'[:200]
         for i, gm in enumerate(games):       # ring console reveals in the feed: the squad knew the next ring early

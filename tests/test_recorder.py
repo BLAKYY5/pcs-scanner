@@ -2413,6 +2413,62 @@ def test_minimap_track():
         else: os.environ["PCS_DATA_DIR"] = old
 
 
+def test_minimap_every_second():
+    """Minimap reads every second (coach, 19 Dec 2026: "a lot can happen in 3 seconds"): a fast run (the dropship's
+    free fall at the fastest move) read once a second is followed point by point, a read lost on the way (menu) leaves
+    a 2 s step that is still followed, and a whole-map search (kept transforms of the picture) gives exactly the
+    numbers of a search that makes them afresh."""
+    import numpy as np
+    from PIL import Image
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_minimap as M
+    assert M.EVERY == 1.0
+    pic = _mm_picture(seed=5)
+    d = TMP / "minimaps-rsx-1s"; d.mkdir(exist_ok=True)
+    Image.fromarray(pic).save(d / "mp_rr_district_mu1.png")
+    old = os.environ.get("PCS_MINIMAPS"); os.environ["PCS_MINIMAPS"] = str(d); M._REFS.clear()
+    try:
+        path = [(500.0 + i, 6000 - 1400 * i, -3000 + 300 * i, 56.5) for i in range(12) if i != 6]
+        reads = [(t, M.grab(_mm_frame(pic, M, "ED", x, y, z))) for t, x, y, z in path]
+        games = [{"tStart": 480.0, "tEndGame": 520.0, "map": "ED"}]
+        M.attach(games, reads)
+        tr = games[0]["minimapTrack"]
+        assert tr["every"] == 1.0 and tr["reads"] == 11 and len(tr["pts"]) == 11, tr
+        ref = M.load_ref("ED")
+        for (t, x, y, _z), p in zip(path, tr["pts"]):
+            fx, fy = ref.frac(x, y)
+            assert p[0] == t and abs(p[1] - 100 * fx) < 0.15 and abs(p[2] - 100 * fy) < 0.15, (t, p, 100 * fx, 100 * fy)
+        # the kept transforms: the same numbers as a fresh picture's first search, for every zoom
+        fresh = M.Ref("ED", Image.open(d / "mp_rr_district_mu1.png"))
+        p = M.Prepared(reads[3][1])
+        for u in M.LEVELS:
+            assert ref.match(p, u) == fresh.match(p, u) == fresh.match(p, u), u
+        assert all(fresh._spec[u] for u in M.LEVELS)
+    finally:
+        if old is None: os.environ.pop("PCS_MINIMAPS", None)
+        else: os.environ["PCS_MINIMAPS"] = old
+        M._REFS.clear()
+
+
+def test_screen_opens():
+    """Full map and inventory opens per game (coach, 19 Dec 2026: a map flashed for a moment must not be missed):
+    keyframes of one open are joined, a map seen on a single keyframe is an open of its own (t0 = t1), opens after the
+    game's end + 2 s or in the next game go there, skipped (Wildcard) games get nothing, and the inventory opens come
+    from the inventory reader's entries."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_scan
+    games = [{"tStart": 100.0, "tEndGame": 300.0, "inventory": [{"t": 150.0, "tEnd": 153.0}, {"t": 200.0, "tEnd": 200.0}]},
+             {"tStart": 400.0, "tEndGame": 500.0, "skipped": "wildcard"},
+             {"tStart": 600.0}]
+    seen = [120.0, 121.0, 122.0, 130.0, 131.4, 250.0, 301.0, 303.0, 420.0, 610.0, 611.0]
+    pcs_scan.screen_opens(games, seen)
+    assert games[0]["mapOpens"] == [[120.0, 122.0], [130.0, 131.4], [250.0, 250.0], [301.0, 301.0]], games[0]
+    assert games[0]["inventoryOpens"] == [[150.0, 153.0, "inventory"], [200.0, 200.0, "inventory"]]
+    assert "mapOpens" not in games[1] and "inventoryOpens" not in games[1]
+    assert games[2]["mapOpens"] == [[610.0, 611.0]] and games[2]["inventoryOpens"] == []
+    assert pcs_scan._spans([1.0, 2.0, 4.0]) == [[1.0, 2.0], [4.0, 4.0]]
+
+
 def test_sound_ring_moving():
     """The ring alarm (steady 374 + 533 Hz tones, pulsing) is found in noisy game sound, and matched to the rings
     read on screen; other tones and plain noise don't trigger it."""
