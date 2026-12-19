@@ -1054,8 +1054,8 @@ function drawTimeline() {
     `<button class="mk hl" data-t="${h.t0}" data-seek="${hlSeekT(h)}" style="left:${pct(h.t0)}" title="${fmtT(h.t0)} · ${esc(hlTitle(h))} · ${esc(hlSub(h))} · ${esc(t('Click: watch from {n} s before', {n: HL_LEAD}))}">★</button>`).join('');
   const lo = $('#laneO');
   if (lo) lo.innerHTML = '<span class="lane-label">' + t('Map · inventory open') + '</span>' + (RV.d.games || []).map(g =>
-    (g.mapOpens || []).map(([a, b]) => `<div class="open map" data-t="${a}" style="left:${pct(a)};width:${pct(openDur(a, b))}" title="${fmtT(a)} · ${esc(t('Map opened'))} · ${esc(openFor(a, b))}"></div>`).join('') +
-    (g.inventoryOpens || []).map(([a, b]) => `<div class="open inv" data-t="${a}" style="left:${pct(a)};width:${pct(openDur(a, b))}" title="${fmtT(a)} · ${esc(t('Inventory opened'))} · ${esc(openFor(a, b))}"></div>`).join('')).join('');
+    (g.mapOpens || []).map(([a, b, , src]) => `<div class="open map" data-t="${a}" style="left:${pct(a)};width:${pct(openDur(a, b))}" title="${fmtT(a)} · ${esc(t('Map opened'))} · ${esc(openFor(a, b, src))}"></div>`).join('') +
+    (g.inventoryOpens || []).map(([a, b, , src]) => `<div class="open inv" data-t="${a}" style="left:${pct(a)};width:${pct(openDur(a, b))}" title="${fmtT(a)} · ${esc(t('Inventory opened'))} · ${esc(openFor(a, b, src))}"></div>`).join('')).join('');
   const lc = $('#laneC');
   if (lc) lc.innerHTML = '<span class="lane-label">' + t('Your comms (text)') + '</span>' + commsOf(RV.d).map(c =>
     `<div class="tick comms" data-t="${c.start}" style="left:${pct(c.start)};width:${pct(Math.max(0.6, c.end - c.start))}" title="${fmtT(c.start)} · ${esc(c.text)}"></div>`).join('');
@@ -1075,12 +1075,16 @@ function opensOn(d) { return (d.games || []).some(g => (g.mapOpens || []).length
 function readsText(n) { return !n ? '' : n === 1 ? t('1 read') : t('{n} reads', {n}); }
 /* an open's length as the lane draws it and its title says it: first to last keyframe (0 = seen on one keyframe) */
 function openDur(a, b) { return Math.max(0, b - a); }
-function openFor(a, b) { return openDur(a, b) < 0.5 ? t('a moment (one keyframe)') : t('for {time}', {time: fmtT(openDur(a, b))}); }
+/* src 'flash' = added by the map flash pass (tools/map_flash_pass.py, every frame): first to last frame seen */
+function openFor(a, b, src) {
+  if (src === 'flash') return t('a flash, {ms} ms', {ms: Math.max(17, Math.round(openDur(a, b) * 1000))});
+  return openDur(a, b) < 0.5 ? t('a moment (one keyframe)') : t('for {time}', {time: fmtT(openDur(a, b))});
+}
 function opensList(g) {
   const L = [], opens = g.mapOpens || [];
   const inOpen = t0 => opens.find(([a, b]) => t0 >= a - 1 && t0 <= b + 1);
-  opens.forEach(([a, b]) => L.push({t: a, k: 'map', title: t('Map opened'), sub: openFor(a, b)}));
-  (g.inventoryOpens || []).forEach(([a, b]) => L.push({t: a, k: 'inv', title: t('Inventory opened'), sub: openFor(a, b)}));
+  opens.forEach(([a, b, , src]) => L.push({t: a, k: 'map', title: t('Map opened'), sub: openFor(a, b, src)}));
+  (g.inventoryOpens || []).forEach(([a, b, , src]) => L.push({t: a, k: 'inv', title: t('Inventory opened'), sub: openFor(a, b, src)}));
   (g.ring || []).forEach(r => {
     const n = r.round ? ' ' + r.round : '';
     if (r.kind === 'wait') {
