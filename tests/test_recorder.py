@@ -2498,11 +2498,15 @@ def test_map_flash_pass():
     assert g["mapOpens"] == [[120.0, 122.0], [130.2, 130.7, "map", "flash"], [150.0, 150.0]], g["mapOpens"]
     assert g["inventoryOpens"] == [[200.0, 203.0, "inventory"]]
     # a real video (CPU decoding): 2 s at 60 fps, keyframes at 0 and 1 s; the map's key-hint bar and M keycap show
-    # from 0.35 to 0.55 s only, between the keyframes
+    # from 0.35 to 0.55 s only, between the keyframes; from 1.2 to 1.4 s the same dark bar with a wider keycap (the
+    # inventory's "ESC Back", the spectate screen's "LSHIFT"): the scanner's gate passes it, the pass does not
     vid = TMP / f"flash-{_uniq()}.mp4"
     on = "enable='between(t,0.35,0.55)'"
+    esc = "enable='between(t,1.2,1.4)'"
     vf = (f"drawbox=x=0:y=1356:w=2560:h=80:color=black:t=fill:{on},"
-          f"drawbox=x=78:y=1372:w=44:h=50:color=white:t=fill:{on}")
+          f"drawbox=x=84:y=1372:w=30:h=50:color=white:t=fill:{on},"
+          f"drawbox=x=0:y=1356:w=2560:h=80:color=black:t=fill:{esc},"
+          f"drawbox=x=76:y=1372:w=60:h=50:color=white:t=fill:{esc}")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x808080:s=2560x1440:r=60:d=2",
                     "-vf", vf, "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-pix_fmt", "yuv420p", str(vid)],
                    check=True, stdin=subprocess.DEVNULL, creationflags=0x08000000 if os.name == "nt" else 0)
@@ -2511,6 +2515,12 @@ def test_map_flash_pass():
     m = fine[0]["map"]
     assert len(m) == 1 and abs(m[0][0] - 0.35) < 0.02 and abs(m[0][1] - 0.55) < 0.02, m
     assert fine[0]["inventory"] == [] and fine[0]["frames"] >= 115 and info["decoder"] == "CPU", (fine, info)
+    import numpy as np
+    import pcs_scan
+    a = np.zeros((1440, 2560, 3), np.uint8); a[1372:1422, 76:136] = 255
+    assert pcs_scan.MapReader.is_map(a) and F.wide_key(a) and not F.map_gate(a, False)
+    a[1372:1422, 114:136] = 0
+    assert F.map_gate(a, False) and not F.map_gate(a, True)      # the M keycap: a map, unless the inventory shows
     F.merge(scan, fine, info)
     assert scan["games"][0]["mapOpens"] == [m[0] + ["map", "flash"]]
 

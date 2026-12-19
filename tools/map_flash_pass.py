@@ -103,6 +103,20 @@ def band_frames(path, a, b, dec, every=1):
         raise RuntimeError(f'ffmpeg stopped (exit {rc}) in {a:.1f}..{b:.1f}: {tail}')
 
 
+def wide_key(a):
+    """MapReader.is_map's keycap test also passes on other screens with a key hint at the bottom left: the inventory
+    and menus ("ESC  Back") and the death / spectate screen ("LSHIFT  Show Player Banner"), seen on 6 Dec 21.31. The
+    map's "M" keycap ends at x ~114 at 1440p, with a dark gap before "Close Map"; those wider keycaps are lit there."""
+    return (HUD.minmax(a[1380:1415, 116:123])[1] > 150).mean() > 0.5
+
+
+def map_gate(a, inv=None):
+    """The full map is open: the scanner's gate, minus the inventory screen and the screens with a wider key hint."""
+    if not pcs_scan.MapReader.is_map(a): return False
+    if (pcs_inventory.is_open(a) if inv is None else inv): return False
+    return not wide_key(a)
+
+
 def runs(rows, join=JOIN, min_frames=MIN_FRAMES):
     """rows = [(t, flag)] in time order -> [[t0, t1]] (first and last frame seen open). Frames closer than `join` are
     one open; an open needs `min_frames` gate frames."""
@@ -154,7 +168,8 @@ def _game(path, a, b, dec, every, frames_too):
     rows_m, rows_i = [], []; tg = time.time(); gt = 0.0
     for t, img in band_frames(path, a, b, dec, every):
         t1 = time.time()
-        rows_m.append((t, pcs_scan.MapReader.is_map(img))); rows_i.append((t, pcs_inventory.is_open(img)))
+        inv = pcs_inventory.is_open(img)
+        rows_m.append((t, map_gate(img, inv))); rows_i.append((t, inv))
         gt += time.time() - t1
     out = {'window': [round(a, 2), round(b, 2)], 'map': runs(rows_m), 'inventory': runs(rows_i), 'frames': len(rows_m),
            'seconds': round(time.time() - tg, 1), 'gateSeconds': round(gt, 2)}

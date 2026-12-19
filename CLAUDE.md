@@ -1310,7 +1310,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   keyframes-only copies). Every frame of each game window (as `screen_opens`) decoded on the GPU (d3d11va, else cuda,
   frames kept on the GPU; only two bands, rows 1360..1432 and 218..254, cut, repacked as `HUD.sw_format` and piped as
   RGB; other sizes / black bars go the scan's whole-frame way), the scanner's own `MapReader.is_map` and
-  `pcs_inventory.is_open` on each. Opens = gate frames < 0.5 s apart, at least 2 frames. Writes `<rec>.flashes.json`
+  `pcs_inventory.is_open` on each; a map frame must also not be an inventory frame nor show a wider keycap than the
+  map's "M" (`wide_key`: x 116..122 lit at rows 1380..1415). **`is_map` alone also passes the inventory and menus
+  ("ESC Back") and the death / spectate screen ("LSHIFT Show Player Banner")**: on 6 Dec 21.31, 101 of the scan's 253
+  keyframe `mapOpens` (1.16.2) were such screens (the scan's ring / icon readers are not fooled: they need the map's
+  beacons). Opens = gate frames < 0.5 s apart, at least 2 frames. Writes `<rec>.flashes.json`
   (every open found, times only) and a copy of the scan with the missed opens ADDED (`mapOpens` += `[t0, t1, "map",
   "flash"]`, `inventoryOpens` += `[t0, t1, "inventory", "flash"]`; the scan's own entries never change; an open
   overlapping one the scan has is not added; a second run replaces only "flash" entries; top level `flashPass`). The
