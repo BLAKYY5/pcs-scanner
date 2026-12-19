@@ -3422,6 +3422,71 @@ def test_ring_ends_and_speed():
     assert [e['t'] for e in games[1]['ringCircles']] == [2500.0], games[1]
 
 
+def test_ring_ends_checked_by_radius():
+    """A ring end numbered one off (a ring phase the player never saw) is renumbered by its radius on that map, refused
+    when it fits no ring or when that ring is already read; maps without radii are left as numbered."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_ring
+    E = lambda k, r, reads=2: {'ring': k, 'cx': 50.0, 'cy': 50.0, 'r': r, 'reads': reads}
+    assert pcs_ring.ring_by_end_radius(14.76, 'SP') == 2 and pcs_ring.ring_by_end_radius(7.97, 'SP') == 3
+    assert pcs_ring.ring_by_end_radius(9.45, 'BM') == 3 and pcs_ring.ring_by_end_radius(30.88 * 1.07, 'ED') == 1
+    assert pcs_ring.ring_by_end_radius(25.17, 'SP') == 0 and pcs_ring.ring_by_end_radius(30.88 * 1.09, 'ED') == 0
+    assert pcs_ring.ring_by_end_radius(14.0, 'KC') is None and pcs_ring.ring_by_end_radius(14.0, None) is None
+    # 13 Dec 22.24 g1 (SP): "ring 2" 25.17 % fits no ring, "ring 3" 14.76 % is ring 2
+    ends, bad = pcs_ring.check_ring_ends([E(1, 30.3), E(2, 25.17), E(3, 14.76)], 'SP')
+    assert [(e['ring'], e['r'], e.get('renumberedFrom')) for e in ends] == [(1, 30.3, None), (2, 14.76, 3)], ends
+    assert [(b['ring'], b['r'], b['why']) for b in bad] == [(2, 25.17, 'noRing')], bad
+    # ED: "ring 3" with ring 2's radius while ring 2 is read too = refused; "ring 4" with ring 3's radius = ring 3
+    ends, bad = pcs_ring.check_ring_ends([E(2, 15.2), E(3, 15.16), E(4, 9.37)], 'ED')
+    assert [(e['ring'], e.get('renumberedFrom')) for e in ends] == [(2, None), (3, 4)], ends
+    assert [(b['ring'], b['why'], b['fits']) for b in bad] == [(3, 'duplicate', 2)], bad
+    # two entries moved to one ring: the one with more reads is kept
+    ends, bad = pcs_ring.check_ring_ends([E(3, 15.1, 1), E(4, 15.2, 5)], 'ED')
+    assert [(e['ring'], e['renumberedFrom']) for e in ends] == [(2, 4)] and bad[0]['ring'] == 3, (ends, bad)
+    L = [E(2, 25.0), E(3, 14.0)]
+    assert pcs_ring.check_ring_ends(L, 'KC') == (L, [])          # no radii for that map: as numbered
+    # through attach: the rounds are numbered one too high (round 1 read as 2), so ring 1's end is "ring 2" and
+    # ring 2's is "ring 3"; renumbered, and a misread in its own phase is refused (ringEndsRefused)
+    ring = [{'round': 2, 'kind': 'wait', 'endsAt': 175.0}, {'round': 2, 'kind': 'closing', 'endsAt': 440.0},
+            {'round': 3, 'kind': 'wait', 'endsAt': 565.0}, {'round': 4, 'kind': 'wait', 'endsAt': 900.0}]
+    c = lambda cx, cy, r: {'cx': cx, 'cy': cy, 'r': r}
+    reads = [(150.0, 'SP', {'cur': None, 'next': c(50.0, 50.0, 30.3)}),
+             (160.0, 'SP', {'cur': None, 'next': c(50.0, 50.0, 30.3)}),
+             (450.0, 'SP', {'cur': c(50.0, 50.0, 30.3), 'next': c(53.0, 49.0, 14.76)}),
+             (455.0, 'SP', {'cur': c(50.0, 50.0, 30.3), 'next': c(53.0, 49.0, 14.76)}),
+             (800.0, 'SP', {'cur': None, 'next': c(40.0, 40.0, 25.17)})]          # fits no ring on SP
+    games = [{'map': 'SP', 'tStart': 100.0, 'ring': ring}]
+    pcs_ring.attach(games, reads)
+    E = [(e['ring'], e['r'], e.get('renumberedFrom')) for e in games[0]['ringEnds']]
+    assert E == [(1, 30.3, 2), (2, 14.76, 3)], games[0]['ringEnds']
+    assert [(b['ring'], b['r'], b['why']) for b in games[0]['ringEndsRefused']] == [(4, 25.17, 'noRing')], games[0]
+
+
+def test_care_packages_use_revealed_rings():
+    """The care-package ring check uses ringReveals (ring console discs) for the rings ringEnds lacks, numbered by
+    radius on the map; a disc that fits no ring is not used; run again it replaces the earlier result."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_mapicons as I
+    P = lambda n, x, y: {'n': n, 'mapX': x, 'mapY': y}
+    g = {'map': 'SP', 'ringEnds': [{'ring': 1, 'cx': 50.0, 'cy': 50.0, 'r': 30.3}, {'ring': 2, 'cx': 40.0, 'cy': 50.0, 'r': 14.76}],
+         'carePackages': [P(1, 38.0, 50.0), P(2, 70.0, 50.0), P(3, 36.0, 51.0)]}
+    I.ring_check(g)
+    a, b, c = g['carePackages']
+    assert a['inRings'] == {'1': True, '2': True} and a['inNextRing'] and b['inNextRing'] is False, (a, b)
+    assert c['nextRing'] == 3 and 'inNextRing' not in c, c
+    assert g['carePackageRingCheck'] == {'checked': 2, 'inside': 1, 'checkedClosing': 3, 'insideClosing': 3}, g
+    g['ringReveals'] = [{'ring': 3, 'cx': 37.0, 'cy': 51.0, 'r': 7.97, 'reads': 2},
+                        {'ring': 2, 'cx': 10.0, 'cy': 10.0, 'r': 14.7, 'reads': 3},     # ring 2 is in ringEnds: not used
+                        {'ring': 4, 'cx': 37.0, 'cy': 51.0, 'r': 5.6, 'reads': 1}]      # fits no ring on SP: not used
+    I.ring_checks([g])
+    a, b, c = g['carePackages']
+    assert a['inRings'] == {'1': True, '2': True, '3': True} and b['inRings']['3'] is False, (a, b)
+    assert c['inNextRing'] and c['nextRingDist'] == round(((36 - 37) ** 2 + (51 - 51) ** 2) ** 0.5 / 7.97, 2), c
+    assert g['carePackageRingCheck'] == {'checked': 3, 'inside': 2, 'checkedClosing': 3, 'insideClosing': 3,
+                                         'fromReveals': [3]}, g['carePackageRingCheck']
+    assert 'carePackageRingCheck' not in I.ring_check({'carePackages': []})
+
+
 def _icons_frame(care=(), other=(), red=(), dark=(), seed=4):
     """A synthetic full-map frame with map icons (numbers only, no game picture): care packages (a light diamond outline
     around the helmet drawn from pcs_mapicons.CARE_SIGNS), other diamonds (another glyph), red octagons (strongholds that
