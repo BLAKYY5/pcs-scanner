@@ -2469,6 +2469,52 @@ def test_screen_opens():
     assert pcs_scan._spans([1.0, 2.0, 4.0]) == [[1.0, 2.0], [4.0, 4.0]]
 
 
+def test_map_flash_pass():
+    """Developer / server tool (tools/map_flash_pass.py, coach 19 Dec 2026): every frame through the scanner's own map
+    and inventory gates finds a map shown for a fraction of a second between two keyframes, and the opens the scan
+    missed are ADDED to it, marked "flash"; the scan's own entries never change, an overlapping open is not added
+    twice, a second run replaces only its own entries, a scan without the field gets none."""
+    import subprocess
+    root = Path(__file__).resolve().parent.parent
+    for p in (root / "scanner", root / "tools"):
+        if str(p) not in sys.path: sys.path.insert(0, str(p))
+    import map_flash_pass as F
+    # the open logic
+    rows = [(0.0, 0), (0.1, 1), (0.2, 1), (0.3, 0), (0.5, 1), (2.0, 1), (2.1, 0), (3.0, 1), (3.1, 1)]
+    assert F.runs(rows, join=0.5, min_frames=2) == [[0.1, 0.5], [3.0, 3.1]]     # 2.0 alone: one frame, not a look
+    games = [{"tStart": 100.0, "tEndGame": 300.0}, {"tStart": 400.0, "skipped": "wildcard"}, {"tStart": 600.0, "tEndGame": 700.0}]
+    assert F.windows(games) == [(100.0, 302.0), None, (600.0, 702.0)]
+    scan = {"games": [{"tStart": 100.0, "tEndGame": 300.0, "mapOpens": [[120.0, 122.0], [150.0, 150.0]],
+                       "inventoryOpens": [[200.0, 203.0, "inventory"]]},
+                      {"tStart": 400.0, "skipped": "wildcard"}]}
+    fine = {0: {"map": [[119.9, 122.3], [130.2, 130.6], [149.6, 150.1]], "inventory": [[201.0, 201.5], [250.0, 250.4]]}}
+    F.merge(scan, fine, {"decoder": "test"})
+    g = scan["games"][0]
+    assert g["mapOpens"] == [[120.0, 122.0], [130.2, 130.6, "map", "flash"], [150.0, 150.0]], g["mapOpens"]
+    assert g["inventoryOpens"] == [[200.0, 203.0, "inventory"], [250.0, 250.4, "inventory", "flash"]], g["inventoryOpens"]
+    assert "mapOpens" not in scan["games"][1]
+    assert scan["flashPass"]["added"] == {"map": 1, "inventory": 1} and scan["flashPass"]["v"] == F.V
+    F.merge(scan, {0: {"map": [[130.2, 130.7]], "inventory": []}}, {})      # again: only its own entries replaced
+    assert g["mapOpens"] == [[120.0, 122.0], [130.2, 130.7, "map", "flash"], [150.0, 150.0]], g["mapOpens"]
+    assert g["inventoryOpens"] == [[200.0, 203.0, "inventory"]]
+    # a real video (CPU decoding): 2 s at 60 fps, keyframes at 0 and 1 s; the map's key-hint bar and M keycap show
+    # from 0.35 to 0.55 s only, between the keyframes
+    vid = TMP / f"flash-{_uniq()}.mp4"
+    on = "enable='between(t,0.35,0.55)'"
+    vf = (f"drawbox=x=0:y=1356:w=2560:h=80:color=black:t=fill:{on},"
+          f"drawbox=x=78:y=1372:w=44:h=50:color=white:t=fill:{on}")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x808080:s=2560x1440:r=60:d=2",
+                    "-vf", vf, "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-pix_fmt", "yuv420p", str(vid)],
+                   check=True, stdin=subprocess.DEVNULL, creationflags=0x08000000 if os.name == "nt" else 0)
+    scan = {"games": [{"tStart": 0.0, "tEndGame": 1.9, "mapOpens": [], "inventoryOpens": []}]}
+    fine, info = F.run(str(vid), scan, want="cpu", quiet=True)
+    m = fine[0]["map"]
+    assert len(m) == 1 and abs(m[0][0] - 0.35) < 0.02 and abs(m[0][1] - 0.55) < 0.02, m
+    assert fine[0]["inventory"] == [] and fine[0]["frames"] >= 115 and info["decoder"] == "CPU", (fine, info)
+    F.merge(scan, fine, info)
+    assert scan["games"][0]["mapOpens"] == [m[0] + ["map", "flash"]]
+
+
 def test_sound_ring_moving():
     """The ring alarm (steady 374 + 533 Hz tones, pulsing) is found in noisy game sound, and matched to the rings
     read on screen; other tones and plain noise don't trigger it."""

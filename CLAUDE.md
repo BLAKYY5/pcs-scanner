@@ -1305,6 +1305,17 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   run unchanged. Cache folder: `--cache` or `PCS_REGION_CACHE` (the coach's: `D:\tools\pcs-test-exe\region-cache`).
   It is game footage: never in the repo. 16:9 recordings only. Caches built before 16 Nov 2026 cut the counters box
   at x = 1990, which hides the skull of ranked kills: OwnStats leaves those kills unread on them (real frames are fine).
+- **Map flash pass** (`tools/map_flash_pass.py "<rec>" --scan <rec>.scan.json --out DIR`, coach 19 Dec 2026: "Also do
+  the map flashes server pass"; for the team server PC, on full recordings that are on that PC: the hub only ever gets
+  keyframes-only copies). Every frame of each game window (as `screen_opens`) decoded on the GPU (d3d11va, else cuda,
+  frames kept on the GPU; only two bands, rows 1360..1432 and 218..254, cut, repacked as `HUD.sw_format` and piped as
+  RGB; other sizes / black bars go the scan's whole-frame way), the scanner's own `MapReader.is_map` and
+  `pcs_inventory.is_open` on each. Opens = gate frames < 0.5 s apart, at least 2 frames. Writes `<rec>.flashes.json`
+  (every open found, times only) and a copy of the scan with the missed opens ADDED (`mapOpens` += `[t0, t1, "map",
+  "flash"]`, `inventoryOpens` += `[t0, t1, "inventory", "flash"]`; the scan's own entries never change; an open
+  overlapping one the scan has is not added; a second run replaces only "flash" entries; top level `flashPass`). The
+  app and the hub read `[a, b]` of each entry, so the added opens show like the others. 16:9 only, scans 1.16.2+.
+  Numbers (6 Dec 21.31) in the PR.
 - **Synthetic 4:3 stretched video** (`tools/stretch43.py video <16:9 rec> <out.mp4>`): each keyframe rebuilt as a 4:3
   stretched player's recording shows its HUD (top band squashed to the top, bottom band to the bottom, middle centred,
   then down to 1440 x 1080 and up again), all-intra H.264 with the same times and the game audio. HUD readers only:
