@@ -1228,7 +1228,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   except the ring reads below.
 - **Map and inventory opens** (19 Dec 2026, coach: "sometimes players simply flash their map on screen for a very
   brief moment"): every keyframe (one a second) goes through the full map's cheap gate (`MapReader.is_map`, ~1 ms: dark
-  key-hint bar + M keycap / Close Map; also zoomed or half-open maps, which the map readers skip) and the inventory
+  key-hint bar + M keycap / Close Map; also zoomed or half-open maps, which the map readers skip), and for `mapOpens`
+  also positive map evidence (`MapReader.is_big_map`, 1.16.3: read as a map, or the map square's straight left / right
+  edges at x 603 / 1957, 4:3 stretched 648 / 1912, on >= 25 % of rows): the gate alone also passed the inventory, menus
+  ("ESC Back"), death and spectate screens, 40-50 % of 1.16.2's opens (dev 6 Dec 16.51: 184 gated keyframes, 71 maps
+  all kept, 113 other screens all dropped, by eye), and the inventory
   screen's (`pcs_inventory.is_open`, 0.4 ms). Per game (`screen_opens`): `mapOpens` = [[t0, t1]] (keyframes <= 1.5 s
   apart joined; t0 = t1 = seen on one keyframe) and `inventoryOpens` = [[t0, t1, "inventory"]] (the inventory reader's
   opens, 16:9 only; a death box screen is not told apart). A map open's first unzoomed keyframe always gets its ring
