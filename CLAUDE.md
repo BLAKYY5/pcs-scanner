@@ -1208,8 +1208,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   opens, 16:9 only; a death box screen is not told apart). A map open's first unzoomed keyframe always gets its ring
   circle and care package reads (`map_before`), also when the last ones were less than `RING_EVERY` / `ICONS_EVERY` ago
   (a map closed and opened again): on 6 Dec 21.31 15 more ring reads (83 -> 98, values within 0.07 % of the map, one
-  ring reveal seen 17 s earlier), ~2.3 s each on this PC. A map shown for less than a second between two keyframes is
-  not seen: that needs every frame decoded (see the PR's numbers). Both fields are in `GAME_FIELDS`; the review
+  ring reveal seen 17 s earlier), ~2.3 s each on the test PC (CPU decoding). A map shown for less than a second between two
+  keyframes is not seen: the same gates on every 3rd frame (20 Hz) of 2 games of 6 Dec 21.31 found 110 map opens (gate
+  runs < 0.5 s apart joined), 61 of them shorter than 1 s: the keyframes saw 38 of those and all 49 longer ones
+  (inventory: 57, 45 < 1 s, 24 seen, all 12 longer ones); every open in the scan was one of them. Catching the rest
+  needs every frame decoded: ~7x the keyframe pass's decoding even with the frames kept on the GPU. Both fields are in `GAME_FIELDS`; the review
   player's **Map · ring** tab (`opensHTML`) lists the opens, ring phases (countdown, closing start, closed), the rings
   read on the map (`ringCircles`, with the map open they came from), ring ends (`ringEnds`, at the first map read that
   showed them) and time outside the ring (`ringDamage`), apart from Events, the kill feed and the fights; the lane
