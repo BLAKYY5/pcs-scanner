@@ -3,22 +3,24 @@
 
 A developer / server tool for the team server PC (coach, 19 Dec 2026: "Also do the map flashes server pass"), not
 part of the app (not bundled in the exe). The player's scan reads one keyframe a second: a map flashed on screen for
-less than a second between two keyframes is not seen (2 games of 6 Dec: 38 of 61 sub-second map flashes seen). This
-pass decodes every frame of each game on the GPU and runs the scanner's own gates on it (`MapReader.is_map`,
-`pcs_inventory.is_open`), then adds the opens the scan does not have to a copy of the scan.
+less than a second between two keyframes is not seen. This pass decodes every frame of each game on the GPU and runs
+the scanner's own gates on it (`MapReader.is_map`, `pcs_inventory.is_open`; a map frame must also not be an inventory
+frame nor show a key hint wider than the map's "M": `map_gate`), then adds the opens the scan does not have to a copy
+of the scan.
 
   python tools/map_flash_pass.py "<recording>" --scan "<recording>.scan.json" --out <dir> [--every N] [--decoder X]
 
 It needs the full recording (the team hub only ever gets a keyframes-only copy: this runs on recordings that are on
-this PC). Writes, in --out (never next to the recording unless --out says so):
-  <name>.flashes.json   every open found per game (also the ones the scan had), decoder, frames, seconds: times only
-  <name>.scan.json      the scan with the missed opens ADDED (add-only: the scan's own entries are never changed):
-                        mapOpens += [t0, t1, "map", "flash"], inventoryOpens += [t0, t1, "inventory", "flash"]
-                        (element 3 = where the open came from), in time order; top level `flashPass` says how.
-                        Run again on its own output: only the entries marked "flash" are replaced.
+this PC). Writes, in --out (refused on E: outside the Training footage folder, and over the --scan file):
+  <name>.flashes.json     every open found per game (also the ones the scan had), decoder, frames, seconds: times only
+  <name>.flash.scan.json  the scan with the missed opens ADDED (add-only: the scan's own entries are never changed nor
+                          moved): mapOpens += [t0, t1, "map", "flash"], inventoryOpens += [t0, t1, "inventory",
+                          "flash"] (element 3 = where the open came from), each put in time order among the scan's
+                          own; top level `flashPass` says how. Run again on its own output: only the entries marked
+                          "flash" are replaced. Both files are written to a temporary name, then renamed.
 16:9 recordings only (the inventory gate is 16:9 only). Footage never leaves this PC: only times are written.
 """
-import os, sys, re, json, time, argparse, subprocess, threading, queue
+import os, sys, re, json, time, bisect, argparse, subprocess, threading, queue
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,6 +38,15 @@ MIN_FRAMES = 2      # frames in a row the gate must fire on (one frame of 60 = 1
 #   is_map    a[1362:1430:2, ::4], a[1375:1420, 40:320]            (dark key-hint bar, M keycap / Close Map)
 #   is_open   a[1368:1432:8, 260:2300:16], pcs_inventory.BOXES     (dark bottom, weapon card numbers 1 and 2)
 BANDS = ((1360, 1432), (218, 254))
+NO_WINDOW, BELOW_NORMAL = 0x08000000, 0x00004000
+FLAGS = (NO_WINDOW | BELOW_NORMAL) if os.name == 'nt' else 0      # ffmpeg below normal priority, no console window
+TRAINING = 'E:\\Training footage'      # the only folder on the coach's E: drive a tool may write in
+
+
+def _download_fmt(path):
+    """The pixel format a GPU frame comes down in: P010 for a 10-bit recording, else NV12."""
+    HUD.sw_format(path, ['-hwaccel', 'x'])           # fills HUD._SWFMT[path] with the stream's own pix_fmt (ffprobe)
+    return 'p010' if re.search(r'1[02]le$|p010', HUD._SWFMT.get(path, '')) else 'nv12'
 
 
 def _gpu_opts(path, want=None):
@@ -43,19 +54,23 @@ def _gpu_opts(path, want=None):
     want = 'cuda' | 'd3d11va' | 'cpu' | None (d3d11va when it works, else cuda, else the CPU)."""
     codec = pcs_scan._codec(path); nat = pcs_scan.NATIVE.get(codec, '')
     cv = ['-c:v', nat] if nat else []
+    down = f'hwdownload,format={_download_fmt(path)},'
+    tried = []
     cands = [want] if want else ['d3d11va', 'cuda', 'cpu']     # d3d11va: any GPU vendor, and faster here
     for c in cands:
         if c == 'cpu':
             return 'CPU', [], ''
         o = ['-hwaccel', c, '-hwaccel_output_format', {'d3d11va': 'd3d11'}.get(c, c)] + cv
         try:
-            r = subprocess.run(['ffmpeg', '-v', 'error'] + o + ['-t', '0.2', '-i', path, '-an', '-vf', 'hwdownload,format=nv12',
-                                '-f', 'null', '-'], stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
-                               creationflags=0x08000000 if os.name == 'nt' else 0)
+            r = subprocess.run(['ffmpeg', '-v', 'error'] + o + ['-t', '0.2', '-i', path, '-an', '-vf', down.rstrip(','),
+                                '-f', 'null', '-'], stdin=subprocess.DEVNULL, capture_output=True, timeout=60, creationflags=FLAGS)
             if r.returncode == 0:
-                return f'GPU {c}', o, 'hwdownload,format=nv12,'
-        except Exception:
-            pass
+                return f'GPU {c}', o, down
+            tried.append(f'{c}: {r.stderr.decode("utf-8", "replace").strip()[-160:]}')
+        except Exception as e:
+            tried.append(f'{c}: {type(e).__name__}')
+    if want != 'cpu':
+        print('  WARNING: no GPU decoding (' + '; '.join(tried) + '): decoding on the CPU, about 5x slower', flush=True)
     return 'CPU', [], ''
 
 
@@ -79,7 +94,7 @@ def band_frames(path, a, b, dec, every=1):
     cmd = ['ffmpeg', '-hide_banner', '-nostats', '-v', 'info'] + opts + ['-copyts', '-ss', f'{max(0.0, a):.3f}', '-t', f'{b - max(0.0, a):.3f}',
            '-i', path, '-an', '-fps_mode', 'passthrough', '-filter_complex', vf, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
     pr = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
-                          creationflags=0x08000000 if os.name == 'nt' else 0)
+                          creationflags=FLAGS)
     ts = queue.Queue(); tail = []
     def rd():
         for line in pr.stderr:
@@ -91,7 +106,9 @@ def band_frames(path, a, b, dec, every=1):
     try:
         while True:
             if not pcs_scan._read_full(pr.stdout, buf): ended = True; break
-            t = ts.get(timeout=30)
+            try: t = ts.get(timeout=30)
+            except queue.Empty:
+                raise RuntimeError(f'ffmpeg gave a frame without its time (showinfo) for 30 s in {a:.1f}..{b:.1f}: {tail}') from None
             s = np.frombuffer(buf, np.uint8).reshape(hbands, W, 3); r = 0
             for y0, y1 in BANDS:
                 full[y0:y1] = s[r:r + y1 - y0]; r += y1 - y0
@@ -106,7 +123,9 @@ def band_frames(path, a, b, dec, every=1):
 def wide_key(a):
     """MapReader.is_map's keycap test also passes on other screens with a key hint at the bottom left: the inventory
     and menus ("ESC  Back") and the death / spectate screen ("LSHIFT  Show Player Banner"), seen on 6 Dec 21.31. The
-    map's "M" keycap ends at x ~114 at 1440p, with a dark gap before "Close Map"; those wider keycaps are lit there."""
+    map's "M" keycap ends at x ~114 at 1440p, with a dark gap before "Close Map"; those wider keycaps are lit there.
+    In-sample rule: found while looking at 6 Dec 21.31 frames (held-out in the recap set), checked on 16.51 (dev).
+    To be replaced by the scanner's own map check once it leaves these screens out (branch map-check-not-menus)."""
     return (HUD.minmax(a[1380:1415, 116:123])[1] > 150).mean() > 0.5
 
 
@@ -148,7 +167,7 @@ def _overlaps(a, b, spans, tol=0.05):
 def merge(scan, fine, info):
     """Adds to `scan` (in place, and returns it) the fine opens the scan's own opens don't overlap.
     fine = {game index: {'map': [[t0, t1]], 'inventory': [[t0, t1]]}}. Entries marked SOURCE from an earlier pass are
-    replaced; every other entry stays exactly as it was."""
+    replaced; every other entry stays exactly as it was and where it was (new ones are inserted in time order)."""
     added = {'map': 0, 'inventory': 0}
     for gi, g in enumerate(scan.get('games') or []):
         for kind, field in (('map', 'mapOpens'), ('inventory', 'inventoryOpens')):
@@ -156,7 +175,10 @@ def merge(scan, fine, info):
             own = [e for e in g[field] if not (len(e) >= 4 and e[3] == SOURCE)]
             new = [[a, b, kind, SOURCE] for a, b in (fine.get(gi) or fine.get(str(gi)) or {}).get(kind, []) if not _overlaps(a, b, own)]
             added[kind] += len(new)
-            g[field] = sorted(own + new, key=lambda e: (e[0], e[1]))
+            out = list(own)
+            for e in new:            # after every entry starting at or before it: the scan's own entries never move
+                out.insert(bisect.bisect_right([(x[0], x[1]) for x in out], (e[0], e[1])), e)
+            g[field] = out
     scan['flashPass'] = dict(info, v=V, added=added)
     return scan
 
@@ -192,17 +214,52 @@ def run(path, scan, every=1, want=None, quiet=False, jobs=JOBS, frames_too=False
         if b > a: todo.append((gi, a, b))
     fine = {}
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max(1, jobs)) as ex:
+    ex = ThreadPoolExecutor(max(1, jobs))
+    try:
         futs = {gi: ex.submit(_game, path, a, b, dec, every, frames_too) for gi, a, b in todo}
         for gi, f in futs.items():
             fine[gi] = r = f.result()
             if not quiet:
                 print(f'  game {gi + 1}: {r["window"][1] - r["window"][0]:.0f} s, {r["frames"]} frames, map {len(r["map"])} / '
                       f'inventory {len(r["inventory"])} opens, {r["seconds"]:.0f} s', flush=True)
+    except BaseException:
+        ex.shutdown(wait=False, cancel_futures=True)      # a failure or Ctrl+C: the games not started yet are dropped
+        raise
+    ex.shutdown(wait=True)
     info = {'build': getattr(pcs_scan, 'VERSION', '?'), 'every': every, 'decoder': dec[0], 'jobs': jobs,
             'frames': sum(r['frames'] for r in fine.values()), 'seconds': round(time.time() - t_all, 1),
             'windowSeconds': round(sum(b - a for _gi, a, b in todo), 1), 'join': JOIN, 'minFrames': MIN_FRAMES}
     return fine, info
+
+
+def _norm(p):
+    return os.path.normcase(os.path.abspath(p))
+
+
+def out_paths(recording, scan_path, out):
+    """The two output files in --out. ValueError when one would land on the --scan file itself, or when --out is on
+    E: outside TRAINING (the coach's E: drive is read-only for tools but that folder)."""
+    o, tf = _norm(out), _norm(TRAINING)
+    if os.path.splitdrive(o)[0].upper() == 'E:' and not (o == tf or o.startswith(tf + os.sep)):
+        raise ValueError(f'--out on E: must be inside {TRAINING} (got {out})')
+    stem = os.path.splitext(os.path.basename(recording))[0]
+    paths = {'flashes': os.path.join(out, stem + '.flashes.json'), 'scan': os.path.join(out, stem + '.flash.scan.json')}
+    for p in paths.values():
+        same = _norm(p) == _norm(scan_path)
+        if not same and os.path.exists(p) and os.path.exists(scan_path):
+            try: same = os.path.samefile(p, scan_path)
+            except OSError: pass
+        if same:
+            raise ValueError(f'{p} is the --scan file itself: choose another --out')
+    return paths
+
+
+def write_json(path, data, **kw):
+    """Written to a temporary name next to it, then renamed over it in one step (never half a file)."""
+    tmp = path + '.part'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, **kw)
+    os.replace(tmp, path)
 
 
 def main():
@@ -213,19 +270,20 @@ def main():
     ap.add_argument('--jobs', type=int, default=JOBS, help='game windows decoded at once')
     ap.add_argument('--frames', action='store_true', help='also keep every gate frame time in .flashes.json (checks)')
     A = ap.parse_args()
-    scan = json.load(open(A.scan, encoding='utf-8'))
+    try: paths = out_paths(A.recording, A.scan, A.out)
+    except ValueError as e: sys.exit(str(e))
+    with open(A.scan, encoding='utf-8') as f:
+        scan = json.load(f)
     if str((scan.get('perf') or {}).get('layout', '16:9')) != '16:9':
         sys.exit('only 16:9 recordings are supported (the inventory gate is 16:9 only)')
     if not any('mapOpens' in g for g in scan.get('games') or []):
         sys.exit('this scan has no mapOpens (scanner 1.16.2 or newer needed): scan the recording again first')
     fine, info = run(A.recording, scan, A.every, A.decoder, jobs=A.jobs, frames_too=A.frames)
     os.makedirs(A.out, exist_ok=True)
-    name = os.path.splitext(os.path.basename(A.recording))[0]
-    json.dump({'v': V, 'recording': os.path.basename(A.recording), 'info': info,
-               'games': {str(k): v for k, v in fine.items()}}, open(os.path.join(A.out, name + '.flashes.json'), 'w'), indent=1)
+    write_json(paths['flashes'], {'v': V, 'recording': os.path.basename(A.recording), 'info': info,
+                                  'games': {str(k): v for k, v in fine.items()}}, indent=1)
     merge(scan, fine, info)
-    with open(os.path.join(A.out, name + '.scan.json'), 'w', encoding='utf-8') as f:
-        json.dump(scan, f, ensure_ascii=False)
+    write_json(paths['scan'], scan)
     print(f'added {scan["flashPass"]["added"]} opens; {info["frames"]} frames in {info["seconds"]:.0f} s', flush=True)
 
 

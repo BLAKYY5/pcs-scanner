@@ -1363,6 +1363,7 @@
  "Map opened": "Carte ouverte",
  "Inventory opened": "Inventaire ouvert",
  "a moment (one keyframe)": "un instant (une image clé)",
+ "a flash, {ms} ms": "un flash, {ms} ms",
  "Ring{n} countdown": "Compte à rebours du ring{n}",
  "Ring{n} closed": "Ring{n} fermé",
  "current ring": "ring actuel",

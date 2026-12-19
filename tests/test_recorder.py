@@ -2479,6 +2479,33 @@ def test_map_flash_pass():
     for p in (root / "scanner", root / "tools"):
         if str(p) not in sys.path: sys.path.insert(0, str(p))
     import map_flash_pass as F
+    import numpy as np
+    import pcs_scan
+    import pcs_hud
+    saved = (pcs_scan.DECODER, pcs_hud.DEC)
+    try:
+        _map_flash_pass_checks(F, np, pcs_scan, subprocess)
+    finally:
+        pcs_scan.DECODER, pcs_hud.DEC = saved          # run() sets the decoder: later tests pick their own
+
+
+def _map_flash_pass_checks(F, np, pcs_scan, subprocess):
+    # outputs: never over the --scan file, never on E: outside the Training footage folder; written in one step
+    d = TMP / f"fp-{_uniq()}"
+    d.mkdir()
+    sp = d / "rec.flash.scan.json"
+    sp.write_text("{}", encoding="utf-8")
+    for bad in ((str(d / "rec.mp4"), str(sp), str(d)), ("rec.mp4", "s.json", "E:\\other"), ("rec.mp4", "s.json", "e:/")):
+        try:
+            F.out_paths(*bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"not refused: {bad}")
+    ok = F.out_paths("x/rec.mp4", str(d / "rec.scan.json"), str(d))      # the scanner's own name is never written
+    assert ok["scan"].endswith("rec.flash.scan.json") and ok["flashes"].endswith("rec.flashes.json"), ok
+    F.out_paths("rec.mp4", "s.json", F.TRAINING + "\\passes")           # inside the Training footage folder: fine
+    F.write_json(ok["scan"], {"a": "é"})
+    assert json.loads(Path(ok["scan"]).read_text(encoding="utf-8")) == {"a": "é"} and not Path(ok["scan"] + ".part").exists()
     # the open logic
     rows = [(0.0, 0), (0.1, 1), (0.2, 1), (0.3, 0), (0.5, 1), (2.0, 1), (2.1, 0), (3.0, 1), (3.1, 1)]
     assert F.runs(rows, join=0.5, min_frames=2) == [[0.1, 0.5], [3.0, 3.1]]     # 2.0 alone: one frame, not a look
@@ -2515,14 +2542,33 @@ def test_map_flash_pass():
     m = fine[0]["map"]
     assert len(m) == 1 and abs(m[0][0] - 0.35) < 0.02 and abs(m[0][1] - 0.55) < 0.02, m
     assert fine[0]["inventory"] == [] and fine[0]["frames"] >= 115 and info["decoder"] == "CPU", (fine, info)
-    import numpy as np
-    import pcs_scan
     a = np.zeros((1440, 2560, 3), np.uint8); a[1372:1422, 76:136] = 255
     assert pcs_scan.MapReader.is_map(a) and F.wide_key(a) and not F.map_gate(a, False)
     a[1372:1422, 114:136] = 0
     assert F.map_gate(a, False) and not F.map_gate(a, True)      # the M keycap: a map, unless the inventory shows
     F.merge(scan, fine, info)
     assert scan["games"][0]["mapOpens"] == [m[0] + ["map", "flash"]]
+    # the scan's own entries keep their order and place, even out of order; new ones go in between
+    own = [[0.4, 0.4], [0.2, 0.3], [0.9, 0.9]]
+    scan = {"games": [{"tStart": 0.0, "mapOpens": [list(e) for e in own]}]}
+    F.merge(scan, {0: {"map": [[0.6, 0.7]]}}, {})
+    mo = scan["games"][0]["mapOpens"]
+    assert [e for e in mo if len(e) < 4] == own and [0.6, 0.7, "map", "flash"] in mo, mo
+    # the bands piped crop-first give the same RGB bytes as the scanner's own keyframes() (whole frame, scaled)
+    vid2 = TMP / f"bands-{_uniq()}.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=2560x1440:r=60:d=1",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-pix_fmt", "yuv420p", str(vid2)],
+                   check=True, stdin=subprocess.DEVNULL, creationflags=0x08000000 if os.name == "nt" else 0)
+    pcs_scan.DECODER = ("CPU", []); pcs_scan.HUD.DEC = []
+    kf = pcs_scan.keyframes(str(vid2)); bf = F.band_frames(str(vid2), 0.0, 0.5, ("CPU", [], ""))
+    try:
+        t_key, whole = next(kf)
+        t_band, bands = next(bf)
+        assert abs(t_key - t_band) < 0.001, (t_key, t_band)
+        for y0, y1 in F.BANDS:
+            assert np.array_equal(whole[y0:y1], bands[y0:y1]), (y0, y1)
+    finally:
+        kf.close(); bf.close()
 
 
 def test_sound_ring_moving():
