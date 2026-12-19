@@ -3450,12 +3450,18 @@ def test_ring_ends_checked_by_radius():
     assert [(e['ring'], e['renumberedFrom']) for e in ends] == [(2, 4)] and bad[0]['ring'] == 3, (ends, bad)
     L = [E(2, 25.0), E(3, 14.0)]
     assert pcs_ring.check_ring_ends(L, 'KC') == (L, [])          # no radii for that map: as numbered
-    # an estimated slot is never refused against: SP / BM "ring 4" kept as numbered whatever its radius
-    L = [E(1, 30.3), E(4, 3.0), E(4, 7.97)]
-    assert pcs_ring.check_ring_ends(L, 'SP') == (L, []) and pcs_ring.check_ring_ends([E(4, 2.0)], 'BM') == ([E(4, 2.0)], [])
-    # rings 5 and later (past the table): unchecked, as before
-    L = [E(3, 9.4), E(5, 2.4), E(6, 4.79)]
-    assert pcs_ring.check_ring_ends(L, 'ED') == (L, [])
+    # an estimated slot is never refused against: SP / BM "ring 4" fitting no ring kept as numbered; with ring 3's
+    # radius it is ring 3 (one off like any other end)
+    ends, bad = pcs_ring.check_ring_ends([E(1, 30.3), E(4, 3.0)], 'SP')
+    assert ends == [E(1, 30.3), E(4, 3.0)] and bad == [] and pcs_ring.check_ring_ends([E(4, 2.0)], 'BM') == ([E(4, 2.0)], [])
+    ends, bad = pcs_ring.check_ring_ends([E(1, 30.3), E(4, 7.97)], 'SP')
+    assert [(e['ring'], e['r'], e.get('renumberedFrom')) for e in ends] == [(1, 30.3, None), (3, 7.97, 4)] and bad == [], ends
+    ends, bad = pcs_ring.check_ring_ends([E(3, 7.97), E(4, 7.9)], 'SP')          # ring 3 already read: duplicate
+    assert [e['ring'] for e in ends] == [3] and [(b['ring'], b['why'], b['fits']) for b in bad] == [(4, 'duplicate', 3)], bad
+    # rings 5 and later (past the table): kept as numbered when they fit no ring; with ring 4's radius they are ring 4
+    ends, bad = pcs_ring.check_ring_ends([E(3, 9.4), E(5, 2.4), E(6, 4.79)], 'ED')
+    assert [(e['ring'], e['r'], e.get('renumberedFrom')) for e in ends] == [(3, 9.4, None), (4, 4.79, 6), (5, 2.4, None)], ends
+    assert bad == [], bad
     # through attach: the rounds are numbered one too high (round 1 read as 2), so ring 1's end is "ring 2" and
     # ring 2's is "ring 3": renumbered; "ring 4" on SP is an estimated slot: kept as numbered. The 'ends' speed would
     # pair the renumbered ends with round 2's countdowns (440 - 175 = 265 s, really ring 1's): none

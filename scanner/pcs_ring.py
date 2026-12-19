@@ -383,15 +383,16 @@ def check_ring_ends(ends, mp):
     """Ring ends numbered by the ring phase on screen are one off when a phase was missed: checks each one's radius
     against the map's ring radii (RING_END_R). Renumbered when it fits another ring (renumberedFrom: the old number;
     refused when that ring is already there), refused when it fits no ring. -> (ends, refused [{ring, r, cx, cy,
-    why: 'noRing' | 'duplicate', fits?}]). Unchecked, kept as numbered: maps without a table, ends numbered with an
-    estimated ring (ring 4 on SP / BM) or past the table (ring 5 and later)."""
+    why: 'noRing' | 'duplicate', fits?}]). Maps without a table: unchanged. An end numbered with an estimated ring
+    (ring 4 on SP / BM) or past the table (ring 5 and later) is renumbered (or refused as a duplicate) when it fits a
+    ring read for real, and kept as numbered when it fits none (never refused against an estimate)."""
     if mp not in RING_END_R: return ends, []
     ok, moved, refused = [], [], []
     for e in ends:
-        if not ring_end_checked(e['ring'], mp): ok.append(e); continue
         k = ring_by_end_radius(e['r'], mp)
         if k == e['ring']: ok.append(e)
         elif k: moved.append((k, e))
+        elif not ring_end_checked(e['ring'], mp): ok.append(e)
         else: refused.append({'ring': e['ring'], 'r': e['r'], 'cx': e['cx'], 'cy': e['cy'], 'why': 'noRing'})
     have = {e['ring'] for e in ok}
     for k, e in sorted(moved, key=lambda x: -x[1].get('reads', 0)):

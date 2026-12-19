@@ -956,8 +956,9 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   (`RING_END_R`, map %, rings 1-4 per map from our scans), within `RING_END_TOL` (8 %). A missed ring phase numbers
   an end one off ("ring 3" with ring 2's radius): renumbered (`renumberedFrom`), or refused when it fits no ring or
   that ring is already read (`games[].ringEndsRefused` [{ring, r, cx, cy, why: noRing | duplicate, fits?}]).
-  Left as numbered, unchecked: KC / OL / unknown maps (no table), ring 4 on SP / BM (`RING_END_ESTIMATED`: 0.51 x
-  ring 3, not read yet; never matched or refused against until real reads replace it), rings 5 and later.
+  KC / OL / unknown maps (no table): unchanged. Ring 4 on SP / BM (`RING_END_ESTIMATED`: 0.51 x ring 3, not read
+  yet) is never matched or refused against; an end numbered 4 there, or 5 and later anywhere, is renumbered when it
+  fits a ring read for real ("ring 4" with ring 3's radius) and kept as numbered when it fits none.
   Only `ringEnds` is renumbered: `ringCircles[].stage`, the `games[].ring` rounds and care-package `n` stay numbered
   by the ring phases on screen. So when the rounds are one off, a package's `n` (and so its `nextRing`, which is
   ring 2 for packages 1-2 and ring n for 3-4) can be one off too, while it is checked against the true-numbered
