@@ -9150,6 +9150,225 @@ def test_obs_start_failure_closes_obs():
         obsmod.newest_log, obsmod.log_size, obsmod.read_log, obsmod.close, runtime.time.sleep = saved
 
 
+def _scanned_recordings(folder: Path, n: int, age_days: float = 0) -> dict:
+    """n scanned recordings (video + results folder), oldest first, waiting for their results upload."""
+    folder.mkdir(parents=True, exist_ok=True)
+    idx = {}
+    for i in range(n):
+        v = make_file(folder, f"Apex Legends_r{i}.mp4", 10)
+        scan = v.with_suffix(".scan")
+        scan.mkdir()
+        (scan / f"{v.stem}.scan.json").write_text("{}")
+        idx[f"r{i}"] = retention.Entry(path=str(v), started=time.time() - age_days * 86400 - (n - i) * 3600,
+                                       status="scanned")
+    return idx
+
+
+class AnswerHub(FakeHub):
+    """`answer(stem)` -> None (taken) or an exception the real Sender raises; every try is kept in `tries`."""
+
+    def __init__(self, answer):
+        super().__init__()
+        self.answer, self.tries = answer, []
+
+    def upload(self, files):
+        stem = files[0].parent.stem
+        self.tries.append(stem)
+        ex = self.answer(stem)
+        if ex is not None:
+            raise ex
+        self.uploads.append(stem)
+        return ["the team hub"]
+
+
+def _upload_recorder(hub, idx, clock, url="http://hub.test:8420"):
+    retention.INDEX_FILE.unlink(missing_ok=True)
+    s = settings.load()
+    s.folder, s.hub_url = str(Path(next(iter(idx.values())).path).parent), url
+    ui = FakeUI()
+    ui.lines = []
+    ui.activity = ui.lines.append
+    r = Recorder(s, FakeOBS(s.folder_path), hub, ui, fake_scan, is_apex_running=lambda: False,
+                 clock=lambda: clock["t"])
+    r.upload_in_thread = False
+    r.idx, r.sent = idx, {}
+    return r, s, ui
+
+
+def _too_large(stem):
+    from pcs_recorder import hub as hubmod, runtime
+    e = hubmod.HubError(f"the team hub answered 413: {stem}.mic.m4a (207 MB) is larger than the hub's limit of "
+                        "200 MB for one file of this kind.", "http", 413, code="too_large")
+    return runtime.NotTaken(str(e), e)
+
+
+def test_upload_refused_recording_never_blocks_the_others():
+    """19 Dec 2026: the hub refused one recording's 207 MB mic track (413) and the app stopped there, every minute,
+    so the recordings after it were never sent. Now a lasting refusal marks that recording `refused` (with its
+    reason) and the next ones go; it is tried again after 6 h, or at once with another hub address."""
+    clock = {"t": 1000.0}
+    refuse = {"Apex Legends_r0"}
+    hub = AnswerHub(lambda stem: _too_large(stem) if stem in refuse else None)
+    idx = _scanned_recordings(TMP / f"refused-{_uniq()}", 3)
+    r, s, ui = _upload_recorder(hub, idx, clock)
+    r._retry_uploads()
+    assert hub.tries == ["Apex Legends_r0", "Apex Legends_r1", "Apex Legends_r2"], hub.tries
+    assert hub.uploads == ["Apex Legends_r1", "Apex Legends_r2"]
+    assert r.idx["r0"].status == "scanned" and r.idx["r1"].status == r.idx["r2"].status == "uploaded"
+    st = r.sent["r0"]
+    assert st["hub"] == "refused" and st["why"] == "Too big for the hub" and st["status"] == 413, st
+    assert st["code"] == "too_large" and st["url"] == s.hub_url and "207 MB" in st["detail"]
+    assert r.hub_state("r0") == {"hub": "refused", "why": "Too big for the hub"}
+    assert "207 MB" in r.idx["r0"].note and r.upload_fails == 0 and r.next_upload == 0
+    assert len(ui.lines) == 1 and "refused" in ui.lines[0] and "other recordings are sent" in ui.lines[0], ui.lines
+    assert not any(n[2] for n in ui.notes)                       # no sticky corner message for it
+    # not asked again within 6 h, even when other rounds run
+    hub.tries.clear()
+    clock["t"] += 3600
+    r._retry_uploads()
+    assert hub.tries == []
+    clock["t"] += r.REFUSED_WAIT_S
+    r._retry_uploads()
+    assert hub.tries == ["Apex Legends_r0"] and r.sent["r0"]["hub"] == "refused" and len(ui.lines) == 1
+    # another hub address: at once
+    hub.tries.clear()
+    s.hub_url = "http://hub-new.test:8420"
+    r._retry_uploads()
+    assert hub.tries == ["Apex Legends_r0"] and r.sent["r0"]["url"] == s.hub_url
+    # the hub takes it later (its limit raised): sent, refused no more
+    refuse.clear()
+    s.hub_url = "http://hub.test:8420"
+    r._retry_uploads()
+    assert r.idx["r0"].status == "uploaded" and r.sent["r0"]["hub"] != "refused"
+    # the web list knows the state
+    js = (Path(__file__).resolve().parent.parent / "app" / "web" / "app.js").read_text(encoding="utf-8")
+    assert "h.hub === 'refused'" in js and "t('Refused by hub')" in js
+    for lang in ("en", "fr"):
+        table = json.loads((Path(__file__).resolve().parent.parent / "app" / "web" / "i18n" / f"{lang}.json")
+                           .read_text(encoding="utf-8"))
+        assert table.get("Refused by hub") and table.get("Too big for the hub"), lang
+
+
+def test_upload_other_errors_still_wait_and_back_off():
+    """Not a lasting no (hub not reachable, 401, 429, a lost upload): the round stops there as before, and the next
+    try follows HUB_BACKOFF: 1, 2, 4, 8, then every 15 min (it was every minute forever). Another hub address = at
+    once; Apex starting during a part = 1 min, not counted as a failure."""
+    from pcs_recorder import hub as hubmod, runtime
+    clock = {"t": 0.0}
+    state = {"ex": ConnectionError("the team hub didn't answer")}
+    hub = AnswerHub(lambda stem: state["ex"])
+    r, s, ui = _upload_recorder(hub, _scanned_recordings(TMP / f"backoff-{_uniq()}", 2), clock)
+    gaps = []
+    for _ in range(7):
+        clock["t"] = r.next_upload
+        n = len(hub.tries)
+        r._retry_uploads()
+        assert len(hub.tries) == n + 1, hub.tries                 # stops at the first: the next would fail the same
+        gaps.append(r.next_upload - clock["t"])
+        clock["t"] = r.next_upload - 1
+        r._retry_uploads()
+        assert len(hub.tries) == n + 1                            # not before its time
+    assert gaps == [60, 120, 240, 480, 900, 900, 900], gaps
+    assert r.HUB_BACKOFF == (60, 120, 240, 480, 900)
+    s.hub_url = "http://hub-other.test:8420"                      # another address: now
+    n = len(hub.tries)
+    r._retry_uploads()
+    assert len(hub.tries) == n + 1 and r.upload_fails == 1
+    # transient hub answers are not refusals
+    for e in (hubmod.HubError("refused", "refused", 401), hubmod.HubError("wait", "wait", 429),
+              hubmod.HubError("lost", "http", 404, code="restart"), hubmod.HubError("x", "http", 400, code="bad_checksum"),
+              hubmod.HubError("busy", "http", 429, code="too_many_uploads"), hubmod.HubError("down", "http", 502),
+              hubmod.HubError("x", "network", reach="down"), hubmod.HubError("paused", "paused")):
+        assert not hubmod.lasting(e) and not hubmod.lasting(runtime.NotTaken(str(e), e)), (e.kind, e.status, e.code)
+    for e in (hubmod.HubError("big", "http", 413), hubmod.HubError("big", "http", 400, code="too_large"),
+              hubmod.HubError("no", "http", 403, code="forbidden"), hubmod.HubError("no", "http", 400, code="bad_request")):
+        assert hubmod.lasting(runtime.NotTaken(str(e), e)), (e.status, e.code)
+    assert hubmod.reason(hubmod.HubError("big", "http", 413)) == "Too big for the hub"
+    # Apex starting during a part: 1 min, the count stays
+    fails = r.upload_fails
+    state["ex"] = runtime.NotTaken(hubmod.PAUSED, hubmod.HubError(hubmod.PAUSED, "paused"))
+    clock["t"] = r.next_upload
+    r._retry_uploads()
+    assert r.next_upload == clock["t"] + 60 and r.upload_fails == fails
+    # it works: the count starts again
+    state["ex"] = None
+    clock["t"] = r.next_upload
+    r._retry_uploads()
+    assert r.upload_fails == 0 and all(e.status == "uploaded" for e in r.idx.values())
+    assert sum("refused" in x for x in ui.lines) == 0
+
+
+def test_one_shot_never_over_90_mb():
+    """A hub without uploads in parts (before 0.6): a file over ONESHOT_MAX is never sent in one request (Cloudflare
+    refuses bodies over 100 MB): a lasting 413 instead. Small files that add up to more go in several requests, the
+    .json results first and together."""
+    from pcs_recorder import hub as hubmod
+    saved = hubmod.ONESHOT_MAX, hubmod.PART_FILE, hubmod.send_in_parts, hubmod._one_shot
+    sent = []
+    try:
+        hubmod.ONESHOT_MAX, hubmod.PART_FILE = 1000, 500
+        hubmod.send_in_parts = lambda *a, **k: None               # the hub has no /api/uploads
+        hubmod._one_shot = lambda url, files, player: (sent.append([f.name for f in files]), {"scan_ids": [1]})[1]
+        folder = TMP / f"oneshot-{_uniq()}"
+        folder.mkdir()
+        big = make_file(folder, "rec.mic.m4a", 1500)
+        scan, feed = make_file(folder, "rec.scan.json", 300), make_file(folder, "rec.feed.json", 300)
+        try:
+            hubmod.upload("http://hub.test:8420", [scan, feed, big])
+            raise AssertionError("sent")
+        except hubmod.HubError as e:
+            assert e.status == 413 and e.code == "too_large" and hubmod.lasting(e) and "rec.mic.m4a" in str(e), e
+        assert sent == []                                          # nothing sent at all for that recording
+        track = make_file(folder, "rec2.mic.m4a", 450)
+        answer = hubmod.upload("http://hub.test:8420", [track, scan, feed])
+        assert sent == [["rec.scan.json", "rec.feed.json"], ["rec2.mic.m4a"]] or \
+            sent == [["rec.feed.json", "rec.scan.json"], ["rec2.mic.m4a"]], sent
+        assert all(sum((folder / n).stat().st_size for n in b) <= 1000 for b in sent)
+        assert answer["scan_ids"] == [1, 1]
+    finally:
+        hubmod.ONESHOT_MAX, hubmod.PART_FILE, hubmod.send_in_parts, hubmod._one_shot = saved
+
+
+def test_retention_keeps_recordings_waiting_for_results():
+    """A recording whose results still wait for the team hub (scanned, not taken; or refused for now) is never
+    removed by the keep_days rule: kept, with one Activity line. The size cap still applies; with no hub address the
+    rule is as before."""
+    folder = TMP / f"keepwait-{_uniq()}"
+    idx = _scanned_recordings(folder, 2, age_days=30)
+    old_sent = make_file(folder, "Apex Legends_sent.mp4", 10)
+    idx["sent"] = retention.Entry(path=str(old_sent), started=time.time() - 31 * 86400, status="uploaded")
+    removed = retention.enforce(dict(idx), keep_days=7, max_gb=100, keep={"r0", "r1"}, delete=_test_recycle)
+    assert [n for n, _ in removed] == ["Apex Legends_sent.mp4"], removed
+    old_sent = make_file(folder, "Apex Legends_sent.mp4", 10)
+    clock = {"t": time.time()}
+    r, s, ui = _upload_recorder(FakeHub(), idx, clock)
+    s.keep_days = 7
+    r.sent = {"r1": {"hub": "refused", "why": "Too big for the hub", "at": 0, "url": s.hub_url}}
+    r.idx["r1"].status = "scanned"
+    r.recycle = _test_recycle
+    assert r.results_waiting() == {"r0", "r1"}
+    removed = r.cleanup()
+    assert [n for n, _ in removed] == ["Apex Legends_sent.mp4"] and set(r.idx) == {"r0", "r1"}, removed
+    assert all(Path(e.path).exists() for e in r.idx.values())
+    assert len(ui.lines) == 1 and ui.lines[0].startswith("2 recording(s) older than 7 days kept"), ui.lines
+    r.cleanup()
+    assert len(ui.lines) == 1                                      # told once, not at every clean-up
+    # the size cap still applies to them
+    s.max_gb = 0.0
+    r.cleanup()
+    assert r.idx == {}
+    # no hub address: nothing waits for a hub, keep_days as before
+    idx2 = _scanned_recordings(TMP / f"keepwait-nohub-{_uniq()}", 1, age_days=30)
+    r2, s2, ui2 = _upload_recorder(FakeHub(), idx2, clock, url="")
+    s2.keep_days, s2.max_gb = 7, 100
+    r2.recycle = _test_recycle
+    assert r2.results_waiting() == set() and [n for n, _ in r2.cleanup()] == ["Apex Legends_r0.mp4"]
+    for lang in ("en", "fr"):
+        table = json.loads((Path(__file__).resolve().parent.parent / "app" / "web" / "i18n" / f"{lang}.json")
+                           .read_text(encoding="utf-8"))
+        assert table.get("{n} recording(s) older than {days} days kept: their results are not on the team hub yet.")
+
+
 def run_all(tests):
     """Run every test, even after a failure, and list the failures at the end. -> exit code (1 if any failed)."""
     import traceback

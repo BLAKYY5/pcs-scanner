@@ -5020,6 +5020,7 @@ class BackupHub:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import threading
         self.zips, self.fail, self.lie, self.calls = {}, 0, 0, []
+        self.fail_code, self.ping_ok = "x", False      # the error code with `fail`; /api/ping answered without a key
         hub = self
 
         class H(BaseHTTPRequestHandler):
@@ -5037,6 +5038,8 @@ class BackupHub:
 
             def _go(self):
                 hub.calls.append((self.command, self.path))
+                if hub.ping_ok and self.path == "/api/ping":
+                    return self._json(200, {"ok": True, "version": "0.7.0"})
                 auth = self.headers.get("Authorization", "")
                 role = {"Bearer " + GOOD_KEY: "coach", "Bearer " + PLAYER_KEY: "player"}.get(auth)
                 if not role:
@@ -5047,7 +5050,7 @@ class BackupHub:
                     if role != "coach":
                         return self._json(403, {"error": "coach_only"})
                     if hub.fail:
-                        return self._json(hub.fail, {"error": "x"})
+                        return self._json(hub.fail, {"error": hub.fail_code})
                     q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     days = sorted(hub.zips, reverse=True)
                     if q.get("date"):
@@ -7228,6 +7231,52 @@ def test_review_list_follow_pauses_and_highlight_lead():
     assert "clipOpenRange(h.t0 - HL_BEFORE, h.t1 + HL_AFTER)" in js  # Clip it unchanged
     for lang in ("en", "fr"):
         assert _i18n_tables()[lang].get("Click: watch from {n} s before"), lang
+
+
+def test_hub_backup_public_address():
+    """19 Dec 2026: the backup route is an admin route, refused on the hub's public address with 403 admin_local_only
+    whatever the key. That refusal says so ("works only on the hub's home or Tailscale address"), never "this key
+    isn't the coach's", and the coach role stays. With the public hub address and the hub on this PC (its local
+    address answers /api/ping), the copy uses the local address."""
+    hubbackup, hub, fake, b, hb, srv, clock, target = _backup_setup()
+    real_sd, real_local, real_public = hubbackup.system_drive, hubbackup.LOCAL_HUB, hubbackup.PUBLIC_HOSTS
+    hubbackup.system_drive = lambda: "Q:"
+    try:
+        assert hb.role() == "coach"
+        hb.set(str(target), 14)
+        fake.fail, fake.fail_code = 403, "admin_local_only"
+        res = hb.copy_once()
+        assert not res["ok"] and res["error"] == hubbackup.LOCAL_ONLY, res
+        assert "coach" not in res["error"] and hb._role is not None and hb.role(ask=False) == "coach"
+        hb._record(res, "daily")
+        assert hb.public() is not None                       # still the coach: the Settings block stays
+        # a real "not the coach" refusal keeps its message
+        fake.fail_code = "coach_only"
+        res = hb.copy_once()
+        assert res["error"] == "this key isn't the coach's", res
+        # the public address with the hub on this PC: the local address is used, nothing goes to the public one
+        assert hb.role() == "coach"
+        fake.fail, fake.zips, fake.ping_ok = 0, {"20261118": _zip_bytes("local")}, True
+        hubbackup.LOCAL_HUB = fake.url
+        hubbackup.PUBLIC_HOSTS = ("hub.example.test",)
+        assert hb.source("https://hub.example.test") == fake.url
+        assert hb.source(fake.url) == fake.url and hb.source("http://100.74.1.2:8420") == "http://100.74.1.2:8420"
+        hb.hub_url = lambda: "https://hub.example.test"
+        fake.calls.clear()
+        res = hb.copy_once()
+        assert res["ok"] and (target / "pcs-hub-20261118.zip").read_bytes() == fake.zips["20261118"], res
+        assert fake.calls[0] == ("GET", "/api/ping") and ("HEAD", "/api/backup/latest") in fake.calls
+        # no hub on this PC: the address as set
+        fake.ping_ok = False
+        assert hb.source("https://hub.example.test") == "https://hub.example.test"
+        hubbackup.LOCAL_HUB = "http://127.0.0.1:9"                # nothing listens there
+        assert hb.source("https://hub.example.test") == "https://hub.example.test"
+        assert hubbackup.PUBLIC_HOSTS == ("hub.example.test",) and "hub.godspot.cc" in real_public
+        for lang in ("en", "fr"):
+            assert _i18n_tables()[lang].get(hubbackup.LOCAL_ONLY), lang
+    finally:
+        hubbackup.system_drive, hubbackup.LOCAL_HUB, hubbackup.PUBLIC_HOSTS = real_sd, real_local, real_public
+        _backup_done(srv, fake)
 
 
 if __name__ == "__main__":

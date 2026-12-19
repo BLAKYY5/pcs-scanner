@@ -164,12 +164,15 @@ def size_of(entry: Entry) -> int:
 
 def enforce(idx: dict[str, Entry], keep_days: int, max_gb: float, protect: set[str] | None = None,
             now: float | None = None, nogame_keep_h: float = 24,
-            delete: Callable[[str], None] | None = None) -> list[tuple[str, str]]:
+            delete: Callable[[str], None] | None = None, keep: set[str] | None = None) -> list[tuple[str, str]]:
     """Remove what the rules say. Returns [(file name, reason)] for what was removed.
+    `keep`: recordings the keep_days rule leaves alone (results still waiting for the team hub); the other rules
+    (no game, size cap) still apply to them.
     `delete` takes one path (file or folder) and raises OSError when it didn't happen; None = to_recycle_bin
     (looked up at call time, so tests can swap it and leave the real Recycle Bin alone)."""
     now = now or time.time()
     protect = protect or set()
+    keep = keep or set()
     delete = delete or to_recycle_bin
     removed: list[tuple[str, str]] = []
 
@@ -193,7 +196,8 @@ def enforce(idx: dict[str, Entry], keep_days: int, max_gb: float, protect: set[s
 
     for k in sorted(idx, key=lambda k: idx[k].started):
         e = idx[k]
-        if k not in protect and e.status not in ("recording", "scanning", "waiting") and now - e.started > keep_days * 86400:
+        if (k not in protect and k not in keep and e.status not in ("recording", "scanning", "waiting")
+                and now - e.started > keep_days * 86400):
             drop(k, f"older than {keep_days} days")
 
     # recordings without any game: kept a short while (in case), then deleted

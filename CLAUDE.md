@@ -470,6 +470,17 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.0 is
   that reached only Drive (older versions) stay "Not on hub yet" and are sent to the hub on their own (`Recorder._retry_hub`: not
   while Apex runs; key refused = wait for a new key or address; 429 = Retry-After; network or hub errors = 1, 2, 4,
   8, then every 15 min). Recordings sent before `sent.json` existed: hub retried only if recorded in the last 3 days.
+  **Refused uploads** (19 Dec 2026: a 3.5 h session's 207 MB mic track got 413 from the hub, whose scan limit was
+  200 MB, and `_retry_uploads` stopped at it every minute, so later recordings were never sent): a lasting no
+  (`hub.lasting`: 413 / `too_large`, other 4xx except 401, 408, 429 and the "send again" codes `AGAIN_CODES`) marks
+  that recording `refused` in `sent.json` (`why`, `detail`, `at`, `url`, `status`, `code`; the list shows "Refused by
+  hub"), one Activity line per reason, and the round goes on to the next recording. Tried again after
+  `REFUSED_WAIT_S` (6 h) or at once with another hub address. Other failures stop the round as before, now with
+  `HUB_BACKOFF` for first sends too (1, 2, 4, 8, then every 15 min; another hub address = at once; Apex during a
+  part = 1 min, not counted). A hub without `/api/uploads` never gets a one-shot body over `ONESHOT_MAX` (90 MB):
+  a file over it is a lasting 413, small files go in several requests (.json first, together). Retention: the
+  keep_days rule never removes a recording whose results wait for the hub (`Recorder.results_waiting`: scanned, or
+  `pending` / `refused` in `sent.json`, only with a hub address); one Activity line; the size cap still applies.
 - **Public hub** (hub 0.6 behind Cloudflare Tunnel, `https://hub.<domain>`; plan of 18 Nov 2026): every hub request,
   the invite / sign-in links and Watch together's websocket (`wss://`, `watch.sslopt`: certificate and name always
   checked, certifi's list as requests) work with `https://`; home network / Tailscale `http://` unchanged. An address
@@ -635,6 +646,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.0 is
   priority to `.partial`, check size + zip, rename; Apex starting meanwhile stops it (not a failure). Keeps the newest
   N (14, at most 14, none 14+ days older than the newest: decision 8, 15 Dec 2026) files named exactly `pcs-hub-<8 digits>.zip`, nothing else touched. No pop-up: one Activity line
   "Hub backup copy failed: <reason>" after failures on 3 days in a row. State in `hub-backup.json` (never the key).
+  `/api/backup` is an admin route: the hub's public address answers `403 admin_local_only` whatever the key (a HEAD
+  has no body, so `_refusal` asks once with GET for the code). That reads "The backup copy works only on the hub's
+  home or Tailscale address" and the coach role stays (19 Dec 2026: it said "this key isn't the coach's"). With the
+  address `hub.godspot.cc` (`PUBLIC_HOSTS`) and the hub on this PC (`LOCAL_HUB` 127.0.0.1:8420 answers `/api/ping`,
+  no key sent for that look) the copy uses the local address (`HubBackup.source`).
 - **Scanner robustness**: never trust a single read. Ring clock via countdown consistency, harvesters only if
   seen in ≥ 25 % of map opens, feed lines matched by time AND names. 4:3 stretched recordings are supported.
   **1080p** (odd-resolution audit fix 1, 17 Dec 2026): the HUD scales with the screen's height, so a 1080p recording

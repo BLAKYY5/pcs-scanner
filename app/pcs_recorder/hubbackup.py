@@ -31,6 +31,7 @@ import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import hub
 from .settings import APP_DIR
@@ -51,6 +52,12 @@ CHUNK = 1 << 20
 BUSY_EVERY_S = 3                      # during a download: look for Apex (and a recording or scan) this often
 SPARE = 1 << 30                       # leave at least 1 GB free on the target drive
 FAILED = "Hub backup copy failed: "
+# The backup route is an admin route: the hub's public listener refuses it with 403 admin_local_only whatever the key
+# (hub auth.is_admin_path). When the hub address is the public one and the hub runs on this PC, the copy uses the
+# hub's own local address instead (the coach's main PC is the hub PC).
+LOCAL_ONLY = "The backup copy works only on the hub's home or Tailscale address"
+PUBLIC_HOSTS = ("hub.godspot.cc",)
+LOCAL_HUB = "http://127.0.0.1:8420"
 
 
 def system_drive() -> str:
@@ -336,12 +343,45 @@ class HubBackup:
         if b:
             raise Busy(b)
 
+    def source(self, url: str) -> str:
+        """Where to fetch the backup: the hub's local address when `url` is the public hub and that hub runs on this
+        PC (LOCAL_HUB answers /api/ping as a PCS hub: no key sent for that look), else `url`."""
+        host = (urlsplit(url).hostname or "").lower()
+        if host not in PUBLIC_HOSTS:
+            return url
+        try:
+            import requests
+            r = requests.get(LOCAL_HUB + "/api/ping", timeout=2, allow_redirects=False)
+            d = r.json() if r.status_code == 200 else {}
+            if isinstance(d, dict) and d.get("ok") is True:
+                return LOCAL_HUB
+        except Exception:
+            pass
+        return url
+
+    def _refusal(self, url: str) -> str:
+        """The hub's error code for a refused backup request: a HEAD answer has no body, so ask once more with GET
+        (refused again: a small JSON answer; never a zip, as the first answer was a refusal; closed at once)."""
+        try:
+            r = hub.request(url, "GET", "/api/backup/latest", timeout=15, stream=True)
+        except hub.HubError:
+            return ""
+        try:
+            if r.status_code != 403:
+                return ""
+            return str((r.json() or {}).get("error") or "")
+        except Exception:
+            return ""
+        finally:
+            r.close()
+
     def copy_once(self) -> dict:
         """One copy: {"ok": True, "date", "bytes", "file", "skipped"?} or {"ok": False, "error", "wait"?}."""
         url, folder = self.hub_url(), self.folder
         if not folder:
             return {"ok": False, "error": "no folder"}
         self._check_busy()
+        url = self.source(url)
         try:
             h = hub.request(url, "HEAD", "/api/backup/latest", timeout=15)
         except hub.HubError as e:
@@ -349,6 +389,8 @@ class HubBackup:
         if h.status_code == 409:
             return {"ok": False, "wait": True, "error": "the hub is writing tonight's backup"}
         if h.status_code == 403:
+            if self._refusal(url) == "admin_local_only":   # the public address: the key is fine, the role stays
+                return {"ok": False, "error": LOCAL_ONLY}
             self._role = None
             return {"ok": False, "error": "this key isn't the coach's"}
         if h.status_code == 404:

@@ -87,6 +87,23 @@ REACH_SHORT = {"offline": "No internet", "address": "Hub address wrong", "down":
 DOWN_CODES = {502, 503, 504} | set(range(520, 531))     # Cloudflare: the hub behind it is off or not answering
 
 
+# hub error codes that are not a lasting no: the same file is worth sending again soon
+AGAIN_CODES = {"bad_checksum", "incomplete", "offset_mismatch", "not_found", "restart", "too_many_uploads",
+               "too_many_exports", "disk_full", "write_failed"}
+
+
+def lasting(e: Exception) -> bool:
+    """The hub said no to this recording's files in a way that sending them again won't change soon: 413 / too_large
+    (a file over the hub's limit), or another 4xx except 401 (key: its own rule), 408 and 429 (wait). A lost or
+    expired upload, a bad checksum (sent again from the start) and network errors are not lasting."""
+    if getattr(e, "kind", "") != "http":
+        return False
+    status, code = int(getattr(e, "status", 0) or 0), str(getattr(e, "code", "") or "")
+    if status == 413 or code == "too_large":
+        return True
+    return 400 <= status < 500 and status not in (401, 408, 429) and code not in AGAIN_CODES
+
+
 def reason(e: Exception) -> str:
     """Why the hub didn't take a recording's results, as the player reads it on the recording."""
     kind = getattr(e, "kind", "network")
@@ -99,6 +116,8 @@ def reason(e: Exception) -> str:
         return "Waits for the game to close"
     if reach in REACH_SHORT:
         return REACH_SHORT[reach]
+    if kind == "http" and (getattr(e, "status", 0) == 413 or getattr(e, "code", "") == "too_large"):
+        return "Too big for the hub"
     if kind == "http":
         return f"Hub error {getattr(e, 'status', '')}".strip()
     return "Hub not reachable"
@@ -491,13 +510,29 @@ def upload(url: str, files: list[Path], player: str = "", stop=None) -> dict:
     for f in big:                                    # parts first: a pause or failure leaves nothing half-imported
         a = send_in_parts(url, "scan", f, {"uploader": player} if player else {}, stop=stop)
         if a is None:                                # hub before 0.6: one request for this file
+            if sizes[f] > ONESHOT_MAX:               # Cloudflare refuses it, and a home hub would hold it in memory
+                raise HubError(f"{f.name} ({sizes[f] >> 20} MB) is too big for this team hub: it takes files over "
+                               f"{ONESHOT_MAX >> 20} MB only in parts (hub 0.6 or newer)", "http", 413,
+                               code="too_large")
             small.append(f)
         else:
             answers.append(a)
-    if small:
-        answers.append(_one_shot(url, small, player))
+    for batch in _batches(small, sizes):             # each request under ONESHOT_MAX, the scan + feed first
+        answers.append(_one_shot(url, batch, player))
     _forget_done(url, "scan", big)
     return _merge(answers)
+
+
+def _batches(files: list[Path], sizes: dict) -> list[list[Path]]:
+    """One-shot requests of at most ONESHOT_MAX each (only a hub without /api/uploads gets small files that add up
+    to more): the .json results first, together, so the hub imports the scan with its feed."""
+    out: list[list[Path]] = []
+    for f in sorted(files, key=lambda f: not f.name.lower().endswith(".json")):
+        if out and sum(sizes[x] for x in out[-1]) + sizes[f] <= ONESHOT_MAX:
+            out[-1].append(f)
+        else:
+            out.append([f])
+    return out
 
 
 def _one_shot(url: str, files: list[Path], player: str) -> dict:
@@ -677,7 +712,8 @@ def send_in_parts(url: str, kind: str, f: Path, fields: dict | None = None, stop
                     if r.status_code != 200:
                         _check(r)
                         _save_up(ident, None)
-                        raise HubError("The upload was lost on the hub: it starts again", "http", r.status_code)
+                        raise HubError("The upload was lost on the hub: it starts again", "http", r.status_code,
+                                       code="restart")
                     received = int(_json(r).get("received") or 0)
                     continue
                 d = _json(r)
@@ -686,7 +722,7 @@ def send_in_parts(url: str, kind: str, f: Path, fields: dict | None = None, stop
                     continue
                 if r.status_code == 404:                                   # expired on the hub: from the start
                     _save_up(ident, None)
-                    raise HubError("The upload expired on the hub: it starts again", "http", 404)
+                    raise HubError("The upload expired on the hub: it starts again", "http", 404, code="restart")
                 _check(r)
                 raise HubError(f"the team hub answered {r.status_code}", "http", r.status_code)
             r = request(url, "POST", f"/api/uploads/{uid}/finish", timeout=300)

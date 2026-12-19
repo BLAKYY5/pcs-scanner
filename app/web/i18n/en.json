@@ -1350,5 +1350,12 @@
  "the joined file can't be played": "the joined file can't be played",
  "HEVC not available on this PC (needs Microsoft's HEVC Video Extensions): recording in H.264": "HEVC not available on this PC (needs Microsoft's HEVC Video Extensions): recording in H.264",
  "HEVC not available on this PC (needs Microsoft's HEVC Video Extensions): recording in H.264.": "HEVC not available on this PC (needs Microsoft's HEVC Video Extensions): recording in H.264.",
- "Switches by itself before the next game. To record in HEVC: install Microsoft's HEVC Video Extensions, then Settings → Test encoder again.": "Switches by itself before the next game. To record in HEVC: install Microsoft's HEVC Video Extensions, then Settings → Test encoder again."
+ "Switches by itself before the next game. To record in HEVC: install Microsoft's HEVC Video Extensions, then Settings → Test encoder again.": "Switches by itself before the next game. To record in HEVC: install Microsoft's HEVC Video Extensions, then Settings → Test encoder again.",
+ "Refused by hub": "Refused by hub",
+ "The team hub refused these results. Tried again later, or at once with another hub address": "The team hub refused these results. Tried again later, or at once with another hub address",
+ "Too big for the hub": "Too big for the hub",
+ "not sent: {why}": "not sent: {why}",
+ "Results of {what} not sent: the team hub refused them ({why}). The other recordings are sent as usual; this one is tried again later.": "Results of {what} not sent: the team hub refused them ({why}). The other recordings are sent as usual; this one is tried again later.",
+ "{n} recording(s) older than {days} days kept: their results are not on the team hub yet.": "{n} recording(s) older than {days} days kept: their results are not on the team hub yet.",
+ "The backup copy works only on the hub's home or Tailscale address": "The backup copy works only on the hub's home or Tailscale address"
 }
