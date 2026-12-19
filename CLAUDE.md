@@ -85,7 +85,7 @@ BtbN deletes daily builds after about two weeks, month-end ones stay. To bump:
 gives the zip name and its `sha256:`; put all three in `build.yml`, and before merging scan a recording with the test
 build and compare it with a scan from the previous build (same games and values).
 
-Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.0 is released). A suffix like
+Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is released). A suffix like
 `1.16.0-beta.1` publishes a prerelease for the coach and opted-in players only (Experimental updates, below).
 
 ## How the pieces work (things that bit us)
