@@ -1188,7 +1188,8 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   **Mouse cursor** (1.16.2: recordings show it, coach 19 Dec 2026): drawn over a stack bar it cut a lit segment in two or
   made a white piece that counted as one more (a wrong heal / grenade count on ~18 % of cursor places over a bar).
   `stack` now needs the lit segments to end on an even grid, be of one brightness and flat (`_lit_even`), else None, and
-  `summary` leaves out a heal / grenade kind with a bar not read (never the sum of the others). Clean frames: 1,951 of
+  `summary` leaves out a heal / grenade kind with a bar not read (never the sum of the others; ult accelerants:
+  `ultAccel` None). Clean frames: 1,951 of
   1,951 bars on the 6 / 7 Dec recordings read as before; with a cursor over a bar wrong counts 17.9 % -> 2.5 %.
 - **Minimap position** (`pcs_minimap.py`): where the player is, every few seconds, without the debug overlay (only
   the coach has it). The HUD minimap (top left, 16:9, centre (226.5, 226) at 1440p) is north-up (only the arrow

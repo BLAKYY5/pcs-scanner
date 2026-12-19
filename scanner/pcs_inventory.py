@@ -355,16 +355,18 @@ def summary(rd):
     unsure = set()
     for r, k, n, lit, segs in rd['slots']:
         kind = KINDS.get(n)
-        if kind in ('heal', 'grenade') and lit is None: unsure.add(n)
+        if kind in ('heal', 'grenade', 'ult') and lit is None: unsure.add(n)
         if kind == 'heal' and lit is not None: out['heals'][n] = out['heals'].get(n, 0) + lit
         elif kind == 'grenade' and lit is not None: out['grenades'][n] = out['grenades'].get(n, 0) + lit
         elif kind == 'ammo': out['ammoStacks'][n] = out['ammoStacks'].get(n, 0) + 1
         elif kind == 'ult' and lit is not None: out['ultAccel'] += lit
-    # a heal or grenade whose stack bar was not read in one of its slots (the mouse cursor over the bar since 1.16.2):
-    # left out, as ammo above, never a total of the slots that were read (that would be too low). On clean frames every
-    # bar of a recognised item was read (1,951 of 1,951 on the 6 / 7 Dec recordings), so nothing changes there.
+    # a heal, grenade or ult accelerant whose stack bar was not read in one of its slots (the mouse cursor over the bar
+    # since 1.16.2): left out (ultAccel None), as ammo above, never a total of the slots that were read (that would be
+    # too low). On clean frames every bar of a recognised item was read (1,951 of 1,951 on the 6 / 7 Dec recordings), so
+    # nothing changes there.
     for n in unsure:
         out['heals'].pop(n, None); out['grenades'].pop(n, None)
+        if KINDS.get(n) == 'ult': out['ultAccel'] = None
     return out
 
 

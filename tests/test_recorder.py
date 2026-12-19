@@ -8948,8 +8948,12 @@ def test_inventory_stack_ignores_a_cursor():
     a[y0 + 103:y0 + 106, x0 + 4 + 14:x0 + 4 + 17] = 0          # a cursor's dark outline across the first segment
     assert INV.stack(a, 0, 0) is None
     a = bar([190, 190, 100, 100])
-    a[y0 + 103:y0 + 106, x0 + 4 + 60:x0 + 4 + 75] = 255        # a cursor's white body over a dim segment
-    assert INV.stack(a, 0, 0) is None
+    a[y0 + 103:y0 + 106, x0 + 4 + 56:x0 + 4 + 70] = 200        # a cursor's light body over part of a dim segment:
+    assert INV.stack(a, 0, 0) is None                           # read (3, 4) before; a patchy lit segment now
+    assert INV.stack(bar([250, 206, 100]), 0, 0) is None        # two lit levels 44 apart (> LIT_LEVEL): was (2, 3)
+    a = bar([190, 190, 100])
+    a[y0 + 103:y0 + 106, x0 + 4 + 8:x0 + 4 + 18] = 240          # a bright blotch on a third of a lit segment
+    assert INV.stack(a, 0, 0) is None                           # (> LIT_PATCHY): was (2, 3)
     a = bar([150, 175]); a[y0 + 103:y0 + 106, x0 + 4:x0 + 4 + 22] = 46    # a segment being filled starts late: read
     assert INV.stack(a, 0, 0) == (2, 2), INV.stack(a, 0, 0)
     # a heal or grenade with one bar not read is left out of the opening's totals (never the sum of the rest)
@@ -8957,6 +8961,10 @@ def test_inventory_stack_ignores_a_cursor():
           'ammo': []}
     s = INV.summary(rd)
     assert s['heals'] == {'battery': 2} and s['grenades'] == {'frag': 1}, s
+    rd = {'slots': [[0, 0, 'ultaccel', None, None], [0, 1, 'ultaccel', 1, 1]], 'ammo': []}
+    assert INV.summary(rd)['ultAccel'] is None                  # ult accelerants alike: left out, not 1
+    rd = {'slots': [[0, 0, 'ultaccel', 2, 2], [0, 1, 'ultaccel', 1, 1]], 'ammo': []}
+    assert INV.summary(rd)['ultAccel'] == 3
 
 
 def test_capture_fills_the_canvas():
