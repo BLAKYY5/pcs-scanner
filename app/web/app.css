@@ -278,6 +278,11 @@ input:disabled{opacity:.5}
 .sfight.lost{background:rgba(138,135,127,.28);border-color:rgba(138,135,127,.8)}
 .sfight.third{border-style:dashed;border-width:2px}
 .ringout{position:absolute;bottom:0;height:6px;border-radius:2px;cursor:pointer;background:rgba(224,98,58,.55)}
+/* map / inventory opens lane: a flash seen on one keyframe stays a thin mark (min-width) */
+.open{position:absolute;height:9px;min-width:2px;border-radius:2px;cursor:pointer}
+.open.map{top:3px;background:rgba(74,163,255,.7)}
+.open.inv{bottom:3px;background:rgba(95,208,200,.7)}
+.open:hover{box-shadow:0 0 0 2px rgba(241,239,234,.35)}
 .fight{position:absolute;top:0;bottom:0;background:rgba(230,173,69,.18);border-left:1px solid rgba(230,173,69,.8);border-right:1px solid rgba(230,173,69,.8);cursor:pointer}
 .mk.call{background:#6aa0ff;width:14px;height:14px;font-size:9px;top:30%}
 /* coach notes: drawing layer over the picture, note caption, editor bar, list */
