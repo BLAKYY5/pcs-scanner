@@ -69,6 +69,7 @@ const statusPill = s => { const [w, c] = STATUS[s] || [s, '']; return `<span cla
 const hubNote = it => {
   const h = it.hub || {}, faint = w => w ? `<span class="faint" style="font-size:12px">${esc(tx(w))}</span>` : '';
   if (h.hub === 'pending') return `<span class="pill warn" title="${t('Sent again by itself as soon as the hub takes it')}">${t('Not on hub yet')}</span>${faint(h.why)}`;
+  if (h.hub === 'refused') return `<span class="pill bad" title="${t('The team hub refused these results. Tried again later, or at once with another hub address')}">${t('Refused by hub')}</span>${faint(h.why)}`;
   if (h.hub === 'sent') return `<span class="pill good">${t('On hub')}</span>${faint((it.note || '').replace(/^Sent to hub[:,]?\s*/, ''))}`;
   return it.note ? faint('· ' + tx(it.note)) : '';
 };

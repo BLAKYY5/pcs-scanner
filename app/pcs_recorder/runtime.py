@@ -594,11 +594,12 @@ hub_reason = hubmod.reason
 
 
 class NotTaken(ConnectionError):
-    """The hub didn't take the results: its HubError's `kind`, `reach`, `status` kept for the recorder."""
+    """The hub didn't take the results: its HubError's `kind`, `reach`, `status`, `code` kept for the recorder."""
 
     def __init__(self, text: str, e: "hubmod.HubError"):
         super().__init__(text)
         self.kind, self.reach, self.status = e.kind, e.reach, e.status
+        self.code = getattr(e, "code", "")
 
 
 class Sender:

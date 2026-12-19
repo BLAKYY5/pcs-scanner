@@ -171,6 +171,8 @@ class Recorder:
         self.sent = retention.load_sent(self.idx, s.hub_url, clock())   # hub state per recording
         self.hub_next, self.hub_fails, self.hub_fail_url = 0.0, 0, ""   # hub retries: backoff after network errors
         self.hub_told = ""                     # why the hub can't be reached, last told in Activity (once per change)
+        self.upload_fails, self.upload_fail_url = 0, ""   # first sends: HUB_BACKOFF after failures (per hub address)
+        self.held_told = 0                     # recordings kept past keep_days for their results, last told count
         self.track_db = None                     # loudness of one audio track (tests); default pcs_levels.track_db
         self.silence_thread: threading.Thread | None = None
         self.cutter = None                       # audio tracks for the review (tests); default tracks.CUTTER
@@ -1100,35 +1102,99 @@ class Recorder:
         if t is not None:
             t.join(timeout)
 
+    # a recording whose files the hub refused (hub.lasting: 413 too big, 400 bad_file / bad_request): tried again after
+    # this, or at once with another hub address or key; the other recordings are sent meanwhile
+    REFUSED_WAIT_S = 6 * 3600
+
+    def _hub_who(self) -> str:
+        """The hub address and the key's fingerprint (never the key): a change of either starts the tries afresh."""
+        try:
+            from .hub import _fp, get_key
+            return f"{self.s.hub_url}|{_fp(get_key())}"
+        except Exception:
+            return self.s.hub_url
+
+    def _refused_now(self, key: str) -> bool:
+        """Refused by this hub less than REFUSED_WAIT_S ago (a time in the future, a clock set back: expired)."""
+        r = self.sent.get(key) or {}
+        if r.get("hub") != "refused" or r.get("url", "") != self.s.hub_url:
+            return False
+        try:
+            age = self.clock() - float(r.get("at") or 0)
+        except (TypeError, ValueError):
+            return False
+        return 0 <= age < self.REFUSED_WAIT_S
+
     def _retry_uploads(self) -> None:
-        if self.clock() < self.next_upload:          # after a failure, try again once a minute
+        if self.upload_fails and self._hub_who() != self.upload_fail_url:    # another hub address or key: now
+            self.next_upload, self.upload_fails = 0.0, 0
+        if self.clock() < self.next_upload:          # after a failure: 1, 2, 4, 8 min, then every 15 min
             return
-        for key, e in list(self.idx.items()):
-            if e.status != "scanned":
-                continue
-            out = Path(e.path).with_suffix(".scan")
-            files = result_files(out, mic_ok(self.s))
-            try:
-                where = self.hub.upload(files)       # no lock held: the recorder goes on meanwhile
-            except Exception as ex:
-                log.info("results not sent, will retry: %s", ex)
+        from .hub import lasting
+        refused: list[tuple[str, object]] = []       # (key, reason) told this round: one Activity line at the end
+        try:
+            for key, e in list(self.idx.items()):
+                if e.status != "scanned" or self._refused_now(key):
+                    continue
+                out = Path(e.path).with_suffix(".scan")
+                files = result_files(out, mic_ok(self.s))
+                try:
+                    where = self.hub.upload(files)       # no lock held: the recorder goes on meanwhile
+                except Exception as ex:
+                    if lasting(ex):                      # this recording only: the next ones are still sent
+                        log.info("results refused by the hub, next recording: %s", ex)
+                        with self.lock:
+                            if self._upload_refused(key, e, ex):
+                                refused.append((key, ex))
+                        continue
+                    log.info("results not sent, will retry: %s", ex)
+                    with self.lock:
+                        self._upload_failed(e, ex)
+                    return
                 with self.lock:
-                    self._upload_failed(e, ex)
-                return
-            with self.lock:
-                self._upload_done(key, e, where)
-            self.hub.report(self._report(key))
-            to = " and ".join(where) if where else "the team"
-            hub_note = getattr(where, "hub_note", "")
-            later = (" It goes to the hub by itself as soon as it works." if getattr(where, "hub_ok", None) is False
-                     else " Nothing else to do.")
-            self.ui.notify("Results sent", f"{summary(e)}: sent to {to}." + (f" {hub_note}." if hub_note else "")
-                           + later)
+                    self.upload_fails = 0
+                    self._upload_done(key, e, where)
+                self.hub.report(self._report(key))
+                to = " and ".join(where) if where else "the team"
+                hub_note = getattr(where, "hub_note", "")
+                later = (" It goes to the hub by itself as soon as it works." if getattr(where, "hub_ok", None) is False
+                         else " Nothing else to do.")
+                self.ui.notify("Results sent", f"{summary(e)}: sent to {to}." + (f" {hub_note}." if hub_note else "")
+                               + later)
+        finally:
+            self._tell_refused(refused)
+
+    def _tell_refused(self, refused: list) -> None:
+        """At most one Activity line per round for the recordings the hub refused (only new refusals or reasons)."""
+        if not refused:
+            return
+        self._activity(f"Results of {len(refused)} recording(s) not sent: the team hub refused them "
+                       f"({refused[0][1]}). The other recordings are sent as usual; these are tried again later.")
+
+    def _upload_refused(self, key: str, e, ex) -> bool:
+        """The hub said a lasting no to this recording's files: `refused` in its sent.json record (merged: other fields
+        kept), with the reason, when and which hub; not tried again for REFUSED_WAIT_S unless the hub address or key
+        changes. -> True when this refusal (or its reason) is new: worth a line in Activity."""
+        from .hub import reason
+        why = reason(ex)
+        before = dict(self.sent.get(key) or {})
+        self.sent.setdefault(key, {}).update(
+            hub="refused", why=why, detail=str(ex)[:200], at=self.clock(), url=self.s.hub_url,
+            status=getattr(ex, "status", 0), code=getattr(ex, "code", ""))
+        self._save_sent()
+        note = f"not sent: {ex}"
+        if e.note != note:
+            e.note = note
+            retention.save_index(self.idx)
+        return before.get("hub") != "refused" or before.get("why") != why
 
     def _upload_failed(self, e, ex) -> None:
-        self.next_upload = self.clock() + 60
         if getattr(ex, "kind", "") == "paused":               # Apex started during a part: goes on later
+            self.next_upload = self.clock() + 60
             return
+        self.upload_fails += 1                                # 1, 2, 4, 8, then every 15 min (HUB_BACKOFF)
+        self.upload_fail_url = self._hub_who()
+        self.next_upload = self.clock() + self.HUB_BACKOFF[min(self.upload_fails, len(self.HUB_BACKOFF)) - 1]
         if getattr(ex, "kind", "") == "nohub":                # no hub address yet: one Activity line, no pop-up
             note = "not sent yet: no team hub"
             if e.note != note:
@@ -1179,7 +1245,7 @@ class Recorder:
             log.warning("sent.json not saved: %s", ex)
 
     def hub_state(self, key: str) -> dict:
-        """{"hub": "sent" | "pending" | "", "why": ...} for the Recordings list."""
+        """{"hub": "sent" | "pending" | "refused" | "", "why": ...} for the Recordings list."""
         r = self.sent.get(key) or {}
         return {"hub": r.get("hub", ""), "why": r.get("why", "")}
 
@@ -1191,19 +1257,21 @@ class Recorder:
         takes them. Never while Apex runs (tick), never twice once the hub said 200. A refused key waits for a new
         key or address; 429 waits for Retry-After (both known by pcs_recorder.hub without asking the hub)."""
         upload_hub = getattr(self.hub, "upload_hub", None)
-        pending = [k for k, r in self.sent.items() if r.get("hub") == "pending" and k in self.idx
-                   and self.idx[k].status == "uploaded" and self.idx[k].path]
+        pending = [k for k, r in self.sent.items() if k in self.idx and self.idx[k].status == "uploaded"
+                   and self.idx[k].path and (r.get("hub") == "pending"
+                                             or (r.get("hub") == "refused" and not self._refused_now(k)))]
         if not pending or upload_hub is None:
             return
         blocked = self.hub.hub_blocked() if hasattr(self.hub, "hub_blocked") else ""
         if blocked:
             self._hub_why(pending, blocked)
             return
-        if self.s.hub_url != self.hub_fail_url:                  # another hub address: try it now
+        if self._hub_who() != self.hub_fail_url:                 # another hub address or key: try it now
             self.hub_next, self.hub_fails = 0.0, 0
         if self.clock() < self.hub_next:
             return
-        sent = []
+        sent, refused = [], []
+        from .hub import lasting
         for key in sorted(pending, key=lambda k: self.idx[k].started):
             e = self.idx[key]
             out = Path(e.path).with_suffix(".scan")
@@ -1217,22 +1285,31 @@ class Recorder:
             except Exception as ex:
                 from .hub import reason
                 why = reason(ex)
+                if lasting(ex):                                  # this recording only: the next ones still go
+                    log.info("hub retry refused (%s), next recording: %s", why, ex)
+                    with self.lock:
+                        if self._upload_refused(key, e, ex):
+                            refused.append((key, ex))
+                    continue
                 log.info("hub retry failed (%s): %s", why, ex)
                 with self.lock:
                     if getattr(ex, "kind", "network") in ("network", "http"):
                         self.hub_fails += 1
                         self.hub_next = self.clock() + self.HUB_BACKOFF[min(self.hub_fails, len(self.HUB_BACKOFF)) - 1]
-                        self.hub_fail_url = self.s.hub_url
+                        self.hub_fail_url = self._hub_who()
                     self._hub_why([k for k in pending if self.sent[k].get("hub") == "pending"], why)
                 break
             with self.lock:
                 self.hub_fails, self.hub_next = 0, 0.0
                 self.sent[key].update(hub="sent", why="")
+                for k in ("detail", "at", "url", "status", "code"):     # what a refusal left
+                    self.sent[key].pop(k, None)
                 e.note = note or "Sent to hub"
                 retention.save_index(self.idx)
                 self._save_sent()
             sent.append(key)
             self.hub.report(self._report(key))
+        self._tell_refused(refused)
         if sent:
             what = summary(self.idx[sent[0]]) if len(sent) == 1 else f"{len(sent)} recordings"
             self.ui.notify("Sent to hub", f"{what}: now on the team hub.")
@@ -1394,12 +1471,31 @@ class Recorder:
             protect = {k for k in (self.current, self.scan_key) if k} | self.waiting_keys()
             if self.youtube:
                 protect |= self.youtube.protected()       # blocks still going to YouTube
+            waiting = self.results_waiting()
             removed = retention.enforce(self.idx, self.s.keep_days, self.s.max_gb, protect,
-                                        nogame_keep_h=self.s.nogame_keep_h, delete=self.recycle)   # Recycle Bin
+                                        nogame_keep_h=self.s.nogame_keep_h, delete=self.recycle,   # Recycle Bin
+                                        keep=waiting)
             retention.save_index(self.idx)
+            now = time.time()
+            held = [k for k in waiting if k in self.idx and now - self.idx[k].started > self.s.keep_days * 86400]
+            tell = len(held) if held and len(held) != self.held_told else 0
+            self.held_told = len(held)
+        if tell:
+            self._activity(f"{tell} recording(s) older than {self.s.keep_days} days kept: their results are not on "
+                           "the team hub yet.")
         if removed:
             self.ui.notify("PCS Recorder", f"Removed {len(removed)} old recording(s) to stay within your limits.")
         return removed
+
+    def results_waiting(self) -> set[str]:
+        """Recordings whose results still wait for the team hub (scanned, not taken yet; "pending" from an older
+        version; or refused for now): retention keeps their entry (the keep_days rule keeps the video too; the size cap
+        may remove the video, last). Without a hub address nothing waits for a hub: the rules apply as before."""
+        if not self.s.hub_url:
+            return set()
+        out = {k for k, e in self.idx.items() if e.status == "scanned"}
+        out |= {k for k, r in self.sent.items() if k in self.idx and r.get("hub") in ("pending", "refused")}
+        return out
 
     def usage(self) -> tuple[int, int]:
         return retention.folder_usage(self.idx), len(self.idx)

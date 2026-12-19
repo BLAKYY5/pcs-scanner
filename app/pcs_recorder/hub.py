@@ -87,6 +87,23 @@ REACH_SHORT = {"offline": "No internet", "address": "Hub address wrong", "down":
 DOWN_CODES = {502, 503, 504} | set(range(520, 531))     # Cloudflare: the hub behind it is off or not answering
 
 
+# 400 codes that are a lasting no for one recording's files (the hub read them and won't take them as they are)
+REFUSED_400 = {"bad_file", "bad_request"}
+
+
+def lasting(e: Exception) -> bool:
+    """The hub refused this recording's files in a way that sending them again won't change soon: 413 / too_large
+    (a file over the hub's limit), or 400 bad_file / bad_request. Every other answer (403 with or without a code,
+    Cloudflare's HTML 403, 404, 405, 409, 429, 5xx, a lost or expired upload, network errors) is not about this one
+    recording: the round stops and backs off as for a hub out of reach."""
+    if getattr(e, "kind", "") != "http":
+        return False
+    status, code = int(getattr(e, "status", 0) or 0), str(getattr(e, "code", "") or "")
+    if status == 413 or code == "too_large":
+        return True
+    return status == 400 and code in REFUSED_400
+
+
 def reason(e: Exception) -> str:
     """Why the hub didn't take a recording's results, as the player reads it on the recording."""
     kind = getattr(e, "kind", "network")
@@ -99,6 +116,8 @@ def reason(e: Exception) -> str:
         return "Waits for the game to close"
     if reach in REACH_SHORT:
         return REACH_SHORT[reach]
+    if kind == "http" and (getattr(e, "status", 0) == 413 or getattr(e, "code", "") == "too_large"):
+        return "Too big for the hub"
     if kind == "http":
         return f"Hub error {getattr(e, 'status', '')}".strip()
     return "Hub not reachable"
@@ -495,6 +514,12 @@ def upload(url: str, files: list[Path], player: str = "", stop=None) -> dict:
         else:
             answers.append(a)
     if small:
+        total = sum(sizes[f] for f in small)
+        if total > ONESHOT_MAX:                      # a hub before 0.6: never one body over 90 MB (Cloudflare refuses
+            raise HubError(                          # it, a home hub holds it in memory); all or nothing, not split
+                f"{max(small, key=lambda f: sizes[f]).name}: {total >> 20} MB in one request is too big for this "
+                f"team hub, which takes more than {ONESHOT_MAX >> 20} MB only in parts (hub 0.6 or newer)",
+                "http", 413, code="too_large")
         answers.append(_one_shot(url, small, player))
     _forget_done(url, "scan", big)
     return _merge(answers)
@@ -677,7 +702,8 @@ def send_in_parts(url: str, kind: str, f: Path, fields: dict | None = None, stop
                     if r.status_code != 200:
                         _check(r)
                         _save_up(ident, None)
-                        raise HubError("The upload was lost on the hub: it starts again", "http", r.status_code)
+                        raise HubError("The upload was lost on the hub: it starts again", "http", r.status_code,
+                                       code="restart")
                     received = int(_json(r).get("received") or 0)
                     continue
                 d = _json(r)
@@ -686,7 +712,7 @@ def send_in_parts(url: str, kind: str, f: Path, fields: dict | None = None, stop
                     continue
                 if r.status_code == 404:                                   # expired on the hub: from the start
                     _save_up(ident, None)
-                    raise HubError("The upload expired on the hub: it starts again", "http", 404)
+                    raise HubError("The upload expired on the hub: it starts again", "http", 404, code="restart")
                 _check(r)
                 raise HubError(f"the team hub answered {r.status_code}", "http", r.status_code)
             r = request(url, "POST", f"/api/uploads/{uid}/finish", timeout=300)

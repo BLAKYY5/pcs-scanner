@@ -31,6 +31,7 @@ import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import hub
 from .settings import APP_DIR
@@ -51,6 +52,16 @@ CHUNK = 1 << 20
 BUSY_EVERY_S = 3                      # during a download: look for Apex (and a recording or scan) this often
 SPARE = 1 << 30                       # leave at least 1 GB free on the target drive
 FAILED = "Hub backup copy failed: "
+# The backup route is an admin route: the hub's public listener refuses it with 403 admin_local_only whatever the key
+# (hub auth.is_admin_path). When the hub address is the public one and that same hub runs on this PC (the coach's
+# main PC is the hub PC), the copy uses the hub's local address instead. "Same hub" is proved before the key goes
+# there: the public hub's keyed /api/status, over https, gives its `hub_id` (non-secret) and `http_port`; the local
+# listener's /api/ping (asked without a key) must give that same `hub_id`. Anything else = the public address.
+LOCAL_ONLY = "The backup copy works only on the hub's home or Tailscale address"
+PUBLIC_HOSTS = ("hub.godspot.cc",)
+LOCAL_HOST = "127.0.0.1"
+NEED_HTTPS = True                     # the public hub's id is read over TLS only (tests on plain http set False)
+HUB_ID_RE = re.compile(r"h-[0-9a-f]{32}")
 
 
 def system_drive() -> str:
@@ -336,12 +347,56 @@ class HubBackup:
         if b:
             raise Busy(b)
 
+    def source(self, url: str) -> str:
+        """Where to fetch the backup: the hub's local address when `url` is the public hub and the hub on this PC is
+        proved to be that same hub (see HUB_ID_RE above); else `url`. The key never goes to an unproved address."""
+        parts = urlsplit(url)
+        if (parts.hostname or "").lower() not in PUBLIC_HOSTS or (NEED_HTTPS and parts.scheme != "https"):
+            return url
+        try:
+            r = hub.request(url, "GET", "/api/status", timeout=15)       # keyed, to the public hub over https
+            d = r.json() if r.status_code == 200 else {}
+            want, port = d.get("hub_id"), d.get("http_port")
+            if not (isinstance(want, str) and HUB_ID_RE.fullmatch(want)) or isinstance(port, bool) \
+                    or not isinstance(port, int) or not 0 < port < 65536:
+                return url
+        except Exception:
+            return url
+        local = f"http://{LOCAL_HOST}:{port}"
+        try:
+            import requests
+            r = requests.get(local + "/api/ping", timeout=2, allow_redirects=False)      # no key sent
+            d = r.json() if r.status_code == 200 else {}
+        except Exception:
+            return url
+        if isinstance(d, dict) and d.get("ok") is True and d.get("hub_id") == want:
+            return local
+        log.info("hub backup: the service on this PC is not the team hub: the public address is used")
+        return url
+
+    def _refusal(self, url: str) -> str:
+        """The hub's error code for a refused backup request: a HEAD answer has no body, so ask once more with GET
+        (refused again: a small JSON answer; never a zip, as the first answer was a refusal; closed at once)."""
+        try:
+            r = hub.request(url, "GET", "/api/backup/latest", timeout=15, stream=True)
+        except hub.HubError:
+            return ""
+        try:
+            if r.status_code != 403:
+                return ""
+            return str((r.json() or {}).get("error") or "")
+        except Exception:
+            return ""
+        finally:
+            r.close()
+
     def copy_once(self) -> dict:
         """One copy: {"ok": True, "date", "bytes", "file", "skipped"?} or {"ok": False, "error", "wait"?}."""
         url, folder = self.hub_url(), self.folder
         if not folder:
             return {"ok": False, "error": "no folder"}
         self._check_busy()
+        url = self.source(url)
         try:
             h = hub.request(url, "HEAD", "/api/backup/latest", timeout=15)
         except hub.HubError as e:
@@ -349,6 +404,8 @@ class HubBackup:
         if h.status_code == 409:
             return {"ok": False, "wait": True, "error": "the hub is writing tonight's backup"}
         if h.status_code == 403:
+            if self._refusal(url) == "admin_local_only":   # the public address: the key is fine, the role stays
+                return {"ok": False, "error": LOCAL_ONLY}
             self._role = None
             return {"ok": False, "error": "this key isn't the coach's"}
         if h.status_code == 404:
