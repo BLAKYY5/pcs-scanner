@@ -1231,8 +1231,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   key-hint bar + M keycap / Close Map; also zoomed or half-open maps, which the map readers skip), and for `mapOpens`
   also positive map evidence (`MapReader.is_big_map`, 1.16.3: read as a map, or the map square's straight left / right
   edges at x 603 / 1957, 4:3 stretched 648 / 1912, on >= 25 % of rows): the gate alone also passed the inventory, menus
-  ("ESC Back"), death and spectate screens, 40-50 % of 1.16.2's opens (dev 6 Dec 16.51: 184 gated keyframes, 71 maps
-  all kept, 113 other screens all dropped, by eye), and the inventory
+  ("ESC Back"), death and spectate screens, 40-50 % of 1.16.2's opens. Recap check set split, dev (2 Oct, 25 Nov,
+  4 Dec, 6 Dec 16.51; SP, ED, BM): opens 376 -> 175; by eye, 16.51 / 25 Nov / 4 Dec every gated keyframe (351: 103 maps
+  all kept, 248 other screens all dropped), 2 Oct samples (93 dropped, 108 kept: none wrong). Held-out 6 Dec 21.31, one
+  run with the final code: 253 -> 139, 75 dropped + 72 kept sampled, none wrong. Rest of scan.json / feed.json
+  identical, same scan time. 4:3 stretched edges from `ST_MAP_M0`, not checked on real footage), and the inventory
   screen's (`pcs_inventory.is_open`, 0.4 ms). Per game (`screen_opens`): `mapOpens` = [[t0, t1]] (keyframes <= 1.5 s
   apart joined; t0 = t1 = seen on one keyframe) and `inventoryOpens` = [[t0, t1, "inventory"]] (the inventory reader's
   opens, 16:9 only; a death box screen is not told apart). A map open's first unzoomed keyframe always gets its ring
