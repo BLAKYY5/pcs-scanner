@@ -9041,16 +9041,18 @@ def test_feed_keeps_the_best_capture():
     np.savez_compressed(f, **icons)
     ORANGE, WHITE = (255, 165, 40), (255, 255, 255)
 
-    def kill_line(y=300):                                            # orange (our squad) kills white, alpha_gun
+    def kill_line(y=300, knock=False):                               # orange (our squad) kills white, alpha_gun
         img = np.zeros((1440, 2560, 3), np.uint8)
 
         def name(x, n, colour):
-            for k in range(n):
-                img[y + (0 if k % 2 else 9):y + (11 if k % 2 else 20), x + 7 * k:x + 7 * k + 3] = colour
+            for k in range(n):                                       # strokes of 3 heights: a shape that shows a shift
+                a, b = ((0, 11), (9, 20), (4, 15))[k % 3]
+                img[y + a:y + b, x + 7 * k:x + 7 * k + 3] = colour
             return x + 7 * n
         x = name(1960, 14, ORANGE) + 18
         t = icons["alpha_gun"]; img[y - 2:y - 2 + t.shape[0], x:x + t.shape[1]] = t[..., None]; x += t.shape[1] + 22
-        name(x + 4, 19, WHITE)
+        if knock: img[y + 1:y + 19, x:x + 12] = (230, 40, 30)          # the red knock arrow
+        name(x + (34 if knock else 4), 16 if knock else 19, WHITE)
         img[y + 9:y + 20, 2440:2468:7] = 255
         img[y + 9:y + 20, 2441:2469:7] = 255
         return img
@@ -9088,6 +9090,19 @@ def test_feed_keeps_the_best_capture():
     # 4. no cursor: the line exactly as the first capture reads it (nothing added)
     L = read([(10.0, clean), (11.0, clean), (12.0, clean)])
     assert len(L) == 1 and "bestT" not in L[0] and L[0]["killer"]["color"] == "orange", L
+    # 6. a knock then the kill of the same player (same names, weapon, place: the most common pair in the feed) stays two
+    #    lines, also when the cursor is over the kill's first capture (review of #200: the kill was merged into the knock)
+    knock = kill_line(knock=True)
+    for frames in ([(10.0, knock), (11.0, clean), (12.0, clean)],
+                   [(10.0, knock), (11.0, cursor(clean, 2102, 296, 34)), (12.0, clean), (13.0, clean)],
+                   [(10.0, knock), (11.0, cursor(clean, 2066, 296, 22)), (12.0, clean)]):
+        L = [x for x in read(frames) if "event" in x]
+        assert [x["event"] for x in L] == ["knock", "kill"], [(x["t"], x["event"], x.get("bestT")) for x in L]
+    # the rule itself: a knock and a kill are never one line, whichever capture is covered; nor two markers
+    kn = {"event": "knock", "weapon": "alpha_gun", "marker": "arrow"}; kl = {"event": "kill", "weapon": "alpha_gun"}
+    assert HUD.Feed._other_line(kn, kl) and HUD.Feed._other_line(kl, kn) and HUD.Feed._other_line(kn, kl, names=False)
+    assert HUD.Feed._other_line(dict(kl, marker="skull"), dict(kl, marker="rank"))
+    assert not HUD.Feed._other_line(kl, dict(kl)) and not HUD.Feed._other_line(kl, {})
     # 5. without the icons file nothing more can be read: lines as before
     plain = HUD.Feed(HUD.Weapons(str(TMP / "missing-best.npz")))
     for t, a in ((10.0, cursor(clean, 2102, 296, 34)), (11.0, clean)): plain.read(a, t)

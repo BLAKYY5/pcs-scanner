@@ -815,18 +815,23 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.3 is
   over the weapon icon) stuck, although the next keyframes showed it clean. Each line now keeps its capture (text mask +
   pixels, `_keep`) and every later capture is compared with it (`_cover`): alike = nothing (most captures stop at a plain
   XOR); different in ONE spot (<= `SPOT_W` 90 px wide, >= `SPOT_MIN` 20 px, < 3 % of the ink elsewhere) = something over
-  one of them; the side with more flat bright pixels (5 x 5 erosion, `FLAT_MIN` 12) is the covered one ('kept' / 'new',
+  one of them; the side with more flat near-white pixels (all channels >= 200, 5 x 5 erosion, `FLAT_MIN` 12: a white
+  cursor's body; red arrows, skulls, coloured names and most scenery don't count) is the covered one ('kept' / 'new',
   else 'unsure'). Kept covered = this capture is read and replaces the reads + picture unless it reads less (no weapon,
-  fewer names, weapon score > 0.03 lower); unsure = only a strictly better read (`quality`: weapon, names told, score)
+  fewer names, weapon score > 0.03 lower) or is another line's read (`_other_line(names=False)`: another event, weapon
+  or marker); unsure = only a strictly better read (`quality`: weapon, names told, score)
   wins, and only for an incomplete line. At most `BEST_LOOKS` (3) re-reads per line, within `BEST_S` (8 s) of its first
   sight (the same shape later can be another line). A capture whose shape doesn't match any recent line (a big cursor
   makes the band taller) is still that line when it is where the line was last seen, <= `MERGE_S` (2.5 s) after, differs
-  in one spot with a flat bright area on one side ('kept' / 'new'; 'unsure' = a line fading or sliding in: stays a line
-  of its own, as before), and its read is not another line (`_other_line`: other weapon, other event the cursor can't
-  explain, other name shapes where both reads gave the name a side). The line keeps `t` / `y` of its first sight;
+  in one spot with a near-white area on one side ('kept' / 'new'; 'unsure' = a line fading or sliding in: stays a line
+  of its own, as before), and its read is not another line (`_other_line`: other weapon, ANY other event (a knock then the kill
+  of the same player, same names and weapon, is the commonest pair: review of #200), other marker, other name shapes
+  where both reads gave the name a side). A cursor hiding a knock's red arrow therefore still leaves that capture as a
+  line of its own, as before. The line keeps `t` / `y` of its first sight;
   `bestT` / `bestY` (new, optional) = the capture its reads come from. Side effect on clean footage: a few repeat
   captures that used to be saved as extra lines are merged into their line, so `feed.json` has a few fewer lines and a
-  few per-game squad counts lose a double count (checked by eye, see the PR); no kill or knock line is lost. Can't help:
+  few per-game squad counts lose a double count (checked by eye, see the PR); no kill or knock line lost on the
+  recordings checked. Can't help:
   a line covered on the only keyframe it was on screen (6 Dec 16:51, 601 s: the death screen came 1 s later).
 - **Legend select screen**: `pcs_hud.Legends` recognises the squad roster at the top left before a game (ranked:
   rank badges left of the slots; other modes: no badges, roster 114 px further left). A screen seen for 8 s to

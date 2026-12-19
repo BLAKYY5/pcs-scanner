@@ -784,7 +784,7 @@ class Feed:
                         # in looks like: those captures stay lines of their own, as before)
                         if v not in ('kept', 'new'): continue
                         if read is None: read = self._capture(reg, y0, y1, x0, t)
-                        if self._other_line(r[3], read, v): continue
+                        if self._other_line(r[3], read): continue
                         r[0] = t; dup = r; look = v; break
             if dup is not None:
                 ln = dup[3] if len(dup) > 3 else None
@@ -805,7 +805,11 @@ class Feed:
                             q2, q1 = self.quality(c2), self.quality(ln)
                             # the kept capture had the cursor: this one wins unless it reads less (no weapon, fewer
                             # names, a clearly weaker icon match); can't tell which had it: only a better read wins
-                            if (q2[:2] >= q1[:2] and q2[2] >= q1[2] - 0.03) if v == 'kept' else (q2 > q1):
+                            better = (q2[:2] >= q1[:2] and q2[2] >= q1[2] - 0.03) if v == 'kept' else (q2 > q1)
+                            # never another line's reads (event, weapon, marker). Names are not compared here: this
+                            # capture already matched the line's whole shape, and the spot that differs (the cursor)
+                            # is often on a name, whose shape and side are exactly what the covered capture misread
+                            if better and not self._other_line(ln, c2, names=False):
                                 self._take(ln, c2); dup[1] = sig; dup[2] = w; dup[6] = self._keep(m, reg, y0, y1)
                         except Exception: pass
                 # the line was saved when first seen, often while it fades in: look again for the ring console words
@@ -850,9 +854,13 @@ class Feed:
 
     @staticmethod
     def _flat(px):
-        """Pixels inside flat bright areas (5 x 5 all bright): a cursor's body. Letters are thinner than that."""
+        """Pixels inside flat near-white areas (all three channels >= 200, 5 x 5 all of them): a white cursor's body.
+        Letters are thinner than that; the red knock arrow, a gold skull, coloured names and most scenery behind the
+        see-through plate are not near-white (with 'any channel bright' they were, and clean lines fading in or over
+        a bright screen were judged covered). A cursor drawn in another colour is not seen: its captures stay lines
+        of their own, as before 1.16.3."""
         from scipy import ndimage
-        return int(ndimage.binary_erosion(px.max(2) >= 150, np.ones((5, 5), bool)).sum())
+        return int(ndimage.binary_erosion(px.min(2) >= 200, np.ones((5, 5), bool)).sum())
 
     def _cover(self, rec, m, reg, y0, y1, at=None):
         """Compare this capture with the line's kept one -> None (alike, or not one line with a spot over it), 'kept'
@@ -882,14 +890,15 @@ class Feed:
         return 'unsure'
 
     @staticmethod
-    def _other_line(a, b, covered):
-        """Reads a (kept) and b (this capture) that can't be one line: both kill lines, with another weapon, names of other
-        shapes, or another event the cursor can't explain (it may hide a red arrow on the covered capture, never draw one)."""
+    def _other_line(a, b, names=True):
+        """Reads a (kept) and b (this capture) that can't be one line: both kill lines, with another weapon, another event
+        or marker, or names of other shapes. A knock then the kill of the same player, same names and weapon, is the
+        most common pair in the feed: a different event is always another line (a cursor hiding a knock's red arrow
+        leaves that capture as a line of its own, as before 1.16.3)."""
         if 'event' not in a or 'event' not in b: return False
-        if a.get('weapon') != b.get('weapon'): return True
-        if a['event'] != b['event']:
-            hidden = {'kept': ('kill', 'knock'), 'new': ('knock', 'kill')}.get(covered)
-            if (a['event'], b['event']) != hidden: return True
+        if a.get('weapon') != b.get('weapon') or a['event'] != b['event']: return True
+        if (a.get('marker') or None) != (b.get('marker') or None) and a.get('marker') and b.get('marker'): return True
+        if not names: return False
         # a name the cursor covered usually gets no side: its shape is compared only when both reads gave it one
         return any(a.get(n) and b.get(n) and a.get(k) and b.get(k) and not _same_sig(a[k], b[k])
                    for n, k in (('killer', 'killerSig'), ('victim', 'victimSig')))
