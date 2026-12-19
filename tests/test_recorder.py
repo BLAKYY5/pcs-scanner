@@ -8799,6 +8799,42 @@ def test_start_checks_the_folder_first():
         _crash_teardown()
 
 
+def test_capture_draws_the_cursor():
+    """Coach, 19 Dec 2026: the mouse cursor was missing from recordings (deathbox looting, inventory, menus). The Apex
+    picture source is made with the cursor on for every capture choice, and it is made afresh at every prepare (every
+    OBS start), so a player's OBS set up by an older version gets it too."""
+    from pcs_recorder import obs as obsmod
+    key = {"window_capture": "cursor", "game_capture": "capture_cursor", "monitor_capture": "capture_cursor"}
+    for capture, kind in (("window", "window_capture"), ("game", "game_capture"), ("display", "monitor_capture")):
+        calls = []
+
+        class C:
+            def __getattr__(self, name):
+                def f(*a, **k):
+                    calls.append((name, a))
+                    if name == "get_scene_item_id":
+                        return type("x", (), {"scene_item_id": 7})()
+                    if name == "get_scene_list":
+                        return type("x", (), {"scenes": [{"sceneName": obsmod.SCENE}]})()
+                    if name == "get_input_list":        # an OBS set up by an older version: our source is there
+                        gone = any(n == "remove_input" for n, _ in calls)
+                        return type("x", (), {"inputs": [] if gone else [{"inputName": obsmod.SOURCE}]})()
+                    if name == "get_special_inputs":
+                        return type("x", (), {})()
+                return f
+        o = obsmod.OBS(settings.Settings(capture=capture))
+        o.c = C()
+        o.prepare(2560, 1440)
+        names = [n for n, _ in calls]
+        made = [a for n, a in calls if n == "create_input" and a[1] == obsmod.SOURCE]
+        assert len(made) == 1, (capture, names)
+        assert made[0][2] == kind, (capture, made[0])
+        assert made[0][3][key[kind]] is True, (capture, made[0][3])
+        assert ("remove_input", (obsmod.SOURCE,)) in calls, (capture, names)     # the old source is replaced
+        assert names.index("remove_input") < names.index("create_input"), names
+        assert obsmod.capture_source(capture) == (kind, made[0][3])
+
+
 def test_capture_fills_the_canvas():
     """4:3 stretched (coach, 15 Dec 2026: the recording showed the picture cut off): the picture source is stretched over
     the whole canvas (OBS bounds 'stretch', top left at 0, 0, no crop), right after it is made and again at every
