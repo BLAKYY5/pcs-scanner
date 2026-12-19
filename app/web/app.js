@@ -1054,8 +1054,8 @@ function drawTimeline() {
     `<button class="mk hl" data-t="${h.t0}" data-seek="${hlSeekT(h)}" style="left:${pct(h.t0)}" title="${fmtT(h.t0)} · ${esc(hlTitle(h))} · ${esc(hlSub(h))} · ${esc(t('Click: watch from {n} s before', {n: HL_LEAD}))}">★</button>`).join('');
   const lo = $('#laneO');
   if (lo) lo.innerHTML = '<span class="lane-label">' + t('Map · inventory open') + '</span>' + (RV.d.games || []).map(g =>
-    (g.mapOpens || []).map(([a, b]) => `<div class="open map" data-t="${a}" style="left:${pct(a)};width:${pct(Math.max(0, b - a))}" title="${fmtT(a)} · ${esc(t('Map opened'))} · ${esc(openFor(a, b))}"></div>`).join('') +
-    (g.inventoryOpens || []).map(([a, b]) => `<div class="open inv" data-t="${a}" style="left:${pct(a)};width:${pct(Math.max(0, b - a))}" title="${fmtT(a)} · ${esc(t('Inventory opened'))} · ${esc(openFor(a, b))}"></div>`).join('')).join('');
+    (g.mapOpens || []).map(([a, b]) => `<div class="open map" data-t="${a}" style="left:${pct(a)};width:${pct(openDur(a, b))}" title="${fmtT(a)} · ${esc(t('Map opened'))} · ${esc(openFor(a, b))}"></div>`).join('') +
+    (g.inventoryOpens || []).map(([a, b]) => `<div class="open inv" data-t="${a}" style="left:${pct(a)};width:${pct(openDur(a, b))}" title="${fmtT(a)} · ${esc(t('Inventory opened'))} · ${esc(openFor(a, b))}"></div>`).join('')).join('');
   const lc = $('#laneC');
   if (lc) lc.innerHTML = '<span class="lane-label">' + t('Your comms (text)') + '</span>' + commsOf(RV.d).map(c =>
     `<div class="tick comms" data-t="${c.start}" style="left:${pct(c.start)};width:${pct(Math.max(0.6, c.end - c.start))}" title="${fmtT(c.start)} · ${esc(c.text)}"></div>`).join('');
@@ -1073,7 +1073,9 @@ function drawTimeline() {
    the ring (ringDamage). Click = seek. Drawn once per change of tab or scan, never in a loop. */
 function opensOn(d) { return (d.games || []).some(g => (g.mapOpens || []).length || (g.inventoryOpens || []).length); }
 function readsText(n) { return !n ? '' : n === 1 ? t('1 read') : t('{n} reads', {n}); }
-function openFor(a, b) { return b - a < 0.5 ? t('a moment (one keyframe)') : t('for {time}', {time: fmtT(b - a + 1)}); }
+/* an open's length as the lane draws it and its title says it: first to last keyframe (0 = seen on one keyframe) */
+function openDur(a, b) { return Math.max(0, b - a); }
+function openFor(a, b) { return openDur(a, b) < 0.5 ? t('a moment (one keyframe)') : t('for {time}', {time: fmtT(openDur(a, b))}); }
 function opensList(g) {
   const L = [], opens = g.mapOpens || [];
   const inOpen = t0 => opens.find(([a, b]) => t0 >= a - 1 && t0 <= b + 1);
@@ -1096,8 +1098,10 @@ function opensList(g) {
     L.push({t: c.t, k: 'ringread', title: t('Ring {n} read on the map', {n: c.stage ?? '?'}),
             sub: [what, readsText(c.reads), o ? t('map open at {time}', {time: fmtT(o[0])}) : ''].filter(Boolean).join(' · ')});
   });
-  (g.ringEnds || []).forEach(e => {     // no time of its own: the first map read that showed it
-    const c = circ.find(c => (c.stage === e.ring && c.next) || (c.stage === e.ring + 1 && c.r != null));
+  (g.ringEnds || []).forEach(e => {     // no time of its own: the first map read that showed it (as pcs_ring.ring_ends
+    const k = e.renumberedFrom ?? e.ring;  // picks them: the next ring in round k, or the current circle in round k + 1's wait)
+    const c = circ.filter(c => (c.stage === k && c.next) || (c.stage === k + 1 && c.r != null && c.phase === 'wait'))
+                  .sort((x, y) => x.t - y.t)[0];
     if (!c) return;
     L.push({t: c.t, k: 'ringend', title: t('Ring {n} end found', {n: e.ring}), sub: [(e.from || []).map(f => f === 'next' ? t('next ring') : t('current ring')).join(' + '), readsText(e.reads)].filter(Boolean).join(' · ')});
   });

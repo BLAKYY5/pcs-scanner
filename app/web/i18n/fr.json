@@ -1371,7 +1371,7 @@
  "{n} reads": "{n} lectures",
  "map open at {time}": "carte ouverte à {time}",
  "Ring {n} end found": "Fin du ring {n} trouvée",
- "Map and inventory opens: scan again with this version": "Carte et inventaire ouverts : scanner à nouveau avec cette version",
+ "Map and inventory opens: scan again with this version": "Carte et inventaire ouverts : scanne à nouveau avec cette version",
  "No map, inventory or ring data in this scan.": "Pas de données de carte, d'inventaire ou de ring dans ce scan.",
  "1 read": "1 lecture"
 }

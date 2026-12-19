@@ -4316,14 +4316,19 @@ def test_review_map_ring_list():
             g = {"map": "BM", "mapOpens": [[662.0, 662.0], [684.0, 690.0]], "inventoryOpens": [[594.0, 597.0, "inventory"]],
                  "ring": [{"kind": "wait", "round": 1, "appearedAt": 589.5, "firstSeen": 590.0, "endsAt": 664.5},
                           {"kind": "closing", "round": 1, "firstSeen": 747.0, "endsAt": 935.5}],
-                 "ringCircles": [{"stage": 1, "phase": "wait", "t": 662.0, "reads": 1, "next": {"cx": 40, "cy": 48, "r": 33}},
-                                 {"stage": 2, "phase": "wait", "t": 938.0, "reads": 2, "cx": 40, "cy": 48, "r": 33}],
-                 "ringEnds": [{"ring": 1, "from": ["current", "next"], "reads": 15}],
+                 "ringCircles": [{"stage": 2, "phase": "wait", "t": 938.0, "reads": 2, "cx": 40, "cy": 48, "r": 33},
+                                 {"stage": 1, "phase": "wait", "t": 662.0, "reads": 1, "next": {"cx": 40, "cy": 48, "r": 33}},
+                                 {"stage": 3, "phase": "closing", "t": 640.0, "reads": 1, "cx": 20, "cy": 30, "r": 15}],
+                 # ring 1 at its earliest read (not the first in the list); a renumbered end at its old stage's read;
+                 # ring 2's end only from a current circle in a wait (as pcs_ring.ring_ends), so none here
+                 "ringEnds": [{"ring": 1, "from": ["current", "next"], "reads": 15}, {"ring": 3, "renumberedFrom": 1, "reads": 2},
+                              {"ring": 2, "from": ["current"], "reads": 1}],
                  "ringDamage": {"segments": [{"t0": 912.5, "t1": 918.75, "damage": 10}, "junk"]}}
             got = json.loads(page.js(f"JSON.stringify(opensList({json.dumps(g)}).map(e => [e.t, e.k]))"))
-            assert got == [[589.5, "ring"], [594, "inv"], [662, "map"], [662, "ringread"], [662, "ringend"], [664.5, "ringclose"],
-                           [684, "map"], [912.5, "ringout"], [935.5, "ringclose"], [938, "ringread"]], got
-            sub = page.js(f"opensList({json.dumps(g)}).find(e => e.k === 'ringread').sub")
+            assert got == [[589.5, "ring"], [594, "inv"], [640, "ringread"], [662, "map"], [662, "ringread"], [662, "ringend"],
+                           [662, "ringend"], [664.5, "ringclose"], [684, "map"], [912.5, "ringout"], [935.5, "ringclose"],
+                           [938, "ringread"]], got
+            sub = page.js(f"opensList({json.dumps(g)}).find(e => e.k === 'ringread' && e.t === 662).sub")
             assert "11:02" in sub, sub                                                     # tied to the map open it came from
             assert page.js(f"openFor(662, 662)") != page.js(f"openFor(684, 690)")          # a flash says so
             assert page.js("opensOn({games: [{}]})") is False and page.js(f"opensOn({{games: [{json.dumps(g)}]}})") is True

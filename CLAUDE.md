@@ -1221,7 +1221,8 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   apart joined; t0 = t1 = seen on one keyframe) and `inventoryOpens` = [[t0, t1, "inventory"]] (the inventory reader's
   opens, 16:9 only; a death box screen is not told apart). A map open's first unzoomed keyframe always gets its ring
   circle and care package reads (`map_before`), also when the last ones were less than `RING_EVERY` / `ICONS_EVERY` ago
-  (a map closed and opened again): on 6 Dec 21.31 15 more ring reads (83 -> 98, values within 0.07 % of the map, one
+  (a map closed and opened again; ring reads never closer than `RING_FLOOR` 1.5 s): on 6 Dec 21.31 15 more ring reads
+  (measured before the floor) (83 -> 98, values within 0.07 % of the map, one
   ring reveal seen 17 s earlier), ~2.3 s each on the test PC (CPU decoding). A map shown for less than a second between two
   keyframes is not seen: the same gates on every 3rd frame (20 Hz) of 2 games of 6 Dec 21.31 found 110 map opens (gate
   runs < 0.5 s apart joined), 61 of them shorter than 1 s: the keyframes saw 38 of those and all 49 longer ones

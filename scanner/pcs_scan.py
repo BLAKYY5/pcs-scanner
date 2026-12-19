@@ -38,6 +38,7 @@ W, H = 2560, 1440  # every frame is scaled to this
 USE_HW = True
 ICONS_EVERY = 2.0  # s between two care package / stronghold reads of the full map (about 0.1 s a read)
 EMBLEM_EVERY = 3.0  # s between two reads of the playlist emblem (top right; about 3 ms a read)
+RING_FLOOR = 1.5   # s: a new map open's ring read waits at least this long after the last one
 RING_EVERY = 3.0   # s between two ring-circle reads of the full map (one read takes about 2 s; a 10 s map open gives 4)
 LAYOUT = None   # None = detect per recording; False = 16:9; True = 4:3 stretched to 16:9 (forced with --layout)
 
@@ -729,7 +730,8 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
                 events.append({'t': round(t, 2), 'kind': 'map', 'data': d}); votes[st] += 1; map_read = True
                 # A map open's first keyframe is always read for rings and icons: a map flashed on screen for a moment
                 # (often one keyframe) right after another open was left out by the 3 s / 2 s rhythm
-                if t - ring_at >= RING_EVERY or not map_before:     # ring circles on the full map (about 2 s a read)
+                # (never closer than RING_FLOOR to the last ring read: two flashes in a row are one look)
+                if t - ring_at >= RING_EVERY or (not map_before and t - ring_at >= RING_FLOOR):     # ring circles (about 2 s a read)
                     ring_at = t
                     R = perf.get('_rings') or [(None, None, None)]
                     hint = R[-1][2] if R[-1][1] == d['map'] and t - R[-1][0] < 90 else None    # same ring a moment ago
@@ -1211,7 +1213,10 @@ def _spans(ts, join=OPEN_JOIN):
 def screen_opens(games, map_open):
     """Per game (added, nothing changed): mapOpens = [[t0, t1]] every time the full map was open (also zoomed or half
     open, also in the dropship), from every keyframe; inventoryOpens = [[t0, t1, "inventory"]] from the inventory
-    reader's opens (`games[].inventory`, 16:9 only). Keyframes are one a second: a map flashed for less than that
+    reader's opens (`games[].inventory`, 16:9 only). The two join keyframes differently on purpose: a map open ends at
+    a gap over OPEN_JOIN (1.5 s), an inventory open at pcs_inventory.OPEN_GAP (3.5 s: tooltips and dragged items hide
+    the screen's marks for a keyframe or two, and `inventory` keeps one entry per open; splitting it here would make
+    inventoryOpens disagree with `inventory`). Keyframes are one a second: a map flashed for less than that
     between two keyframes is not seen. Window: the game's start to the next game's start, at most 2 s after tEndGame."""
     spans = _spans(sorted(map_open))
     for i, g in enumerate(games):
