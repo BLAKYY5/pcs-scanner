@@ -3424,7 +3424,9 @@ def test_ring_ends_and_speed():
 
 def test_ring_ends_checked_by_radius():
     """A ring end numbered one off (a ring phase the player never saw) is renumbered by its radius on that map, refused
-    when it fits no ring or when that ring is already read; maps without radii are left as numbered."""
+    when it fits no ring or when that ring is already read; maps without radii, estimated rings (ring 4 on SP / BM)
+    and rings past the table (5 and later) are left as numbered; the closing speed never pairs a renumbered end with
+    the round-numbered countdowns."""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
     import pcs_ring
     E = lambda k, r, reads=2: {'ring': k, 'cx': 50.0, 'cy': 50.0, 'r': r, 'reads': reads}
@@ -3432,6 +3434,9 @@ def test_ring_ends_checked_by_radius():
     assert pcs_ring.ring_by_end_radius(9.45, 'BM') == 3 and pcs_ring.ring_by_end_radius(30.88 * 1.07, 'ED') == 1
     assert pcs_ring.ring_by_end_radius(25.17, 'SP') == 0 and pcs_ring.ring_by_end_radius(30.88 * 1.09, 'ED') == 0
     assert pcs_ring.ring_by_end_radius(14.0, 'KC') is None and pcs_ring.ring_by_end_radius(14.0, None) is None
+    assert pcs_ring.ring_by_end_radius(4.79, 'ED') == 4 and pcs_ring.ring_by_end_radius(4.06, 'SP') == 0   # SP ring 4: estimate
+    assert pcs_ring.ring_end_checked(4, 'ED') and not pcs_ring.ring_end_checked(4, 'SP') and not pcs_ring.ring_end_checked(4, 'BM')
+    assert not pcs_ring.ring_end_checked(5, 'ED') and not pcs_ring.ring_end_checked(1, 'KC')
     # 13 Dec 22.24 g1 (SP): "ring 2" 25.17 % fits no ring, "ring 3" 14.76 % is ring 2
     ends, bad = pcs_ring.check_ring_ends([E(1, 30.3), E(2, 25.17), E(3, 14.76)], 'SP')
     assert [(e['ring'], e['r'], e.get('renumberedFrom')) for e in ends] == [(1, 30.3, None), (2, 14.76, 3)], ends
@@ -3445,8 +3450,15 @@ def test_ring_ends_checked_by_radius():
     assert [(e['ring'], e['renumberedFrom']) for e in ends] == [(2, 4)] and bad[0]['ring'] == 3, (ends, bad)
     L = [E(2, 25.0), E(3, 14.0)]
     assert pcs_ring.check_ring_ends(L, 'KC') == (L, [])          # no radii for that map: as numbered
+    # an estimated slot is never refused against: SP / BM "ring 4" kept as numbered whatever its radius
+    L = [E(1, 30.3), E(4, 3.0), E(4, 7.97)]
+    assert pcs_ring.check_ring_ends(L, 'SP') == (L, []) and pcs_ring.check_ring_ends([E(4, 2.0)], 'BM') == ([E(4, 2.0)], [])
+    # rings 5 and later (past the table): unchecked, as before
+    L = [E(3, 9.4), E(5, 2.4), E(6, 4.79)]
+    assert pcs_ring.check_ring_ends(L, 'ED') == (L, [])
     # through attach: the rounds are numbered one too high (round 1 read as 2), so ring 1's end is "ring 2" and
-    # ring 2's is "ring 3"; renumbered, and a misread in its own phase is refused (ringEndsRefused)
+    # ring 2's is "ring 3": renumbered; "ring 4" on SP is an estimated slot: kept as numbered. The 'ends' speed would
+    # pair the renumbered ends with round 2's countdowns (440 - 175 = 265 s, really ring 1's): none
     ring = [{'round': 2, 'kind': 'wait', 'endsAt': 175.0}, {'round': 2, 'kind': 'closing', 'endsAt': 440.0},
             {'round': 3, 'kind': 'wait', 'endsAt': 565.0}, {'round': 4, 'kind': 'wait', 'endsAt': 900.0}]
     c = lambda cx, cy, r: {'cx': cx, 'cy': cy, 'r': r}
@@ -3454,12 +3466,14 @@ def test_ring_ends_checked_by_radius():
              (160.0, 'SP', {'cur': None, 'next': c(50.0, 50.0, 30.3)}),
              (450.0, 'SP', {'cur': c(50.0, 50.0, 30.3), 'next': c(53.0, 49.0, 14.76)}),
              (455.0, 'SP', {'cur': c(50.0, 50.0, 30.3), 'next': c(53.0, 49.0, 14.76)}),
-             (800.0, 'SP', {'cur': None, 'next': c(40.0, 40.0, 25.17)})]          # fits no ring on SP
+             (800.0, 'SP', {'cur': None, 'next': c(40.0, 40.0, 3.5)})]            # "ring 4": not checked on SP
     games = [{'map': 'SP', 'tStart': 100.0, 'ring': ring}]
     pcs_ring.attach(games, reads)
     E = [(e['ring'], e['r'], e.get('renumberedFrom')) for e in games[0]['ringEnds']]
-    assert E == [(1, 30.3, 2), (2, 14.76, 3)], games[0]['ringEnds']
-    assert [(b['ring'], b['r'], b['why']) for b in games[0]['ringEndsRefused']] == [(4, 25.17, 'noRing')], games[0]
+    assert E == [(1, 30.3, 2), (2, 14.76, 3), (4, 3.5, None)], games[0]['ringEnds']
+    assert 'ringEndsRefused' not in games[0] and 'ringSpeed' not in games[0], games[0]
+    sp = pcs_ring.closing_speed([{k: v for k, v in e.items() if k != 'renumberedFrom'} for e in games[0]['ringEnds']], ring)
+    assert [x['seconds'] for x in sp] == [265.0], sp        # what the renumbered ends would give if paired
 
 
 def test_care_packages_use_revealed_rings():
@@ -3477,7 +3491,7 @@ def test_care_packages_use_revealed_rings():
     assert g['carePackageRingCheck'] == {'checked': 2, 'inside': 1, 'checkedClosing': 3, 'insideClosing': 3}, g
     g['ringReveals'] = [{'ring': 3, 'cx': 37.0, 'cy': 51.0, 'r': 7.97, 'reads': 2},
                         {'ring': 2, 'cx': 10.0, 'cy': 10.0, 'r': 14.7, 'reads': 3},     # ring 2 is in ringEnds: not used
-                        {'ring': 4, 'cx': 37.0, 'cy': 51.0, 'r': 5.6, 'reads': 1}]      # fits no ring on SP: not used
+                        {'ring': 3, 'cx': 37.0, 'cy': 51.0, 'r': 5.6, 'reads': 1}]      # fits no ring on SP: not used
     I.ring_checks([g])
     a, b, c = g['carePackages']
     assert a['inRings'] == {'1': True, '2': True, '3': True} and b['inRings']['3'] is False, (a, b)
@@ -3485,6 +3499,11 @@ def test_care_packages_use_revealed_rings():
     assert g['carePackageRingCheck'] == {'checked': 3, 'inside': 2, 'checkedClosing': 3, 'insideClosing': 3,
                                          'fromReveals': [3]}, g['carePackageRingCheck']
     assert 'carePackageRingCheck' not in I.ring_check({'carePackages': []})
+    # a revealed ring 4 on SP (estimated radius, not checked): used by its own ring
+    g = {'map': 'SP', 'ringEnds': [], 'carePackages': [P(4, 37.0, 51.0)],
+         'ringReveals': [{'ring': 4, 'cx': 37.5, 'cy': 51.0, 'r': 4.2, 'reads': 2}]}
+    I.ring_check(g)
+    assert g['carePackages'][0]['inNextRing'] and g['carePackageRingCheck']['fromReveals'] == [4], g
 
 
 def _icons_frame(care=(), other=(), red=(), dark=(), seed=4):

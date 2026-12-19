@@ -260,13 +260,13 @@ def care_packages(reads, g):
 def _end_circles(g):
     """{ring: circle} the packages are checked against: games[].ringEnds, then ringReveals (ring console discs) for
     the rings ringEnds lacks, numbered by their radius on the map (pcs_ring.RING_END_R; fitting no ring: not used;
-    maps without a table: the reveal's own ring by size). -> (ends, rings taken from reveals)."""
+    maps without a table, and a reveal whose own ring by size is estimated or past the table: that ring). -> (ends, rings taken from reveals)."""
     import pcs_ring
     ends = {e['ring']: e for e in g.get('ringEnds') or [] if e.get('r')}
     rev = []
     for e in sorted(g.get('ringReveals') or [], key=lambda e: -(e.get('reads') or 0)):
         k = pcs_ring.ring_by_end_radius(e.get('r'), g.get('map'))
-        if k is None: k = e.get('ring')
+        if k is None or (k == 0 and not pcs_ring.ring_end_checked(e.get('ring'), g.get('map'))): k = e.get('ring')
         if not k or not e.get('r') or k in ends: continue
         ends[k] = e; rev.append(k)
     return ends, sorted(rev)
