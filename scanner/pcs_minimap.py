@@ -24,7 +24,7 @@ import os, sys, json
 import numpy as np
 
 HERE = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
-EVERY = 3.0                 # seconds between minimap reads
+EVERY = 1.0                 # seconds between minimap reads (every keyframe: OBS writes one a second; was 3 s to 1.16)
 LEVELS = (78.0, 62.5, 56.5, 45.0)   # minimap zoom levels seen: world units per HUD pixel at 1440p (same on every map)
 CY, CX = 226.0, 226.5       # the minimap's centre (the player) on a 2560 x 1440 frame
 R0, R1, C0, C1 = 104, 384, 70, 386      # the part matched: rows from 104 leave out the debug overlay's lines
@@ -91,13 +91,19 @@ def _prep(g):
     return hp / (np.sqrt(ndimage.gaussian_filter(hp * hp, SIG)) + 2.0)
 
 
-def _ncc(img, tpl, m):
-    """Masked normalised correlation of tpl (mask m) at every position of img where it fits (Padfield)."""
+def _ncc(img, tpl, m, spec=None):
+    """Masked normalised correlation of tpl (mask m) at every position of img where it fits (Padfield).
+    spec = a dict kept with img (the whole picture at one zoom): its two transforms are made once and kept there, the
+    same numbers every time (whole-map searches)."""
     from scipy import fft as sfft
     H, W = img.shape; h, w = tpl.shape
     sh = (sfft.next_fast_len(H + h), sfft.next_fast_len(W + w))
     t = tpl * m; nm = max(float(m.sum()), 1.0)
-    Fi = sfft.rfft2(img, sh); Fi2 = sfft.rfft2(img * img, sh)
+    if spec is not None and sh in spec:
+        Fi, Fi2 = spec[sh]
+    else:
+        Fi = sfft.rfft2(img, sh); Fi2 = sfft.rfft2(img * img, sh)
+        if spec is not None: spec[sh] = (Fi, Fi2)
     Fm = sfft.rfft2(m[::-1, ::-1], sh); Ft = sfft.rfft2(t[::-1, ::-1], sh)
     s1 = sfft.irfft2(Fi * Fm, sh); s2 = sfft.irfft2(Fi2 * Fm, sh); st = sfft.irfft2(Fi * Ft, sh)
     tm = t.sum() / nm
@@ -115,6 +121,7 @@ class Ref:
         im = picture.convert('L') if hasattr(picture, 'convert') else Image.fromarray(np.asarray(picture)).convert('L')
         self.S = im.size[0]
         self.levels = {}
+        self._spec = {}                              # zoom -> {fft shape: transforms of the whole picture} (global search)
         for u in (levels or LEVELS):
             k = u / self.scale * self.S / 4096       # picture px per HUD px
             n = int(round(self.S / (D * k)))
@@ -140,7 +147,7 @@ class Ref:
             y1 = int(min(n, np.ceil(py - cy0 + r) + h)); x1 = int(min(n, np.ceil(px - cx0 + r) + w))
             if y1 - y0 < h + 2 or x1 - x0 < w + 2:
                 return None
-        c = _ncc(img[y0:y1, x0:x1], g, m)
+        c = _ncc(img[y0:y1, x0:x1], g, m, None if prior is not None else self._spec.setdefault(u, {}))
         yy, xx = divmod(int(np.argmax(c)), c.shape[1]); best = float(c[yy, xx])
         def para(a, b, d):
             q = a - 2 * b + d
@@ -261,9 +268,14 @@ def load_ref(code):
     return ref
 
 
+THREADS = 4                 # games matched at the same time (numpy's FFTs let go of the GIL; each game is on its own)
+
+
 def attach(games, reads):
-    """reads = [(t, read)] of the whole recording. Adds games[].minimapTrack for games on a map with a picture."""
+    """reads = [(t, read)] of the whole recording. Adds games[].minimapTrack for games on a map with a picture.
+    The games are matched in a few threads at once: each one's track depends on its own reads only (same numbers)."""
     reads = sorted(reads, key=lambda r: r[0])
+    jobs = []
     for gi, g in enumerate(games):
         if g.get('map') not in MAPS:
             continue
@@ -277,6 +289,15 @@ def attach(games, reads):
         if ref is None:
             g['minimapTrack'] = {'v': 1, 'every': EVERY, 'pts': [], 'reads': len(mine), 'noPicture': True}
             continue
-        pts = track(mine, ref)
+        jobs.append((g, mine, ref))
+    if not jobs:
+        return
+    if len(jobs) == 1 or THREADS <= 1:
+        done = [track(mine, ref) for _g, mine, ref in jobs]
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(min(THREADS, len(jobs))) as ex:
+            done = list(ex.map(lambda j: track(j[1], j[2]), jobs))
+    for (g, mine, _ref), pts in zip(jobs, done):
         g['minimapTrack'] = {'v': 1, 'every': EVERY, 'reads': len(mine),
                              'pts': [[round(float(t), 1), round(100 * float(fx), 2), round(100 * float(fy), 2), int(round(100 * q))] for t, fx, fy, q, _u in pts]}

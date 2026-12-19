@@ -901,6 +901,7 @@ async function renderReview(id) {
             <div class="lane games" id="laneG"><span class="lane-label">${t('Games')}</span></div>
             <div class="lane" id="laneE"><span class="lane-label">${t('Start · jump · landing · rings')}</span></div>
             <div class="lane" id="laneF"><span class="lane-label">${t('Kill feed')}</span></div>
+            ${opensOn(d) ? '<div class="lane opens" id="laneO"><span class="lane-label">' + t('Map · inventory open') + '</span></div>' : ''}
             ${shieldRuns(d).length ? '<div class="lane shield" id="laneH"><span class="lane-label">' + t('Your shield · health') + '</span></div>' : ''}
             <div class="lane sound" id="laneS"><span class="lane-label">${t('Sound')} · <span id="soundState">${t('analysing…')}</span></span></div>
             ${(d.marks || []).length ? '<div class="lane" id="laneM"><span class="lane-label">' + t('Your marks · muted sound') + '</span></div>' : ''}
@@ -917,7 +918,7 @@ async function renderReview(id) {
         </div>
       </div>
       <aside class="card side">
-        <div class="tabs" id="rvTabs"><button data-t="events" class="on">${t('Events')}</button><button data-t="feed">${t('Kill feed ({n})', {n: (d.feed || []).length})}</button><button data-t="drop">${t('Drop')}</button><button data-t="notes" id="tabNotes" hidden>${t('Coach notes')}</button>${commsOf(d).length ? `<button data-t="comms">${t('Comms ({n})', {n: commsOf(d).length})}</button>` : ''}</div>
+        <div class="tabs" id="rvTabs"><button data-t="events" class="on">${t('Events')}</button><button data-t="feed">${t('Kill feed ({n})', {n: (d.feed || []).length})}</button><button data-t="drop">${t('Drop')}</button>${d.scan ? `<button data-t="opens">${t('Map · ring')}</button>` : ''}<button data-t="notes" id="tabNotes" hidden>${t('Coach notes')}</button>${commsOf(d).length ? `<button data-t="comms">${t('Comms ({n})', {n: commsOf(d).length})}</button>` : ''}</div>
         <div class="scroll" id="rvBody"></div>
       </aside>
     </div>`;
@@ -1051,6 +1052,10 @@ function drawTimeline() {
     // highlights (pcs_highlights): a gold star at the start of each key play
     hlList(RV.d).map(h =>
     `<button class="mk hl" data-t="${h.t0}" data-seek="${hlSeekT(h)}" style="left:${pct(h.t0)}" title="${fmtT(h.t0)} · ${esc(hlTitle(h))} · ${esc(hlSub(h))} · ${esc(t('Click: watch from {n} s before', {n: HL_LEAD}))}">★</button>`).join('');
+  const lo = $('#laneO');
+  if (lo) lo.innerHTML = '<span class="lane-label">' + t('Map · inventory open') + '</span>' + (RV.d.games || []).map(g =>
+    (g.mapOpens || []).map(([a, b]) => `<div class="open map" data-t="${a}" style="left:${pct(a)};width:${pct(openDur(a, b))}" title="${fmtT(a)} · ${esc(t('Map opened'))} · ${esc(openFor(a, b))}"></div>`).join('') +
+    (g.inventoryOpens || []).map(([a, b]) => `<div class="open inv" data-t="${a}" style="left:${pct(a)};width:${pct(openDur(a, b))}" title="${fmtT(a)} · ${esc(t('Inventory opened'))} · ${esc(openFor(a, b))}"></div>`).join('')).join('');
   const lc = $('#laneC');
   if (lc) lc.innerHTML = '<span class="lane-label">' + t('Your comms (text)') + '</span>' + commsOf(RV.d).map(c =>
     `<div class="tick comms" data-t="${c.start}" style="left:${pct(c.start)};width:${pct(Math.max(0.6, c.end - c.start))}" title="${fmtT(c.start)} · ${esc(c.text)}"></div>`).join('');
@@ -1060,6 +1065,60 @@ function drawTimeline() {
     ln.innerHTML = '<span class="lane-label">' + t('Coach notes') + '</span>' + notes.map(n =>
       `<button class="mk note" data-t="${n.t}" style="left:${pct(n.t)}" title="${fmtT(n.t)} · ${esc(noteTitle(n))}">C</button>`).join('');
   }
+}
+/* Map · ring (coach, 19 Dec 2026): a list of its own, apart from Events, the kill feed and the fights. Map and
+   inventory opens (scan games[].mapOpens [[t0, t1]], inventoryOpens [[t0, t1, kind]], from every keyframe: one a second,
+   so t0 = t1 is a flash seen on one keyframe), ring phases (games[].ring: countdown, closing start, closing end), the
+   rings read on the map (ringCircles, tied to the map open they were read in), ring ends (ringEnds) and time outside
+   the ring (ringDamage). Click = seek. Drawn once per change of tab or scan, never in a loop. */
+function opensOn(d) { return (d.games || []).some(g => (g.mapOpens || []).length || (g.inventoryOpens || []).length); }
+function readsText(n) { return !n ? '' : n === 1 ? t('1 read') : t('{n} reads', {n}); }
+/* an open's length as the lane draws it and its title says it: first to last keyframe (0 = seen on one keyframe) */
+function openDur(a, b) { return Math.max(0, b - a); }
+function openFor(a, b) { return openDur(a, b) < 0.5 ? t('a moment (one keyframe)') : t('for {time}', {time: fmtT(openDur(a, b))}); }
+function opensList(g) {
+  const L = [], opens = g.mapOpens || [];
+  const inOpen = t0 => opens.find(([a, b]) => t0 >= a - 1 && t0 <= b + 1);
+  opens.forEach(([a, b]) => L.push({t: a, k: 'map', title: t('Map opened'), sub: openFor(a, b)}));
+  (g.inventoryOpens || []).forEach(([a, b]) => L.push({t: a, k: 'inv', title: t('Inventory opened'), sub: openFor(a, b)}));
+  (g.ring || []).forEach(r => {
+    const n = r.round ? ' ' + r.round : '';
+    if (r.kind === 'wait') {
+      const a = r.appearedAt ?? r.firstSeen;
+      if (a != null) L.push({t: a, k: 'ring', title: t('Ring{n} countdown', {n}), sub: r.endsAt ? t('closes at {time}', {time: fmtT(r.endsAt)}) : ''});
+      if (r.endsAt) L.push({t: r.endsAt, k: 'ringclose', title: t('Ring{n} starts closing', {n}), sub: r.endsAfterGame ? t('after your game ended') : ''});
+    } else if (r.kind === 'closing') {
+      if (r.endsAt) L.push({t: r.endsAt, k: 'ringclose', title: t('Ring{n} closed', {n}), sub: r.endsAfterGame ? t('after your game ended') : ''});
+    }
+  });
+  const circ = (g.ringCircles || []).filter(c => c && typeof c.t === 'number');
+  circ.forEach(c => {
+    const what = [c.r != null ? t('current ring') : '', c.next ? t('next ring') : ''].filter(Boolean).join(' + ');
+    const o = inOpen(c.t);
+    L.push({t: c.t, k: 'ringread', title: t('Ring {n} read on the map', {n: c.stage ?? '?'}),
+            sub: [what, readsText(c.reads), o ? t('map open at {time}', {time: fmtT(o[0])}) : ''].filter(Boolean).join(' · ')});
+  });
+  (g.ringEnds || []).forEach(e => {     // no time of its own: the first map read that showed it (as pcs_ring.ring_ends
+    const k = e.renumberedFrom ?? e.ring;  // picks them: the next ring in round k, or the current circle in round k + 1's wait)
+    const c = circ.filter(c => (c.stage === k && c.next) || (c.stage === k + 1 && c.r != null && c.phase === 'wait'))
+                  .sort((x, y) => x.t - y.t)[0];
+    if (!c) return;
+    L.push({t: c.t, k: 'ringend', title: t('Ring {n} end found', {n: e.ring}), sub: [(e.from || []).map(f => f === 'next' ? t('next ring') : t('current ring')).join(' + '), readsText(e.reads)].filter(Boolean).join(' · ')});
+  });
+  ((g.ringDamage && g.ringDamage.segments) || []).forEach(s => { if (s && typeof s.t0 === 'number') L.push(Object.assign(ringOutEvent(s), {k: 'ringout'})); });
+  return L.sort((x, y) => x.t - y.t);
+}
+const OPENCOL = {map: '#4aa3ff', inv: '#5fd0c8', ring: '#c48bff', ringclose: '#8f5ee0', ringread: '#b79cff', ringend: '#7ed957', ringout: '#e0623a'};
+function opensHTML(d) {
+  let html = '';
+  (d.games || []).forEach((g, gi) => {
+    const L = opensList(g); if (!L.length) return;
+    const sp = RV.spans[gi];
+    html += `<div class="gamehead">${t('Game {n} · {map}', {n: gi + 1, map: esc(mapName(sp ? sp.map : g.map))})}</div>` + L.map(e =>
+      `<div class="ev" data-t="${e.t}"><time>${fmtT(e.t)}</time><i style="background:${OPENCOL[e.k]}"></i><span><b>${esc(e.title)}</b>${e.sub ? `<small>${esc(e.sub)}</small>` : ''}</span></div>`).join('');
+  });
+  if (html && !opensOn(d)) html = '<div class="feedopt faint">' + t('Map and inventory opens: scan again with this version') + '</div>' + html;
+  return html || '<div class="empty">' + t('No map, inventory or ring data in this scan.') + '</div>';
 }
 /* The player's own comms transcript (made on this PC after the session, only with their yes; pcs_recorder/comms.py):
    one line per thing said on the mic, in recording time. Click a line = seek; the box filters the lines. */
@@ -1099,6 +1158,8 @@ function drawSide() {
     body.innerHTML = head + (f.length ? '<div class="feed">' + f.map(l => `<div class="ln" data-t="${l.t}"><time class="mono muted">${fmtT(l.t)}</time><img alt="${t('Kill feed line at {time}', {time: fmtT(l.t)})}" src="data:image/jpeg;base64,${l.jpg}"></div>`).join('') + '</div>' :
       `<div class="empty">${all.length ? t('No kill feed lines with your squad.') : t('No kill feed lines in this recording.')}</div>`);
     const fo = $('#feedOnly', body); if (fo) fo.onchange = () => { RV.feedOnly = fo.checked; drawSide(); };
+  } else if (RV.tab === 'opens') {
+    body.innerHTML = opensHTML(d);
   } else {
     body.innerHTML = (d.games || []).map((g, i) => dropHTML(g, i)).join('') || '<div class="empty">' + t('No drop map found.') + '</div>';
   }

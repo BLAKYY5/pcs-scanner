@@ -1357,5 +1357,21 @@
  "not sent: {why}": "not sent: {why}",
  "Results of {n} recording(s) not sent: the team hub refused them ({why}). The other recordings are sent as usual; these are tried again later.": "Results of {n} recording(s) not sent: the team hub refused them ({why}). The other recordings are sent as usual; these are tried again later.",
  "{n} recording(s) older than {days} days kept: their results are not on the team hub yet.": "{n} recording(s) older than {days} days kept: their results are not on the team hub yet.",
- "The backup copy works only on the hub's home or Tailscale address": "The backup copy works only on the hub's home or Tailscale address"
+ "The backup copy works only on the hub's home or Tailscale address": "The backup copy works only on the hub's home or Tailscale address",
+ "Map · inventory open": "Map · inventory open",
+ "Map · ring": "Map · ring",
+ "Map opened": "Map opened",
+ "Inventory opened": "Inventory opened",
+ "a moment (one keyframe)": "a moment (one keyframe)",
+ "Ring{n} countdown": "Ring{n} countdown",
+ "Ring{n} closed": "Ring{n} closed",
+ "current ring": "current ring",
+ "next ring": "next ring",
+ "Ring {n} read on the map": "Ring {n} read on the map",
+ "{n} reads": "{n} reads",
+ "map open at {time}": "map open at {time}",
+ "Ring {n} end found": "Ring {n} end found",
+ "Map and inventory opens: scan again with this version": "Map and inventory opens: scan again with this version",
+ "No map, inventory or ring data in this scan.": "No map, inventory or ring data in this scan.",
+ "1 read": "1 read"
 }
