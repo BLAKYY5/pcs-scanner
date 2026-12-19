@@ -210,6 +210,28 @@ def item(a, r, k):
     return sc[0][1], sc[0][0]
 
 
+LIT_GRID, LIT_LEVEL, LIT_PATCHY = 5, 40, 0.25
+
+
+def _lit_even(p, segs, lv, lit):
+    """The lit segments of a stack bar (the count) end on an even grid (segment k ends near k x the pitch), are of one
+    brightness and each a flat colour. The mouse cursor drawn over a bar (recordings show it since 1.16.2) cut a lit
+    segment in two with its outline, or made a white piece or blotch that counted as one more lit segment: such a bar
+    is not read (None). Dim segments are not checked (the game often draws the empty ones run together; they don't
+    make the count), nor where the first segment starts (one being filled starts late)."""
+    L = [(s, e) for (s, e), on in zip(segs, lit) if on]
+    if len(L) > 1:
+        gap = float(np.median([L[i + 1][0] - L[i][1] for i in range(len(L) - 1)]))
+        pitch = (L[-1][1] + gap) / len(L)
+        if any(abs(e - ((i + 1) * pitch - gap)) > LIT_GRID for i, (s, e) in enumerate(L)): return False
+    ll = lv[lit]
+    if float(ll.max() - ll.min()) > LIT_LEVEL: return False
+    for s, e in L:
+        q = p[s + 2:e - 2]
+        if len(q) and float((np.abs(q - np.median(q)) > 40).mean()) > LIT_PATCHY: return False
+    return True
+
+
 def stack(a, r, k):
     """Stack bar under the icon -> (lit segments, segments) or None. Segments are runs of bar pixels split by gaps
     (a gap is darker than the bar on both sides of it: dim segments are only a little brighter than the gaps)."""
@@ -228,6 +250,7 @@ def stack(a, r, k):
     lit = lv > 0.82 * top; dim = lv < 0.72 * top
     if not np.all(lit | dim): return None                     # a segment neither lit nor dim: not sure
     if not lit[0] or (lit[1:] & ~lit[:-1]).any(): return None  # lit segments come first
+    if not _lit_even(p, segs, lv, lit): return None             # something over the bar (the mouse cursor)
     return int(lit.sum()), len(segs)
 
 
@@ -329,12 +352,19 @@ def summary(rd):
         if c is None: unsure.add(n)
         else: out['ammo'][n] = out['ammo'].get(n, 0) + c
     for n in unsure: out['ammo'].pop(n, None)
+    unsure = set()
     for r, k, n, lit, segs in rd['slots']:
         kind = KINDS.get(n)
+        if kind in ('heal', 'grenade') and lit is None: unsure.add(n)
         if kind == 'heal' and lit is not None: out['heals'][n] = out['heals'].get(n, 0) + lit
         elif kind == 'grenade' and lit is not None: out['grenades'][n] = out['grenades'].get(n, 0) + lit
         elif kind == 'ammo': out['ammoStacks'][n] = out['ammoStacks'].get(n, 0) + 1
         elif kind == 'ult' and lit is not None: out['ultAccel'] += lit
+    # a heal or grenade whose stack bar was not read in one of its slots (the mouse cursor over the bar since 1.16.2):
+    # left out, as ammo above, never a total of the slots that were read (that would be too low). On clean frames every
+    # bar of a recognised item was read (1,951 of 1,951 on the 6 / 7 Dec recordings), so nothing changes there.
+    for n in unsure:
+        out['heals'].pop(n, None); out['grenades'].pop(n, None)
     return out
 
 

@@ -8835,6 +8835,40 @@ def test_capture_draws_the_cursor():
         assert obsmod.capture_source(capture) == (kind, made[0][3])
 
 
+def test_inventory_stack_ignores_a_cursor():
+    """Recordings show the mouse cursor since 1.16.2. Drawn over an inventory slot's stack bar it cut a segment in two or
+    whitened a dim one, and the heals / grenades count came out one higher (cursor study, 19 Dec 2026). A bar whose
+    segments are not even and flat is now not read (None) instead of counted wrong; a clean bar reads as before."""
+    import numpy as np
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_inventory as INV
+    x0, y0 = INV._slot_xy(0, 0)
+
+    def bar(levels, width=110, gap=3):
+        a = np.zeros((1440, 2560, 3), np.uint8)
+        n = len(levels); w = (width - gap * (n - 1)) / n
+        for i, lv in enumerate(levels):
+            s = int(round(i * (w + gap))); e = int(round(i * (w + gap) + w))
+            a[y0 + 103:y0 + 106, x0 + 4 + s:x0 + 4 + e] = lv
+        return a
+    for levels, want in (([190, 190, 100, 100], (2, 4)), ([175, 175], (2, 2)), ([190], (1, 1)),
+                         ([193] * 3 + [97] * 3, (3, 6)), ([192, 100, 100], (1, 3))):
+        assert INV.stack(bar(levels), 0, 0) == want, (levels, INV.stack(bar(levels), 0, 0))
+    a = bar([190, 190, 100, 100])
+    a[y0 + 103:y0 + 106, x0 + 4 + 14:x0 + 4 + 17] = 0          # a cursor's dark outline across the first segment
+    assert INV.stack(a, 0, 0) is None
+    a = bar([190, 190, 100, 100])
+    a[y0 + 103:y0 + 106, x0 + 4 + 60:x0 + 4 + 75] = 255        # a cursor's white body over a dim segment
+    assert INV.stack(a, 0, 0) is None
+    a = bar([150, 175]); a[y0 + 103:y0 + 106, x0 + 4:x0 + 4 + 22] = 46    # a segment being filled starts late: read
+    assert INV.stack(a, 0, 0) == (2, 2), INV.stack(a, 0, 0)
+    # a heal or grenade with one bar not read is left out of the opening's totals (never the sum of the rest)
+    rd = {'slots': [[0, 0, 'cell', 6, 6], [0, 1, 'cell', None, None], [0, 2, 'battery', 2, 2], [1, 0, 'frag', 1, 1]],
+          'ammo': []}
+    s = INV.summary(rd)
+    assert s['heals'] == {'battery': 2} and s['grenades'] == {'frag': 1}, s
+
+
 def test_capture_fills_the_canvas():
     """4:3 stretched (coach, 15 Dec 2026: the recording showed the picture cut off): the picture source is stretched over
     the whole canvas (OBS bounds 'stretch', top left at 0, 0, no crop), right after it is made and again at every

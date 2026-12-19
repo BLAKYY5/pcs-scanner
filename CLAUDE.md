@@ -121,6 +121,12 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   reorders after its first OBS start. A candidate whose test shows "Wrong adapter" / a fallback encoder in the log is
   skipped (kept only when nothing else records). The recording check's Encoder item is red "Uses the wrong graphics
   chip" for such an encoder (fix: Test encoder again).
+- **Mouse cursor in recordings** (1.16.2, coach 19 Dec 2026: deathbox looting and menus were hard to follow without
+  it): `obs.capture_source` makes the Apex source with the cursor on (`cursor` for window capture, `capture_cursor` for
+  game / display capture). `prepare` re-creates the source at every OBS start, so existing installs take it at the next
+  Apex start. Apex shows a cursor only on screens that have one (map, inventory, deathbox, death / summary screens,
+  legend select, menus), never while aiming. Scanner check before the change: synthetic cursors (arrow 20-64 px,
+  filled arrow, disc) on region caches and full keyframes, and full scans with a cursor on those screens (see the PR).
 - **Canvas and picture fit** (15 Dec 2026, a 4:3 stretched teammate's 1.15.0 recording was a 4:3 video holding only
   the left part of the screen: the canvas was read while Apex had the screen at 1440 x 1080 in exclusive fullscreen,
   and the wider source sat at 0, 0 unscaled): the canvas (`runtime.screen_size` -> `canvas_size`) is the desktop size
@@ -1165,6 +1171,11 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   held ammo slot crop, 18 Nov 22.28 / 15 Nov / 7 Nov, split as above, before scoring; signs and limits set on dev):
   295 / 295 numbers right, none wrong, 5 slots showing no number left unread. Stacks seen: up to 80 (7 Nov light /
   heavy), 60 (later), shotgun 20; no 3-digit count. Not read yet: attachment kinds, survival item, legend upgrade tree.
+  **Mouse cursor** (1.16.2: recordings show it, coach 19 Dec 2026): drawn over a stack bar it cut a lit segment in two or
+  made a white piece that counted as one more (a wrong heal / grenade count on ~18 % of cursor places over a bar).
+  `stack` now needs the lit segments to end on an even grid, be of one brightness and flat (`_lit_even`), else None, and
+  `summary` leaves out a heal / grenade kind with a bar not read (never the sum of the others). Clean frames: 1,951 of
+  1,951 bars on the 6 / 7 Dec recordings read as before; with a cursor over a bar wrong counts 17.9 % -> 2.5 %.
 - **Minimap position** (`pcs_minimap.py`): where the player is, every few seconds, without the debug overlay (only
   the coach has it). The HUD minimap (top left, 16:9, centre (226.5, 226) at 1440p) is north-up (only the arrow
   turns) and its centre is the player. Its zoom is one of a few fixed levels, the same world scale on every map:
