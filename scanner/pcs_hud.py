@@ -727,7 +727,9 @@ class Feed:
     'arrow' (red arrow after the icon) and 'event' when the weapon icons file is present. The red arrow means a
     knock; a weapon line without it is a kill (Blakey, 14 Nov 2026). Such a line also gets, when they can be told:
     'marker' (arrow / skull / rank), 'headshot' (gold skull: the kill's last bullet was a headshot), and 'killer' /
-    'victim' = {'side': 'squad' or 'other'} with the squad colour ('hue', 'color') for our own squad's names."""
+    'victim' = {'side': 'squad' or 'other'} with the squad colour ('hue', 'color') for our own squad's names.
+    Best capture (1.16.3): a line is seen on several keyframes; when a later capture shows the first one was covered (the
+    mouse cursor) its reads and picture replace the first ones, 'bestT' / 'bestY' = that capture (t / y unchanged)."""
     X0, X1, Y0, Y1 = 1820, 2470, 260, 640
     REVEAL_LOOKS = 4          # later captures of a line without a weapon checked again for the ring console words
     RIGHT = 100               # a line's text must end within this many px of X1 (Ranked ends ~85 px in, pubs ~55)
@@ -767,11 +769,48 @@ class Feed:
             dup = None
             for r in self.recent:
                 if abs(r[2] - w) < 14 and (r[1] ^ sig).mean() < 0.14: r[0] = t; dup = r; break
+            look = None; read = None
+            if dup is None and getattr(self.weapons, "T", None):
+                # not the same shape as a recent line, but maybe the same line with something over it on one of the two
+                # captures (the mouse cursor makes the band taller or changes enough of its shape): same place, seen just
+                # before, the two differ in one small spot only, with a cursor-like flat bright area on one side, and
+                # what this capture reads doesn't say it is another line (another event, weapon or names: a knock right
+                # after a kill with the same weapon, at the same place, differs only by its red arrow)
+                for r in self.recent:
+                    if len(r) > 7 and r[6] is not None and t - r[0] <= self.MERGE_S and \
+                       (abs(r[7][0] - y0) <= 6 or abs(r[7][1] - y1) <= 6):          # where the line was last seen
+                        v = self._cover(r, m, reg, y0, y1, at=r[7])
+                        # (one spot different with no flat bright area on either side is what a line fading or sliding
+                        # in looks like: those captures stay lines of their own, as before)
+                        if v not in ('kept', 'new'): continue
+                        if read is None: read = self._capture(reg, y0, y1, x0, t)
+                        if self._other_line(r[3], read, v): continue
+                        r[0] = t; dup = r; look = v; break
             if dup is not None:
+                ln = dup[3] if len(dup) > 3 else None
+                if ln is None: continue
+                if len(dup) > 7: dup[7] = (y0, y1)
+                if getattr(self.weapons, "T", None) and len(dup) > 6 and dup[6] is not None and dup[5] < self.BEST_LOOKS \
+                   and t - ln['t'] <= self.BEST_S:
+                    # best capture (1.16.3): the line was saved when first seen, and the mouse cursor (drawn in recordings
+                    # since 1.16.2: death / deathbox screens, map, inventory) may have covered it then. When this capture
+                    # and the kept one differ in one small spot and the kept one is the covered one (or it can't be told
+                    # and the kept read is not complete), this capture is read too and the better read is kept. The line
+                    # stays one line, at the time and place it was first seen.
+                    v = look or self._cover(dup, m, reg, y0, y1)
+                    if v == 'kept' or (v == 'unsure' and not self._complete(ln)):
+                        dup[5] += 1
+                        try:
+                            c2 = read or self._capture(reg, y0, y1, x0, t)
+                            q2, q1 = self.quality(c2), self.quality(ln)
+                            # the kept capture had the cursor: this one wins unless it reads less (no weapon, fewer
+                            # names, a clearly weaker icon match); can't tell which had it: only a better read wins
+                            if (q2[:2] >= q1[:2] and q2[2] >= q1[2] - 0.03) if v == 'kept' else (q2 > q1):
+                                self._take(ln, c2); dup[1] = sig; dup[2] = w; dup[6] = self._keep(m, reg, y0, y1)
+                        except Exception: pass
                 # the line was saved when first seen, often while it fades in: look again for the ring console words
                 # on the next few captures of a line that showed no weapon
-                ln = dup[3] if len(dup) > 3 else None
-                if ln is not None and 'weapon' not in ln and 'ringReveal' not in ln and dup[4] < self.REVEAL_LOOKS:
+                if 'weapon' not in ln and 'ringReveal' not in ln and dup[4] < self.REVEAL_LOOKS:
                     dup[4] += 1
                     try:
                         c2 = Image.fromarray(reg[max(0, y0 - 5):y1 + 5, x0:].astype(np.uint8))
@@ -783,57 +822,154 @@ class Feed:
                     except Exception: pass
                 continue
             rec = [t, sig, w]; self.recent.append(rec)
-            crop = Image.fromarray(reg[max(0, y0 - 5):y1 + 5, x0:].astype(np.uint8))
-            crop = crop.resize((max(1, crop.width * 2 // 3), max(1, crop.height * 2 // 3)), Image.LANCZOS)
-            b = io.BytesIO(); crop.save(b, 'JPEG', quality=80)
-            line = {'t': round(t, 2), 'y': int(self.Y0 + y0), 'jpg': base64.b64encode(b.getvalue()).decode()}
-            try:
-                full = reg[max(0, y0 - 12):y1 + 12, x0:]
-                wp = self.weapons.match(full)
-                rank = None; cut = None
-                try: rank = rp_parts(full) if self.weapons.T else None        # same as weapons: no icons file, no kill reads
-                except Exception: rank = None
-                if rank: line['rp'] = rank['rp']
-                elif self.weapons.T:
-                    try:
-                        gx = green_end(full)
-                        if gx is not None: cut = {'rpX': gx, 'badgeX': None}
-                    except Exception: pass
-                if not wp and rank:
-                    rk = rp_kill(full, rank)
-                    if rk:
-                        line.update(event='kill', arrow=False, marker='rank', **rk)
-                if wp:
-                    arrow = red_arrow(full, wp['x'] + wp['w'], wp['x'] + wp['w'] + 80)
-                    line.update(weapon=wp['weapon'], weaponName=WEAPON_NAMES.get(wp['weapon'], wp['weapon'].replace('_', ' ').title()),
-                                weaponScore=round(wp['score'], 2), arrow=arrow, event='knock' if arrow else 'kill')
-                    try:
-                        kp = kill_parts(full, wp, rank or cut)
-                        if kp['marker'] == 'arrow' and not arrow: line.update(arrow=True, event='knock')   # arrow fading out
-                        if kp['marker'] == 'skull' and not line['arrow']: line['headshot'] = True
-                        if kp['marker']: line['marker'] = kp['marker']
-                        for key in ('killer', 'victim', 'killerSig', 'victimSig'):
-                            if kp.get(key): line[key] = kp[key]
-                        if rank:
-                            # knocks give no RP: a red arrow read on a '+N RP' line is the red screen behind it
-                            line.update(event='kill', arrow=False)
-                            if line.get('marker') in (None, 'arrow'): line['marker'] = 'rank'
-                            if kp.get('skull'): line['headshot'] = True
-                            # '+N RP': only our squad's kills give RP, so the killer is ours
-                            # (his name may be cut off or unreadable) and the victim is an enemy
-                            if (line.get('killer') or {}).get('side') != 'squad': line['killer'] = {'side': 'squad'}
-                            if (line.get('victim') or {}).get('side') != 'other': line['victim'] = {'side': 'other'}
-                    except Exception: pass
-            except Exception: pass
-            if 'weapon' not in line:
-                try:
-                    s = ring_reveal(np.asarray(crop))
-                    if s >= RING_REVEAL_MIN:
-                        line['ringReveal'] = round(s, 2); by = ring_reveal_by(np.asarray(crop))
-                        if by: line['ringRevealBy'] = by
-                except Exception: pass
-            rec += [line, 0]
+            line = read or self._capture(reg, y0, y1, x0, t)
+            rec += [line, 0, 0, self._keep(m, reg, y0, y1) if getattr(self.weapons, "T", None) else None, (y0, y1)]
             self.lines.append(line)
+
+    # ---- best capture of a line (1.16.3) ----
+    # rec = [last seen, shape, width, line, ring looks, best looks, kept capture (rows y0-PAD..y1+PAD: first row, band
+    # top, band bottom, text mask, pixels), band where last seen]. None of this goes in the scan: only the line's reads,
+    # and 'bestT' / 'bestY'.
+    BEST_LOOKS = 3            # captures of one line read again at most
+    BEST_S = 8.0              # and only within this many seconds of its first sight (the same shape later may be another line)
+    MERGE_S = 2.5             # a capture that doesn't match a line's shape may still be it when seen this soon after
+    PAD = 8
+    SPOT_W = 90               # the spot where two captures differ: at most this wide (a 64 px cursor is ~40 px wide)
+    SPOT_MIN = 20             # and at least this many text pixels different
+    FLAT_MIN = 12             # flat bright pixels more on one side: that capture has the cursor
+    def _keep(self, m, reg, y0, y1):
+        r0 = max(0, y0 - self.PAD); r1 = min(m.shape[0], y1 + self.PAD)
+        return (r0, y0, y1, m[r0:r1].copy(), reg[r0:r1].copy())
+
+    @staticmethod
+    def _dil(a):
+        """3 x 3 dilation of a bool mask (numpy shifts: faster than scipy on these small bands, same result)."""
+        o = a.copy(); o[1:] |= a[:-1]; o[:-1] |= a[1:]
+        p = o.copy(); p[:, 1:] |= o[:, :-1]; p[:, :-1] |= o[:, 1:]
+        return p
+
+    @staticmethod
+    def _flat(px):
+        """Pixels inside flat bright areas (5 x 5 all bright): a cursor's body. Letters are thinner than that."""
+        from scipy import ndimage
+        return int(ndimage.binary_erosion(px.max(2) >= 150, np.ones((5, 5), bool)).sum())
+
+    def _cover(self, rec, m, reg, y0, y1, at=None):
+        """Compare this capture with the line's kept one -> None (alike, or not one line with a spot over it), 'kept'
+        (the kept capture is the covered one), 'new' (this one is), 'unsure' (one spot differs, can't tell which)."""
+        r0, ky0, ky1, K, KP = rec[6]
+        best = None
+        ref = at or (y0, y1)                       # the line may have moved down since the kept capture (the feed scrolls)
+        for dy in {ref[0] - ky0, ref[1] - ky1}:
+            n0 = r0 + dy
+            if n0 < 0 or n0 + K.shape[0] > m.shape[0]: continue
+            N = m[n0:n0 + K.shape[0]]
+            d = K ^ N
+            if d.sum() >= self.SPOT_MIN:                                  # (most captures of a still line stop here)
+                d = (K & ~self._dil(N)) | (N & ~self._dil(K))                  # 1 px wobble is no difference
+            if best is None or d.sum() < best[0].sum(): best = (d, n0)
+        if best is None: return None
+        d, n0 = best; nd = int(d.sum())
+        if nd < self.SPOT_MIN: return None
+        cs = np.convolve(d.sum(0), np.ones(min(self.SPOT_W, d.shape[1]), int), 'valid'); x = int(cs.argmax())
+        inside = int(cs[x]); ink = int((K | m[n0:n0 + K.shape[0]]).sum())
+        if inside < self.SPOT_MIN or nd - inside > max(15, 0.03 * ink): return None     # differs elsewhere too
+        if nd > 0.5 * ink: return None                                                # mostly different: another line
+        xs = slice(max(0, x - 6), x + self.SPOT_W + 6)
+        fk = self._flat(KP[:, xs]); fn = self._flat(reg[n0:n0 + K.shape[0], xs])
+        if fk - fn >= self.FLAT_MIN: return 'kept'
+        if fn - fk >= self.FLAT_MIN: return 'new'
+        return 'unsure'
+
+    @staticmethod
+    def _other_line(a, b, covered):
+        """Reads a (kept) and b (this capture) that can't be one line: both kill lines, with another weapon, names of other
+        shapes, or another event the cursor can't explain (it may hide a red arrow on the covered capture, never draw one)."""
+        if 'event' not in a or 'event' not in b: return False
+        if a.get('weapon') != b.get('weapon'): return True
+        if a['event'] != b['event']:
+            hidden = {'kept': ('kill', 'knock'), 'new': ('knock', 'kill')}.get(covered)
+            if (a['event'], b['event']) != hidden: return True
+        # a name the cursor covered usually gets no side: its shape is compared only when both reads gave it one
+        return any(a.get(n) and b.get(n) and a.get(k) and b.get(k) and not _same_sig(a[k], b[k])
+                   for n, k in (('killer', 'killerSig'), ('victim', 'victimSig')))
+
+    @staticmethod
+    def _complete(ln):
+        return 'weapon' in ln and bool(ln.get('killer')) and bool(ln.get('victim'))
+
+    @staticmethod
+    def quality(line):
+        """How much a capture of a line could be read: a weapon first, then how many of the two names got a side, then
+        the weapon match score. A capture with a cursor over the icon or a name reads less, so the clean one wins."""
+        return ('weapon' in line, bool(line.get('killer')) + bool(line.get('victim')), line.get('weaponScore', 0.0))
+
+    # what a capture reads (everything but the time and place it was first seen)
+    READ_KEYS = ('jpg', 'weapon', 'weaponName', 'weaponScore', 'arrow', 'event', 'marker', 'headshot', 'killer', 'victim',
+                 'killerSig', 'victimSig', 'rp')
+    @classmethod
+    def _take(cls, line, better):
+        """The better capture's reads replace the first one's; 't' and 'y' stay (when and where the line first showed),
+        'bestT' / 'bestY' say which capture the reads come from. A ring console read already found is kept."""
+        for k in cls.READ_KEYS:
+            line.pop(k, None)
+            if k in better: line[k] = better[k]
+        for k in ('ringReveal', 'ringRevealBy'):
+            if k in better and k not in line: line[k] = better[k]
+        line['bestT'] = better['t']; line['bestY'] = better['y']
+
+    def _capture(self, reg, y0, y1, x0, t):
+        """Read one capture of a feed line (band rows y0..y1 of the feed box, text from column x0): picture + reads."""
+        crop = Image.fromarray(reg[max(0, y0 - 5):y1 + 5, x0:].astype(np.uint8))
+        crop = crop.resize((max(1, crop.width * 2 // 3), max(1, crop.height * 2 // 3)), Image.LANCZOS)
+        b = io.BytesIO(); crop.save(b, 'JPEG', quality=80)
+        line = {'t': round(t, 2), 'y': int(self.Y0 + y0), 'jpg': base64.b64encode(b.getvalue()).decode()}
+        try:
+            full = reg[max(0, y0 - 12):y1 + 12, x0:]
+            wp = self.weapons.match(full)
+            rank = None; cut = None
+            try: rank = rp_parts(full) if self.weapons.T else None        # same as weapons: no icons file, no kill reads
+            except Exception: rank = None
+            if rank: line['rp'] = rank['rp']
+            elif self.weapons.T:
+                try:
+                    gx = green_end(full)
+                    if gx is not None: cut = {'rpX': gx, 'badgeX': None}
+                except Exception: pass
+            if not wp and rank:
+                rk = rp_kill(full, rank)
+                if rk:
+                    line.update(event='kill', arrow=False, marker='rank', **rk)
+            if wp:
+                arrow = red_arrow(full, wp['x'] + wp['w'], wp['x'] + wp['w'] + 80)
+                line.update(weapon=wp['weapon'], weaponName=WEAPON_NAMES.get(wp['weapon'], wp['weapon'].replace('_', ' ').title()),
+                            weaponScore=round(wp['score'], 2), arrow=arrow, event='knock' if arrow else 'kill')
+                try:
+                    kp = kill_parts(full, wp, rank or cut)
+                    if kp['marker'] == 'arrow' and not arrow: line.update(arrow=True, event='knock')   # arrow fading out
+                    if kp['marker'] == 'skull' and not line['arrow']: line['headshot'] = True
+                    if kp['marker']: line['marker'] = kp['marker']
+                    for key in ('killer', 'victim', 'killerSig', 'victimSig'):
+                        if kp.get(key): line[key] = kp[key]
+                    if rank:
+                        # knocks give no RP: a red arrow read on a '+N RP' line is the red screen behind it
+                        line.update(event='kill', arrow=False)
+                        if line.get('marker') in (None, 'arrow'): line['marker'] = 'rank'
+                        if kp.get('skull'): line['headshot'] = True
+                        # '+N RP': only our squad's kills give RP, so the killer is ours
+                        # (his name may be cut off or unreadable) and the victim is an enemy
+                        if (line.get('killer') or {}).get('side') != 'squad': line['killer'] = {'side': 'squad'}
+                        if (line.get('victim') or {}).get('side') != 'other': line['victim'] = {'side': 'other'}
+                except Exception: pass
+        except Exception: pass
+        if 'weapon' not in line:
+            try:
+                s = ring_reveal(np.asarray(crop))
+                if s >= RING_REVEAL_MIN:
+                    line['ringReveal'] = round(s, 2); by = ring_reveal_by(np.asarray(crop))
+                    if by: line['ringRevealBy'] = by
+            except Exception: pass
+        return line
 
 
 # ---------- ring console: "<name> revealed the next ring on map" in the feed ----------

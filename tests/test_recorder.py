@@ -9023,6 +9023,77 @@ def test_inventory_stack_ignores_a_cursor():
     assert INV.summary(rd)['ultAccel'] == 3
 
 
+def test_feed_keeps_the_best_capture():
+    """Recordings show the mouse cursor since 1.16.2 (death / deathbox screens, map, inventory). The feed reader kept the
+    first capture of each line: a cursor over it then (white over our squad's orange name, or over the weapon icon) gave a
+    wrong or lost read although the next captures were clean (review, 19 Dec 2026). Now the clean capture's read wins, the
+    line is still saved once, at the time and place it was first seen ('bestT' / 'bestY' = the capture read)."""
+    import numpy as np
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_hud as HUD
+    rng = np.random.default_rng(3)
+
+    def shape(h, w):                                                 # made-up icons, as in test_feed_weapon_icon
+        s = (rng.random((h // 2, w // 3)) > 0.45).repeat(2, 0).repeat(3, 1)[:h, :w]
+        return np.pad((s * 255).astype(np.uint8), ((2, 2), (3, 3)))
+    icons = {"alpha_gun": shape(20, 54), "beta_gun": shape(24, 36)}
+    f = TMP / "weapons-best.npz"
+    np.savez_compressed(f, **icons)
+    ORANGE, WHITE = (255, 165, 40), (255, 255, 255)
+
+    def kill_line(y=300):                                            # orange (our squad) kills white, alpha_gun
+        img = np.zeros((1440, 2560, 3), np.uint8)
+
+        def name(x, n, colour):
+            for k in range(n):
+                img[y + (0 if k % 2 else 9):y + (11 if k % 2 else 20), x + 7 * k:x + 7 * k + 3] = colour
+            return x + 7 * n
+        x = name(1960, 14, ORANGE) + 18
+        t = icons["alpha_gun"]; img[y - 2:y - 2 + t.shape[0], x:x + t.shape[1]] = t[..., None]; x += t.shape[1] + 22
+        name(x + 4, 19, WHITE)
+        img[y + 9:y + 20, 2440:2468:7] = 255
+        img[y + 9:y + 20, 2441:2469:7] = 255
+        return img
+
+    def cursor(img, x, y, h):                                        # an arrow: white body, black outline, tip at x, y
+        img = img.copy()
+        for r in range(h):
+            w = r // 2 + 1
+            img[y + r, x - 1:x + w + 2] = 0
+            img[y + r, x:x + w] = 255
+        return img
+
+    def read(frames):
+        feed = HUD.Feed(HUD.Weapons(str(f)))
+        for t, a in frames: feed.read(a, t)
+        return feed.lines
+
+    clean = kill_line()
+    want = {"event": "kill", "weapon": "alpha_gun"}
+    # 1. a small cursor over our killer's name on the first capture: its white read the name as an enemy's
+    L = read([(10.0, cursor(clean, 2066, 296, 22)), (11.0, clean), (12.0, clean), (13.0, clean)])
+    assert len(L) == 1, L
+    l = L[0]
+    assert {k: l.get(k) for k in want} == want, l
+    assert l["killer"]["side"] == "squad" and l["killer"]["color"] == "orange" and l["victim"]["side"] == "other", l
+    assert l["t"] == 10.0 and l["bestT"] == 11.0 and "bestY" in l, l
+    # 2. a big cursor over the weapon icon: the band grew, the clean captures looked like another line (saved twice,
+    #    the first without the kill); now one line, the kill read from a clean capture, first seen at 10 s
+    L = read([(10.0, cursor(clean, 2102, 296, 34)), (11.0, clean), (12.0, clean)])
+    assert len(L) == 1, [(x["t"], x.get("event")) for x in L]
+    assert {k: L[0].get(k) for k in want} == want and L[0]["t"] == 10.0 and L[0]["killer"]["side"] == "squad", L[0]
+    # 3. clean first, the cursor on a later capture: the clean read stays, still one line
+    L = read([(10.0, clean), (11.0, cursor(clean, 2066, 296, 22)), (12.0, cursor(clean, 2102, 296, 34)), (13.0, clean)])
+    assert len(L) == 1 and L[0]["killer"]["side"] == "squad" and "bestT" not in L[0], L
+    # 4. no cursor: the line exactly as the first capture reads it (nothing added)
+    L = read([(10.0, clean), (11.0, clean), (12.0, clean)])
+    assert len(L) == 1 and "bestT" not in L[0] and L[0]["killer"]["color"] == "orange", L
+    # 5. without the icons file nothing more can be read: lines as before
+    plain = HUD.Feed(HUD.Weapons(str(TMP / "missing-best.npz")))
+    for t, a in ((10.0, cursor(clean, 2102, 296, 34)), (11.0, clean)): plain.read(a, t)
+    assert all(set(x) == {"t", "y", "jpg"} for x in plain.lines), plain.lines
+
+
 def test_capture_fills_the_canvas():
     """4:3 stretched (coach, 15 Dec 2026: the recording showed the picture cut off): the picture source is stretched over
     the whole canvas (OBS bounds 'stretch', top left at 0, 0, no crop), right after it is made and again at every
