@@ -751,6 +751,20 @@ def launch() -> None:
                      cwd=OBS_EXE.parent, creationflags=0x08000000)
 
 
+def capture_source(capture: str) -> tuple[str, dict]:
+    """The OBS source kind and settings for the picture of Apex. The mouse cursor is drawn in (coach, 19 Dec 2026:
+    without it, deathbox looting, the inventory and menus were hard to follow in the review). Apex shows a cursor only
+    on screens with a cursor (full map, inventory, deathbox, menus), never while aiming. prepare() re-creates the
+    source at every OBS start, so a player's existing OBS takes it at the first Apex start after the update."""
+    return {
+        "window": ("window_capture", {"window": APEX_WINDOW, "priority": 2, "method": 2, "cursor": True,
+                                      "capture_audio": False}),
+        "game": ("game_capture", {"capture_mode": "window", "window": APEX_WINDOW, "priority": 2,
+                                  "capture_cursor": True, "capture_audio": False}),
+        "display": ("monitor_capture", {"capture_cursor": True}),
+    }[capture]
+
+
 def canvas_transform(width: int, height: int) -> dict:
     """obs-websocket scene item transform: top left at (0, 0), stretched to exactly width x height (OBS_BOUNDS_STRETCH:
     no black bars, no cut; a 4:3 picture is stretched to 16:9 like the player's screen does), nothing cropped."""
@@ -808,13 +822,7 @@ class OBS:
         end = time.time() + 10
         while time.time() < end and {i["inputName"] for i in c.get_input_list().inputs} & set(ours):
             time.sleep(0.2)
-        kind, settings = {
-            "window": ("window_capture", {"window": APEX_WINDOW, "priority": 2, "method": 2, "cursor": False,
-                                          "capture_audio": False}),
-            "game": ("game_capture", {"capture_mode": "window", "window": APEX_WINDOW, "priority": 2,
-                                      "capture_cursor": False, "capture_audio": False}),
-            "display": ("monitor_capture", {"capture_cursor": False}),
-        }[s.capture]
+        kind, settings = capture_source(s.capture)
         c.create_input(SCENE, SOURCE, kind, settings, True)
         self.canvas = (base_w, base_h)
         self.fit_capture()

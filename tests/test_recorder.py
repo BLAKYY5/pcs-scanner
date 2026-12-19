@@ -8945,6 +8945,84 @@ def test_start_checks_the_folder_first():
         _crash_teardown()
 
 
+def test_capture_draws_the_cursor():
+    """Coach, 19 Dec 2026: the mouse cursor was missing from recordings (deathbox looting, inventory, menus). The Apex
+    picture source is made with the cursor on for every capture choice, and it is made afresh at every prepare (every
+    OBS start), so a player's OBS set up by an older version gets it too."""
+    from pcs_recorder import obs as obsmod
+    key = {"window_capture": "cursor", "game_capture": "capture_cursor", "monitor_capture": "capture_cursor"}
+    for capture, kind in (("window", "window_capture"), ("game", "game_capture"), ("display", "monitor_capture")):
+        calls = []
+
+        class C:
+            def __getattr__(self, name):
+                def f(*a, **k):
+                    calls.append((name, a))
+                    if name == "get_scene_item_id":
+                        return type("x", (), {"scene_item_id": 7})()
+                    if name == "get_scene_list":
+                        return type("x", (), {"scenes": [{"sceneName": obsmod.SCENE}]})()
+                    if name == "get_input_list":        # an OBS set up by an older version: our source is there
+                        gone = any(n == "remove_input" for n, _ in calls)
+                        return type("x", (), {"inputs": [] if gone else [{"inputName": obsmod.SOURCE}]})()
+                    if name == "get_special_inputs":
+                        return type("x", (), {})()
+                return f
+        o = obsmod.OBS(settings.Settings(capture=capture))
+        o.c = C()
+        o.prepare(2560, 1440)
+        names = [n for n, _ in calls]
+        made = [a for n, a in calls if n == "create_input" and a[1] == obsmod.SOURCE]
+        assert len(made) == 1, (capture, names)
+        assert made[0][2] == kind, (capture, made[0])
+        assert made[0][3][key[kind]] is True, (capture, made[0][3])
+        assert ("remove_input", (obsmod.SOURCE,)) in calls, (capture, names)     # the old source is replaced
+        assert names.index("remove_input") < names.index("create_input"), names
+        assert obsmod.capture_source(capture) == (kind, made[0][3])
+
+
+def test_inventory_stack_ignores_a_cursor():
+    """Recordings show the mouse cursor since 1.16.2. Drawn over an inventory slot's stack bar it cut a segment in two or
+    whitened a dim one, and the heals / grenades count came out one higher (cursor study, 19 Dec 2026). A bar whose
+    segments are not even and flat is now not read (None) instead of counted wrong; a clean bar reads as before."""
+    import numpy as np
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import pcs_inventory as INV
+    x0, y0 = INV._slot_xy(0, 0)
+
+    def bar(levels, width=110, gap=3):
+        a = np.zeros((1440, 2560, 3), np.uint8)
+        n = len(levels); w = (width - gap * (n - 1)) / n
+        for i, lv in enumerate(levels):
+            s = int(round(i * (w + gap))); e = int(round(i * (w + gap) + w))
+            a[y0 + 103:y0 + 106, x0 + 4 + s:x0 + 4 + e] = lv
+        return a
+    for levels, want in (([190, 190, 100, 100], (2, 4)), ([175, 175], (2, 2)), ([190], (1, 1)),
+                         ([193] * 3 + [97] * 3, (3, 6)), ([192, 100, 100], (1, 3))):
+        assert INV.stack(bar(levels), 0, 0) == want, (levels, INV.stack(bar(levels), 0, 0))
+    a = bar([190, 190, 100, 100])
+    a[y0 + 103:y0 + 106, x0 + 4 + 14:x0 + 4 + 17] = 0          # a cursor's dark outline across the first segment
+    assert INV.stack(a, 0, 0) is None
+    a = bar([190, 190, 100, 100])
+    a[y0 + 103:y0 + 106, x0 + 4 + 56:x0 + 4 + 70] = 200        # a cursor's light body over part of a dim segment:
+    assert INV.stack(a, 0, 0) is None                           # read (3, 4) before; a patchy lit segment now
+    assert INV.stack(bar([250, 206, 100]), 0, 0) is None        # two lit levels 44 apart (> LIT_LEVEL): was (2, 3)
+    a = bar([190, 190, 100])
+    a[y0 + 103:y0 + 106, x0 + 4 + 8:x0 + 4 + 18] = 240          # a bright blotch on a third of a lit segment
+    assert INV.stack(a, 0, 0) is None                           # (> LIT_PATCHY): was (2, 3)
+    a = bar([150, 175]); a[y0 + 103:y0 + 106, x0 + 4:x0 + 4 + 22] = 46    # a segment being filled starts late: read
+    assert INV.stack(a, 0, 0) == (2, 2), INV.stack(a, 0, 0)
+    # a heal or grenade with one bar not read is left out of the opening's totals (never the sum of the rest)
+    rd = {'slots': [[0, 0, 'cell', 6, 6], [0, 1, 'cell', None, None], [0, 2, 'battery', 2, 2], [1, 0, 'frag', 1, 1]],
+          'ammo': []}
+    s = INV.summary(rd)
+    assert s['heals'] == {'battery': 2} and s['grenades'] == {'frag': 1}, s
+    rd = {'slots': [[0, 0, 'ultaccel', None, None], [0, 1, 'ultaccel', 1, 1]], 'ammo': []}
+    assert INV.summary(rd)['ultAccel'] is None                  # ult accelerants alike: left out, not 1
+    rd = {'slots': [[0, 0, 'ultaccel', 2, 2], [0, 1, 'ultaccel', 1, 1]], 'ammo': []}
+    assert INV.summary(rd)['ultAccel'] == 3
+
+
 def test_capture_fills_the_canvas():
     """4:3 stretched (coach, 15 Dec 2026: the recording showed the picture cut off): the picture source is stretched over
     the whole canvas (OBS bounds 'stretch', top left at 0, 0, no crop), right after it is made and again at every
