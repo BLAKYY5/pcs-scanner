@@ -1237,8 +1237,9 @@ def _spans(ts, join=OPEN_JOIN):
 
 
 def screen_opens(games, map_open):
-    """Per game (added, nothing changed): mapOpens = [[t0, t1]] every time the full map was open (also zoomed or half
-    open, also in the dropship), from every keyframe; inventoryOpens = [[t0, t1, "inventory"]] from the inventory
+    """Per game (added, nothing changed): mapOpens = [[t0, t1]] every time the full map was open (also zoomed, also
+    in the dropship), from every keyframe whose map MapReader.is_big_map confirms (read as a map, or the map square's
+    edges in place: since 1.16.3; a half-open map still animating in may be left out when its edges aren't there yet); inventoryOpens = [[t0, t1, "inventory"]] from the inventory
     reader's opens (`games[].inventory`, 16:9 only). The two join keyframes differently on purpose: a map open ends at
     a gap over OPEN_JOIN (1.5 s), an inventory open at pcs_inventory.OPEN_GAP (3.5 s: tooltips and dragged items hide
     the screen's marks for a keyframe or two, and `inventory` keeps one entry per open; splitting it here would make

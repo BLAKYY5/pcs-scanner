@@ -2494,6 +2494,120 @@ def test_map_open_needs_the_map():
         assert not M.is_big_map(mp, not st), st                                        # the other layout's columns
         bare = mp.copy(); bare[1362:1430] = 120                                        # no key-hint bar: no map
         assert not M.is_big_map(bare, st)
+    # a busy, textured world (blocky patches + noise), and straight vertical edges on the map's two columns over part
+    # of the rows: the share of rows decides (other screens on our recordings reached 0.12, maps 0.51 or more)
+    tex = rng.integers(0, 256, (1440 // 16 + 1, 2560 // 16 + 1, 3)).repeat(16, 0).repeat(16, 1)[:1440, :2560]
+    tex = np.clip(tex + rng.normal(0, 25, tex.shape), 0, 255).astype(np.uint8)
+    tex[1362:1430] = 10; tex[1375:1420, 80:120] = 230
+    assert M.is_map(tex) and not M.is_big_map(tex) and not M.is_big_map(tex, True)
+    for rows, want in ((156, False), (520, True)):                                   # 12 % / 40 % of the rows
+        p = tex.copy(); r = slice(40, 40 + rows)
+        p[r, 580:603] = (15, 15, 20); p[r, 603:630] = (120, 120, 130)
+        p[r, 1930:1957] = (120, 120, 130); p[r, 1957:1980] = (15, 15, 20)
+        assert abs(M.edge_share(p, M.EDGES[0]) - rows / 1300) < 0.02, (rows, M.edge_share(p, M.EDGES[0]))
+        assert M.is_big_map(p) is want, rows
+
+
+def test_map_flash_pass():
+    """Developer / server tool (tools/map_flash_pass.py, coach 19 Dec 2026): every frame through the scanner's own map
+    and inventory gates finds a map shown for a fraction of a second between two keyframes, and the opens the scan
+    missed are ADDED to it, marked "flash"; the scan's own entries never change, an overlapping open is not added
+    twice, a second run replaces only its own entries, a scan without the field gets none."""
+    import subprocess
+    root = Path(__file__).resolve().parent.parent
+    for p in (root / "scanner", root / "tools"):
+        if str(p) not in sys.path: sys.path.insert(0, str(p))
+    import map_flash_pass as F
+    import numpy as np
+    import pcs_scan
+    import pcs_hud
+    saved = (pcs_scan.DECODER, pcs_hud.DEC)
+    try:
+        _map_flash_pass_checks(F, np, pcs_scan, subprocess)
+    finally:
+        pcs_scan.DECODER, pcs_hud.DEC = saved          # run() sets the decoder: later tests pick their own
+
+
+def _map_flash_pass_checks(F, np, pcs_scan, subprocess):
+    # outputs: never over the --scan file, never on E: outside the Training footage folder; written in one step
+    d = TMP / f"fp-{_uniq()}"
+    d.mkdir()
+    sp = d / "rec.flash.scan.json"
+    sp.write_text("{}", encoding="utf-8")
+    for bad in ((str(d / "rec.mp4"), str(sp), str(d)), ("rec.mp4", "s.json", "E:\\other"), ("rec.mp4", "s.json", "e:/")):
+        try:
+            F.out_paths(*bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"not refused: {bad}")
+    ok = F.out_paths("x/rec.mp4", str(d / "rec.scan.json"), str(d))      # the scanner's own name is never written
+    assert ok["scan"].endswith("rec.flash.scan.json") and ok["flashes"].endswith("rec.flashes.json"), ok
+    F.out_paths("rec.mp4", "s.json", F.TRAINING + "\\passes")           # inside the Training footage folder: fine
+    F.write_json(ok["scan"], {"a": "é"})
+    assert json.loads(Path(ok["scan"]).read_text(encoding="utf-8")) == {"a": "é"} and not Path(ok["scan"] + ".part").exists()
+    # the open logic
+    rows = [(0.0, 0), (0.1, 1), (0.2, 1), (0.3, 0), (0.5, 1), (2.0, 1), (2.1, 0), (3.0, 1), (3.1, 1)]
+    assert F.runs(rows, join=0.5, min_frames=2) == [[0.1, 0.5], [3.0, 3.1]]     # 2.0 alone: one frame, not a look
+    games = [{"tStart": 100.0, "tEndGame": 300.0}, {"tStart": 400.0, "skipped": "wildcard"}, {"tStart": 600.0, "tEndGame": 700.0}]
+    assert F.windows(games) == [(100.0, 302.0), None, (600.0, 702.0)]
+    scan = {"games": [{"tStart": 100.0, "tEndGame": 300.0, "mapOpens": [[120.0, 122.0], [150.0, 150.0]],
+                       "inventoryOpens": [[200.0, 203.0, "inventory"]]},
+                      {"tStart": 400.0, "skipped": "wildcard"}]}
+    fine = {0: {"map": [[119.9, 122.3], [130.2, 130.6], [149.6, 150.1]], "inventory": [[201.0, 201.5], [250.0, 250.4]]}}
+    F.merge(scan, fine, {"decoder": "test"})
+    g = scan["games"][0]
+    assert g["mapOpens"] == [[120.0, 122.0], [130.2, 130.6, "map", "flash"], [150.0, 150.0]], g["mapOpens"]
+    assert g["inventoryOpens"] == [[200.0, 203.0, "inventory"], [250.0, 250.4, "inventory", "flash"]], g["inventoryOpens"]
+    assert "mapOpens" not in scan["games"][1]
+    assert scan["flashPass"]["added"] == {"map": 1, "inventory": 1} and scan["flashPass"]["v"] == F.V
+    F.merge(scan, {0: {"map": [[130.2, 130.7]], "inventory": []}}, {})      # again: only its own entries replaced
+    assert g["mapOpens"] == [[120.0, 122.0], [130.2, 130.7, "map", "flash"], [150.0, 150.0]], g["mapOpens"]
+    assert g["inventoryOpens"] == [[200.0, 203.0, "inventory"]]
+    # a real video (CPU decoding): 2 s at 60 fps, keyframes at 0 and 1 s; the map's key-hint bar and M keycap show
+    # from 0.35 to 0.55 s only, between the keyframes; from 1.2 to 1.4 s the same dark bar with a wider keycap (the
+    # inventory's "ESC Back", the spectate screen's "LSHIFT"): the scanner's gate passes it, the pass does not
+    vid = TMP / f"flash-{_uniq()}.mp4"
+    on = "enable='between(t,0.35,0.55)'"
+    esc = "enable='between(t,1.2,1.4)'"
+    vf = (f"drawbox=x=0:y=1356:w=2560:h=80:color=black:t=fill:{on},"
+          f"drawbox=x=84:y=1372:w=30:h=50:color=white:t=fill:{on},"
+          f"drawbox=x=0:y=1356:w=2560:h=80:color=black:t=fill:{esc},"
+          f"drawbox=x=76:y=1372:w=60:h=50:color=white:t=fill:{esc}")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x808080:s=2560x1440:r=60:d=2",
+                    "-vf", vf, "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-pix_fmt", "yuv420p", str(vid)],
+                   check=True, stdin=subprocess.DEVNULL, creationflags=0x08000000 if os.name == "nt" else 0)
+    scan = {"games": [{"tStart": 0.0, "tEndGame": 1.9, "mapOpens": [], "inventoryOpens": []}]}
+    fine, info = F.run(str(vid), scan, want="cpu", quiet=True)
+    m = fine[0]["map"]
+    assert len(m) == 1 and abs(m[0][0] - 0.35) < 0.02 and abs(m[0][1] - 0.55) < 0.02, m
+    assert fine[0]["inventory"] == [] and fine[0]["frames"] >= 115 and info["decoder"] == "CPU", (fine, info)
+    a = np.zeros((1440, 2560, 3), np.uint8); a[1372:1422, 76:136] = 255
+    assert pcs_scan.MapReader.is_map(a) and F.wide_key(a) and not F.map_gate(a, False)
+    a[1372:1422, 114:136] = 0
+    assert F.map_gate(a, False) and not F.map_gate(a, True)      # the M keycap: a map, unless the inventory shows
+    F.merge(scan, fine, info)
+    assert scan["games"][0]["mapOpens"] == [m[0] + ["map", "flash"]]
+    # the scan's own entries keep their order and place, even out of order; new ones go in between
+    own = [[0.4, 0.4], [0.2, 0.3], [0.9, 0.9]]
+    scan = {"games": [{"tStart": 0.0, "mapOpens": [list(e) for e in own]}]}
+    F.merge(scan, {0: {"map": [[0.6, 0.7]]}}, {})
+    mo = scan["games"][0]["mapOpens"]
+    assert [e for e in mo if len(e) < 4] == own and [0.6, 0.7, "map", "flash"] in mo, mo
+    # the bands piped crop-first give the same RGB bytes as the scanner's own keyframes() (whole frame, scaled)
+    vid2 = TMP / f"bands-{_uniq()}.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=2560x1440:r=60:d=1",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-pix_fmt", "yuv420p", str(vid2)],
+                   check=True, stdin=subprocess.DEVNULL, creationflags=0x08000000 if os.name == "nt" else 0)
+    pcs_scan.DECODER = ("CPU", []); pcs_scan.HUD.DEC = []
+    kf = pcs_scan.keyframes(str(vid2)); bf = F.band_frames(str(vid2), 0.0, 0.5, ("CPU", [], ""))
+    try:
+        t_key, whole = next(kf)
+        t_band, bands = next(bf)
+        assert abs(t_key - t_band) < 0.001, (t_key, t_band)
+        for y0, y1 in F.BANDS:
+            assert np.array_equal(whole[y0:y1], bands[y0:y1]), (y0, y1)
+    finally:
+        kf.close(); bf.close()
 
 
 def test_sound_ring_moving():

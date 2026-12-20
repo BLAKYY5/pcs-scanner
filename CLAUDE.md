@@ -1230,7 +1230,7 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   brief moment"): every keyframe (one a second) goes through the full map's cheap gate (`MapReader.is_map`, ~1 ms: dark
   key-hint bar + M keycap / Close Map; also zoomed or half-open maps, which the map readers skip), and for `mapOpens`
   also positive map evidence (`MapReader.is_big_map`, 1.16.3: read as a map, or the map square's straight left / right
-  edges at x 603 / 1957, 4:3 stretched 648 / 1912, on >= 25 % of rows): the gate alone also passed the inventory, menus
+  edges at x 603 / 1957, 4:3 stretched 648 / 1912, on >= 25 % of rows; a half-open map still animating in may be left out when its edges aren't in place yet): the gate alone also passed the inventory, menus
   ("ESC Back"), death and spectate screens, 40-50 % of 1.16.2's opens. Recap check set split, dev (2 Oct, 25 Nov,
   4 Dec, 6 Dec 16.51; SP, ED, BM): opens 376 -> 175; by eye, 16.51 / 25 Nov / 4 Dec every gated keyframe (351: 103 maps
   all kept, 248 other screens all dropped), 2 Oct samples (93 dropped, 108 kept: none wrong). Held-out 6 Dec 21.31, one
@@ -1245,7 +1245,9 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   ring reveal seen 17 s earlier), ~2.3 s each on the test PC (CPU decoding). A map shown for less than a second between two
   keyframes is not seen: the same gates on every 3rd frame (20 Hz) of 2 games of 6 Dec 21.31 found 110 map opens (gate
   runs < 0.5 s apart joined), 61 of them shorter than 1 s: the keyframes saw 38 of those and all 49 longer ones
-  (inventory: 57, 45 < 1 s, 24 seen, all 12 longer ones); every open in the scan was one of them. Catching the rest
+  (inventory: 57, 45 < 1 s, 24 seen, all 12 longer ones); every open in the scan was one of them. (Those map counts
+  include inventory and spectate screens, which pass `is_map`: real map opens there were 55, 16 under 1 s, 13 seen;
+  see "Map flash pass".) Catching the rest
   needs every frame decoded: ~7x the keyframe pass's decoding even with the frames kept on the GPU. Both fields are in `GAME_FIELDS`; the review
   player's **Map · ring** tab (`opensHTML`) lists the opens, ring phases (countdown, closing start, closed), the rings
   read on the map (`ringCircles`, with the map open they came from), ring ends (`ringEnds`, at the first map read that
@@ -1312,6 +1314,29 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   run unchanged. Cache folder: `--cache` or `PCS_REGION_CACHE` (the coach's: `D:\tools\pcs-test-exe\region-cache`).
   It is game footage: never in the repo. 16:9 recordings only. Caches built before 16 Nov 2026 cut the counters box
   at x = 1990, which hides the skull of ranked kills: OwnStats leaves those kills unread on them (real frames are fine).
+- **Map flash pass** (`tools/map_flash_pass.py "<rec>" --scan <rec>.scan.json --out DIR`, coach 19 Dec 2026: "Also do
+  the map flashes server pass"; for the team server PC, on full recordings that are on that PC: the hub only ever gets
+  keyframes-only copies). Every frame of each game window (as `screen_opens`) decoded on the GPU (d3d11va, else cuda,
+  frames kept on the GPU; only two bands, rows 1360..1432 and 218..254, cut, repacked as `HUD.sw_format` and piped as
+  RGB; other sizes / black bars go the scan's whole-frame way), the scanner's own `MapReader.is_map` and
+  `pcs_inventory.is_open` on each; a map frame must also not be an inventory frame nor show a wider keycap than the
+  map's "M" (`wide_key`: x 116..122 lit at rows 1380..1415). **`is_map` alone also passes the inventory and menus
+  ("ESC Back") and the death / spectate screen ("LSHIFT Show Player Banner")**: on 6 Dec 21.31, 105 of the scan's 253
+  keyframe `mapOpens` (1.16.2) were such screens (the scan's ring / icon readers are not fooled: they need the map's
+  beacons). **In-sample**: the `wide_key` rule and the 105 / 253 were found while looking at 6 Dec 21.31 frames, so
+  **6 Dec 21.31 is no longer clean held-out for map-gate checks, nor for recap checks** (its frames were looked at);
+  checked afterwards on 16.51 (dev). The scanner's own map check is being fixed on dev only (branch
+  map-check-not-menus); once it lands the pass calls it instead of its own copy, and a never-used recording is checked
+  by eye (~20 added map opens). Opens = gate frames < 0.5 s apart, at least 2 frames. Writes in `--out` (refused on E:
+  outside its Training footage folder, and when an output would be the `--scan` file; temporary name then rename)
+  `<rec>.flashes.json` (every open found, times only) and `<rec>.flash.scan.json` (never the scanner's own
+  `<rec>.scan.json` name): the scan with the missed opens ADDED (`mapOpens` += `[t0, t1, "map", "flash"]`,
+  `inventoryOpens` += `[t0, t1, "inventory", "flash"]`; the scan's own entries never change nor move, new ones are
+  inserted in time order; an open overlapping one the scan has is not added; a second run replaces only "flash"
+  entries; top level `flashPass`). The app's review reads `[a, b]` of each entry and says "a flash, N ms" for "flash"
+  ones (`openFor`); the hub's importer keeps neither field (nothing reaches the hub). ffmpeg runs below normal
+  priority; a 10-bit recording comes down from the GPU as P010; no GPU = a warning, then the CPU. 16:9 only, scans
+  1.16.2+. Numbers (6 Dec 21.31 in-sample, 16.51; ~6.5 min per hour of game on the RTX 3060) in the PR.
 - **Synthetic 4:3 stretched video** (`tools/stretch43.py video <16:9 rec> <out.mp4>`): each keyframe rebuilt as a 4:3
   stretched player's recording shows its HUD (top band squashed to the top, bottom band to the bottom, middle centred,
   then down to 1440 x 1080 and up again), all-intra H.264 with the same times and the game audio. HUD readers only:
