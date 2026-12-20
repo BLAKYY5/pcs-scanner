@@ -2469,6 +2469,45 @@ def test_screen_opens():
     assert pcs_scan._spans([1.0, 2.0, 4.0]) == [[1.0, 2.0], [4.0, 4.0]]
 
 
+def test_map_open_needs_the_map():
+    """mapOpens counts real full maps only (1.16.2 counted any screen with a key hint at the bottom left: inventory,
+    menus, death and spectate screens, 40-50 % of its opens). A screen with the map's key-hint bar but no map square
+    passes the cheap gate and is not a map; the same screen with the map square (its straight left / right edges) is,
+    on 16:9 and 4:3 stretched; a frame the map reader read is a map whatever its edges."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+    import numpy as np
+    import pcs_scan
+    M = pcs_scan.MapReader
+    rng = np.random.default_rng(5)
+    yy, xx = np.mgrid[0:1440, 0:2560]
+    world = np.stack([(60 + xx / 25) % 256, (90 + yy / 18) % 256, 120 + 40 * np.sin(xx / 300.0)], -1)
+    world = np.clip(world + rng.normal(0, 2, world.shape), 0, 255).astype(np.uint8)    # smooth game world
+    world[1362:1430] = 10; world[1375:1420, 80:120] = 230                              # key-hint bar + a white keycap
+    assert M.is_map(world) and not M.is_big_map(world)                                 # menu / death / spectate screen
+    edge = world.copy(); edge[:1340, 603:1400] = (30, 40, 70)                            # one straight edge only
+    assert not M.is_big_map(edge)
+    assert M.is_big_map(world, read={"map": "ED"})                                     # read as a map: a map
+    for st, (x0, x1) in ((False, M.EDGES), (True, M.EDGES_43)):
+        mp = world.copy()
+        mp[:1340, x0:x1] = np.clip(rng.normal((40, 50, 90), 12, (1340, x1 - x0, 3)), 0, 255).astype(np.uint8)
+        assert M.is_big_map(mp, st) and M.is_big_map(mp.astype(np.int16), st), st      # the map square
+        assert not M.is_big_map(mp, not st), st                                        # the other layout's columns
+        bare = mp.copy(); bare[1362:1430] = 120                                        # no key-hint bar: no map
+        assert not M.is_big_map(bare, st)
+    # a busy, textured world (blocky patches + noise), and straight vertical edges on the map's two columns over part
+    # of the rows: the share of rows decides (other screens on our recordings reached 0.12, maps 0.51 or more)
+    tex = rng.integers(0, 256, (1440 // 16 + 1, 2560 // 16 + 1, 3)).repeat(16, 0).repeat(16, 1)[:1440, :2560]
+    tex = np.clip(tex + rng.normal(0, 25, tex.shape), 0, 255).astype(np.uint8)
+    tex[1362:1430] = 10; tex[1375:1420, 80:120] = 230
+    assert M.is_map(tex) and not M.is_big_map(tex) and not M.is_big_map(tex, True)
+    for rows, want in ((156, False), (520, True)):                                   # 12 % / 40 % of the rows
+        p = tex.copy(); r = slice(40, 40 + rows)
+        p[r, 580:603] = (15, 15, 20); p[r, 603:630] = (120, 120, 130)
+        p[r, 1930:1957] = (120, 120, 130); p[r, 1957:1980] = (15, 15, 20)
+        assert abs(M.edge_share(p, M.EDGES[0]) - rows / 1300) < 0.02, (rows, M.edge_share(p, M.EDGES[0]))
+        assert M.is_big_map(p) is want, rows
+
+
 def test_map_flash_pass():
     """Developer / server tool (tools/map_flash_pass.py, coach 19 Dec 2026): every frame through the scanner's own map
     and inventory gates finds a map shown for a fraction of a second between two keyframes, and the opens the scan

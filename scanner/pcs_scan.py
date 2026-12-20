@@ -244,6 +244,31 @@ class MapReader:
         if (HUD.minmax(a[1375:1420, 80:120])[0] > 200).mean() > 0.3: return True
         wf = (HUD.minmax(a[1375:1420, 40:320])[0] > 170).mean()
         return 0.04 < wf < 0.5
+    # is_map's key-hint test also passes on other screens with a key hint at the bottom left: the inventory and menus
+    # ("ESC Back"), the death screen ("LSHIFT Show Player Banner") and spectating ("Next Teammate"): 1.16.2's mapOpens
+    # held 40-50 % such screens. The full map itself (unzoomed, zoomed, any map) is drawn in a fixed square: the map
+    # picture's straight left and right edges at x 603 / 1957 at 1440p (the fast path's M0; 4:3 stretched: 648 / 1912,
+    # ST_MAP_M0, rows already remapped by view_map), with the game world beside it. Positive evidence, whatever the key
+    # glyphs (controller players' "Close Map" was never seen).
+    EDGES = (603, 1957)
+    EDGES_43 = (648, 1912)
+    EDGE_MIN = 0.25         # share of rows where the edge shows, on both sides (dev: maps >= 0.51, other screens <= 0.12)
+    @staticmethod
+    def edge_share(a, x):
+        """Share of rows (40..1340, every 4th) with a straight vertical edge at column x: the colour jumps across x
+        (summed over R, G, B, > 24) and more than twice as much as just beside it on either side."""
+        g = a[40:1340:4, x - 7:x + 7].astype(np.int16)          # columns x-7 .. x+6
+        d = np.abs(g[:, 9] - g[:, 4]).sum(1)                      # x+2 vs x-3: across the edge
+        s = np.maximum(np.abs(g[:, 4] - g[:, 0]).sum(1), np.abs(g[:, 13] - g[:, 9]).sum(1))   # beside it
+        return float(((d > 24) & (d > 2 * s)).mean())
+    @classmethod
+    def is_big_map(cls, a, stretched=False, gate=None, read=None):
+        """The full map is really on screen (games[].mapOpens): is_map's cheap gate AND positive map evidence: the
+        frame was read as a map (read: MapReader.read's result, when the caller has it), or the map square's two
+        straight edges show. Inventory, menus, death and spectate screens pass the gate but have no such edges."""
+        if not (cls.is_map(a) if gate is None else gate): return False
+        if read: return True
+        return all(cls.edge_share(a, x) >= cls.EDGE_MIN for x in (cls.EDGES_43 if stretched else cls.EDGES))
     def read(self, a, stretched=False, gate=None):
         """a: the frame (uint8 or int16); the map area is made int16 here for its arithmetic. gate = is_map(a) when
         the caller has it already."""
@@ -724,8 +749,9 @@ def scan_frames(frames, snapdir=None, total=0, quiet=False, perf=None):
             if d: events.append({'t': round(t, 2), 'kind': 'drop', 'data': d}); votes[st] += 1; break
             vm = view_map(img) if st else img
             gate = MapReader.is_map(vm)      # the full map is open (also zoomed or half open: those are not read)
-            map_open = map_open or gate
             d = mr.read(vm, st, gate)
+            # mapOpens: the gate alone also passes on inventory / menus / death / spectate screens (1.16.2)
+            map_open = map_open or MapReader.is_big_map(vm, st, gate, d)
             if d:
                 events.append({'t': round(t, 2), 'kind': 'map', 'data': d}); votes[st] += 1; map_read = True
                 # A map open's first keyframe is always read for rings and icons: a map flashed on screen for a moment
@@ -1211,8 +1237,9 @@ def _spans(ts, join=OPEN_JOIN):
 
 
 def screen_opens(games, map_open):
-    """Per game (added, nothing changed): mapOpens = [[t0, t1]] every time the full map was open (also zoomed or half
-    open, also in the dropship), from every keyframe; inventoryOpens = [[t0, t1, "inventory"]] from the inventory
+    """Per game (added, nothing changed): mapOpens = [[t0, t1]] every time the full map was open (also zoomed, also
+    in the dropship), from every keyframe whose map MapReader.is_big_map confirms (read as a map, or the map square's
+    edges in place: since 1.16.3; a half-open map still animating in may be left out when its edges aren't there yet); inventoryOpens = [[t0, t1, "inventory"]] from the inventory
     reader's opens (`games[].inventory`, 16:9 only). The two join keyframes differently on purpose: a map open ends at
     a gap over OPEN_JOIN (1.5 s), an inventory open at pcs_inventory.OPEN_GAP (3.5 s: tooltips and dragged items hide
     the screen's marks for a keyframe or two, and `inventory` keeps one entry per open; splitting it here would make

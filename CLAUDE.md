@@ -1228,7 +1228,15 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
   except the ring reads below.
 - **Map and inventory opens** (19 Dec 2026, coach: "sometimes players simply flash their map on screen for a very
   brief moment"): every keyframe (one a second) goes through the full map's cheap gate (`MapReader.is_map`, ~1 ms: dark
-  key-hint bar + M keycap / Close Map; also zoomed or half-open maps, which the map readers skip) and the inventory
+  key-hint bar + M keycap / Close Map; also zoomed or half-open maps, which the map readers skip), and for `mapOpens`
+  also positive map evidence (`MapReader.is_big_map`, 1.16.3: read as a map, or the map square's straight left / right
+  edges at x 603 / 1957, 4:3 stretched 648 / 1912, on >= 25 % of rows; a half-open map still animating in may be left out when its edges aren't in place yet): the gate alone also passed the inventory, menus
+  ("ESC Back"), death and spectate screens, 40-50 % of 1.16.2's opens. Recap check set split, dev (2 Oct, 25 Nov,
+  4 Dec, 6 Dec 16.51; SP, ED, BM): opens 376 -> 175; by eye, 16.51 / 25 Nov / 4 Dec every gated keyframe (351: 103 maps
+  all kept, 248 other screens all dropped), 2 Oct samples (93 dropped, 108 kept: none wrong). 6 Dec 21.31 (not a clean
+  held-out any more: its frames were looked at for the flash pass, see "Map flash pass"; never used to tune this rule),
+  one run with the final code: 253 -> 139, 75 dropped + 72 kept sampled, none wrong. Rest of scan.json / feed.json
+  identical, same scan time. 4:3 stretched edges from `ST_MAP_M0`, not checked on real footage), and the inventory
   screen's (`pcs_inventory.is_open`, 0.4 ms). Per game (`screen_opens`): `mapOpens` = [[t0, t1]] (keyframes <= 1.5 s
   apart joined; t0 = t1 = seen on one keyframe) and `inventoryOpens` = [[t0, t1, "inventory"]] (the inventory reader's
   opens, 16:9 only; a death box screen is not told apart). A map open's first unzoomed keyframe always gets its ring
