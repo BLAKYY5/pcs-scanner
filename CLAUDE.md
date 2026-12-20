@@ -1318,17 +1318,18 @@ Bump `VERSION` in `scanner/pcs_scan.py` once per release PR (currently 1.16.1 is
 - **Map flash pass** (`tools/map_flash_pass.py "<rec>" --scan <rec>.scan.json --out DIR`, coach 19 Dec 2026: "Also do
   the map flashes server pass"; for the team server PC, on full recordings that are on that PC: the hub only ever gets
   keyframes-only copies). Every frame of each game window (as `screen_opens`) decoded on the GPU (d3d11va, else cuda,
-  frames kept on the GPU; only two bands, rows 1360..1432 and 218..254, cut, repacked as `HUD.sw_format` and piped as
-  RGB; other sizes / black bars go the scan's whole-frame way), the scanner's own `MapReader.is_map` and
-  `pcs_inventory.is_open` on each; a map frame must also not be an inventory frame nor show a wider keycap than the
-  map's "M" (`wide_key`: x 116..122 lit at rows 1380..1415). **`is_map` alone also passes the inventory and menus
-  ("ESC Back") and the death / spectate screen ("LSHIFT Show Player Banner")**: on 6 Dec 21.31, 105 of the scan's 253
-  keyframe `mapOpens` (1.16.2) were such screens (the scan's ring / icon readers are not fooled: they need the map's
-  beacons). **In-sample**: the `wide_key` rule and the 105 / 253 were found while looking at 6 Dec 21.31 frames, so
-  **6 Dec 21.31 is no longer clean held-out for map-gate checks, nor for recap checks** (its frames were looked at);
-  checked afterwards on 16.51 (dev). The scanner's own map check is being fixed on dev only (branch
-  map-check-not-menus); once it lands the pass calls it instead of its own copy, and a never-used recording is checked
-  by eye (~20 added map opens). Opens = gate frames < 0.5 s apart, at least 2 frames. Writes in `--out` (refused on E:
+  frames kept on the GPU; only two bands, rows 1360..1432 and 218..254, and four narrow column strips over rows
+  40..1340 (x 596..610, 1950..1964, 640..656, 1904..1920: the map square's edges, `STRIPS`, piped transposed) cut,
+  repacked as `HUD.sw_format`, converted to RGB and piped; other sizes / black bars go the scan's whole-frame way; same
+  RGB bytes as the scan's keyframes, checked CPU and d3d11va), then the scan's own map check for mapOpens
+  (`MapReader.is_big_map`: key-hint bar AND map-square edges; no map read here) and `pcs_inventory.is_open` on each.
+  **The key-hint test (`is_map`) alone also passes the inventory and menus ("ESC Back"), the death screen ("LSHIFT
+  Show Player Banner") and spectating ("Next Teammate")**: on 6 Dec 21.31, 105 of the scan's 253 keyframe `mapOpens`
+  (1.16.2) were such screens (the scan's ring / icon readers are not fooled: they need the map's beacons). Until
+  1.16.3 the pass had its own rule (`wide_key`: not inventory, no keycap wider than "M"), which let spectate screens
+  through. **In-sample**: the 105 / 253 and that rule were found while looking at 6 Dec 21.31 frames, so **6 Dec 21.31
+  is no longer clean held-out for map-gate checks, nor for recap checks** (its frames were looked at). A never-used
+  recording is still to be checked by eye (~20 added map opens). Opens = gate frames < 0.5 s apart, at least 2 frames. Writes in `--out` (refused on E:
   outside its Training footage folder, and when an output would be the `--scan` file; temporary name then rename)
   `<rec>.flashes.json` (every open found, times only) and `<rec>.flash.scan.json` (never the scanner's own
   `<rec>.scan.json` name): the scan with the missed opens ADDED (`mapOpens` += `[t0, t1, "map", "flash"]`,

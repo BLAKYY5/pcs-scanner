@@ -4,9 +4,10 @@
 A developer / server tool for the team server PC (coach, 19 Dec 2026: "Also do the map flashes server pass"), not
 part of the app (not bundled in the exe). The player's scan reads one keyframe a second: a map flashed on screen for
 less than a second between two keyframes is not seen. This pass decodes every frame of each game on the GPU and runs
-the scanner's own gates on it (`MapReader.is_map`, `pcs_inventory.is_open`; a map frame must also not be an inventory
-frame nor show a key hint wider than the map's "M": `map_gate`), then adds the opens the scan does not have to a copy
-of the scan.
+the scanner's own checks on it: the full map as the scan counts it for mapOpens (`MapReader.is_big_map`: the map's
+key-hint bar AND the map square's straight left / right edges, so the inventory, menus, death and spectate screens,
+which show a key hint at the bottom left too, are not maps) and the inventory (`pcs_inventory.is_open`), then adds the
+opens the scan does not have to a copy of the scan.
 
   python tools/map_flash_pass.py "<recording>" --scan "<recording>.scan.json" --out <dir> [--every N] [--decoder X]
 
@@ -34,10 +35,15 @@ V = 1
 SOURCE = 'flash'
 JOIN = 0.5          # s: gate frames closer than this are one open (as the 20 Hz study of 19 Dec 2026)
 MIN_FRAMES = 2      # frames in a row the gate must fire on (one frame of 60 = 17 ms is not a look)
-# Only these rows are converted to RGB and piped (y0, y1 even for 4:2:0). The gates read:
-#   is_map    a[1362:1430:2, ::4], a[1375:1420, 40:320]            (dark key-hint bar, M keycap / Close Map)
-#   is_open   a[1368:1432:8, 260:2300:16], pcs_inventory.BOXES     (dark bottom, weapon card numbers 1 and 2)
-BANDS = ((1360, 1432), (218, 254))
+# Only these parts are converted to RGB and piped (rows / columns even for 4:2:0). The checks read:
+#   is_map      a[1362:1430:2, ::4], a[1375:1420, 40:320]          (dark key-hint bar, M keycap / Close Map)
+#   is_big_map  a[40:1340:4, x - 7:x + 7] for x in MapReader.EDGES (the map square's left / right edges; 4:3: EDGES_43)
+#   is_open     a[1368:1432:8, 260:2300:16], pcs_inventory.BOXES   (dark bottom, weapon card numbers 1 and 2)
+BANDS = ((1360, 1432), (218, 254))                 # whole rows
+STRIP_ROWS = (40, 1340)                            # column strips over these rows: the map square's edges
+STRIPS = ((596, 610), (1950, 1964), (640, 656), (1904, 1920))     # 16:9 x 603 / 1957, 4:3 stretched 648 / 1912
+for _x in pcs_scan.MapReader.EDGES + pcs_scan.MapReader.EDGES_43:     # every column the edge test reads is piped
+    assert any(x0 <= _x - 7 and _x + 7 <= x1 for x0, x1 in STRIPS), _x
 NO_WINDOW, BELOW_NORMAL = 0x08000000, 0x00004000
 FLAGS = (NO_WINDOW | BELOW_NORMAL) if os.name == 'nt' else 0      # ffmpeg below normal priority, no console window
 TRAINING = 'E:\\Training footage'      # the only folder on the coach's E: drive a tool may write in
@@ -75,22 +81,29 @@ def _gpu_opts(path, want=None):
 
 
 def band_frames(path, a, b, dec, every=1):
-    """Every `every`-th frame from a to b (s, recording time), as (t, full black frame with the gate bands filled in).
-    The picture goes the scan's way (HUD.sw_format, HUD.CROP, scale to 2560 x 1440), so the gates see the scan's pixels."""
+    """Every `every`-th frame from a to b (s, recording time), as (t, full black frame with the gate bands and the
+    edge strips filled in). The picture goes the scan's way (HUD.sw_format, HUD.CROP, scale to 2560 x 1440, the same
+    RGB conversion), so the checks see the scan's pixels. Each part is cut, then converted to RGB; the strips (tall and
+    narrow) are put side by side and transposed into a few rows, so everything travels as one W-wide picture."""
     name, opts, down = dec
     sel = f"select='not(mod(n\\,{every}))'," if every > 1 else ''
-    hbands = sum(y1 - y0 for y0, y1 in BANDS)
-    split = f'split={len(BANDS)}' + ''.join(f'[s{i}]' for i in range(len(BANDS))) + ';'
-    crops = ''.join(f'[s{i}]crop={W}:{y1 - y0}:0:{y0}[c{i}];' for i, (y0, y1) in enumerate(BANDS))
-    stack = ''.join(f'[c{i}]' for i in range(len(BANDS))) + f'vstack={len(BANDS)},showinfo'
+    nb, ns = len(BANDS), len(STRIPS)
+    sy0, sy1 = STRIP_ROWS; sh = sy1 - sy0; sw = sum(x1 - x0 for x0, x1 in STRIPS)
+    hbands = sum(y1 - y0 for y0, y1 in BANDS) + sw
     fmt = HUD.sw_format(path, ['-hwaccel', 'x'])           # 'format=<the CPU decoder's pix_fmt>,' (lossless repack)
     if HUD.CROP or tuple(pcs_scan.probe(path)) != (W, H):
         # black bars or another size: the whole picture the scan's way first (slower: every frame scaled)
-        vf = sel + down + fmt + HUD.CROP + f'scale={W}:{H},' + split + crops + stack
+        pre, post = sel + down + fmt + HUD.CROP + f'scale={W}:{H},', ''
     else:
-        # 2560 x 1440 (the scale is a no-op): cut the bands first, then the same repack and RGB route on the bands only
-        # (a crop at even rows of a 4:2:0 picture keeps every value: same RGB bytes as on the whole frame)
-        vf = sel + down + split + crops + ''.join(f'[c{i}]' for i in range(len(BANDS))) + f'vstack={len(BANDS)},' + fmt + 'showinfo'
+        # 2560 x 1440 (the scale is a no-op): cut the parts first, then the same repack and RGB route on them only
+        # (a crop at even rows / columns of a 4:2:0 picture keeps every value: same RGB bytes as on the whole frame)
+        pre, post = sel + down, fmt
+    vf = pre + f'split={nb + 1}' + ''.join(f'[s{i}]' for i in range(nb + 1)) + ';'
+    vf += ''.join(f'[s{i}]crop={W}:{y1 - y0}:0:{y0},{post}format=rgb24[c{i}];' for i, (y0, y1) in enumerate(BANDS))
+    vf += f'[s{nb}]crop={W}:{sh}:0:{sy0},split={ns}' + ''.join(f'[t{j}]' for j in range(ns)) + ';'
+    vf += ''.join(f'[t{j}]crop={x1 - x0}:{sh}:{x0}:0,{post}format=rgb24[u{j}];' for j, (x0, x1) in enumerate(STRIPS))
+    vf += ''.join(f'[u{j}]' for j in range(ns)) + f'hstack={ns},transpose=0,pad={W}:{sw}:0:0[cs];'   # transpose=0: rows <-> columns
+    vf += ''.join(f'[c{i}]' for i in range(nb)) + f'[cs]vstack={nb + 1},showinfo'
     cmd = ['ffmpeg', '-hide_banner', '-nostats', '-v', 'info'] + opts + ['-copyts', '-ss', f'{max(0.0, a):.3f}', '-t', f'{b - max(0.0, a):.3f}',
            '-i', path, '-an', '-fps_mode', 'passthrough', '-filter_complex', vf, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
     pr = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
@@ -112,6 +125,8 @@ def band_frames(path, a, b, dec, every=1):
             s = np.frombuffer(buf, np.uint8).reshape(hbands, W, 3); r = 0
             for y0, y1 in BANDS:
                 full[y0:y1] = s[r:r + y1 - y0]; r += y1 - y0
+            for x0, x1 in STRIPS:                                # transposed back: one piped row = one column
+                full[sy0:sy1, x0:x1] = s[r:r + x1 - x0, :sh].transpose(1, 0, 2); r += x1 - x0
             yield t, full
     finally:
         if pr.poll() is None: pr.kill()
@@ -120,20 +135,11 @@ def band_frames(path, a, b, dec, every=1):
         raise RuntimeError(f'ffmpeg stopped (exit {rc}) in {a:.1f}..{b:.1f}: {tail}')
 
 
-def wide_key(a):
-    """MapReader.is_map's keycap test also passes on other screens with a key hint at the bottom left: the inventory
-    and menus ("ESC  Back") and the death / spectate screen ("LSHIFT  Show Player Banner"), seen on 6 Dec 21.31. The
-    map's "M" keycap ends at x ~114 at 1440p, with a dark gap before "Close Map"; those wider keycaps are lit there.
-    In-sample rule: found while looking at 6 Dec 21.31 frames (held-out in the recap set), checked on 16.51 (dev).
-    To be replaced by the scanner's own map check once it leaves these screens out (branch map-check-not-menus)."""
-    return (HUD.minmax(a[1380:1415, 116:123])[1] > 150).mean() > 0.5
-
-
-def map_gate(a, inv=None):
-    """The full map is open: the scanner's gate, minus the inventory screen and the screens with a wider key hint."""
-    if not pcs_scan.MapReader.is_map(a): return False
-    if (pcs_inventory.is_open(a) if inv is None else inv): return False
-    return not wide_key(a)
+def map_gate(a):
+    """The full map is open, as the scan counts it for mapOpens (`MapReader.is_big_map`: key-hint bar AND the map
+    square's edges; no map read here: only bands and strips are piped). The key-hint test alone also passes the
+    inventory, menus, death and spectate screens. 16:9 (the pass refuses 4:3 stretched recordings)."""
+    return pcs_scan.MapReader.is_big_map(a)
 
 
 def runs(rows, join=JOIN, min_frames=MIN_FRAMES):
@@ -190,8 +196,7 @@ def _game(path, a, b, dec, every, frames_too):
     rows_m, rows_i = [], []; tg = time.time(); gt = 0.0
     for t, img in band_frames(path, a, b, dec, every):
         t1 = time.time()
-        inv = pcs_inventory.is_open(img)
-        rows_m.append((t, map_gate(img, inv))); rows_i.append((t, inv))
+        rows_m.append((t, map_gate(img))); rows_i.append((t, pcs_inventory.is_open(img)))
         gt += time.time() - t1
     out = {'window': [round(a, 2), round(b, 2)], 'map': runs(rows_m), 'inventory': runs(rows_i), 'frames': len(rows_m),
            'seconds': round(time.time() - tg, 1), 'gateSeconds': round(gt, 2)}
