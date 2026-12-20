@@ -21,7 +21,7 @@ import pcs_hud as HUD
 import pcs_ring, pcs_respawn, pcs_bars, pcs_mapicons, pcs_fights, pcs_usage, pcs_minimap, pcs_ranked, pcs_ammo, pcs_highlights, pcs_inventory
 import pcs_bans, pcs_recap
 
-VERSION = '1.16.2'
+VERSION = '1.16.3'
 HERE = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))  # bundled data when frozen (PCS Scanner app)
 
 def build_stamp(here=HERE):
