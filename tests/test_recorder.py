@@ -2563,14 +2563,16 @@ def _map_flash_pass_checks(F, np, pcs_scan, subprocess):
     F.merge(scan, {0: {"map": [[130.2, 130.7]], "inventory": []}}, {})      # again: only its own entries replaced
     assert g["mapOpens"] == [[120.0, 122.0], [130.2, 130.7, "map", "flash"], [150.0, 150.0]], g["mapOpens"]
     assert g["inventoryOpens"] == [[200.0, 203.0, "inventory"]]
-    # a real video (CPU decoding): 2 s at 60 fps, keyframes at 0 and 1 s; the map's key-hint bar and M keycap show
-    # from 0.35 to 0.55 s only, between the keyframes; from 1.2 to 1.4 s the same dark bar with a wider keycap (the
-    # inventory's "ESC Back", the spectate screen's "LSHIFT"): the scanner's gate passes it, the pass does not
+    # a real video (CPU decoding): 2 s at 60 fps, keyframes at 0 and 1 s; the full map (key-hint bar, M keycap and
+    # the map square at x 603..1957) shows from 0.35 to 0.55 s only, between the keyframes; from 1.2 to 1.4 s the same
+    # dark bar and a keycap with no map square (the inventory's "ESC Back", the death / spectate screens): the
+    # scanner's cheap gate passes it, the map check (MapReader.is_big_map, as the scan's mapOpens) does not
     vid = TMP / f"flash-{_uniq()}.mp4"
     on = "enable='between(t,0.35,0.55)'"
     esc = "enable='between(t,1.2,1.4)'"
     vf = (f"drawbox=x=0:y=1356:w=2560:h=80:color=black:t=fill:{on},"
           f"drawbox=x=84:y=1372:w=30:h=50:color=white:t=fill:{on},"
+          f"drawbox=x=603:y=0:w=1354:h=1340:color=0x283c64:t=fill:{on},"
           f"drawbox=x=0:y=1356:w=2560:h=80:color=black:t=fill:{esc},"
           f"drawbox=x=76:y=1372:w=60:h=50:color=white:t=fill:{esc}")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x808080:s=2560x1440:r=60:d=2",
@@ -2581,10 +2583,10 @@ def _map_flash_pass_checks(F, np, pcs_scan, subprocess):
     m = fine[0]["map"]
     assert len(m) == 1 and abs(m[0][0] - 0.35) < 0.02 and abs(m[0][1] - 0.55) < 0.02, m
     assert fine[0]["inventory"] == [] and fine[0]["frames"] >= 115 and info["decoder"] == "CPU", (fine, info)
-    a = np.zeros((1440, 2560, 3), np.uint8); a[1372:1422, 76:136] = 255
-    assert pcs_scan.MapReader.is_map(a) and F.wide_key(a) and not F.map_gate(a, False)
-    a[1372:1422, 114:136] = 0
-    assert F.map_gate(a, False) and not F.map_gate(a, True)      # the M keycap: a map, unless the inventory shows
+    a = np.full((1440, 2560, 3), 128, np.uint8); a[1356:1436] = 0; a[1372:1422, 84:114] = 255
+    assert pcs_scan.MapReader.is_map(a) and not F.map_gate(a)    # the key hint alone: not a map
+    a[:1340, 603:1957] = (40, 60, 100)
+    assert F.map_gate(a) == pcs_scan.MapReader.is_big_map(a) is True    # with the map square: a map
     F.merge(scan, fine, info)
     assert scan["games"][0]["mapOpens"] == [m[0] + ["map", "flash"]]
     # the scan's own entries keep their order and place, even out of order; new ones go in between
@@ -2593,7 +2595,8 @@ def _map_flash_pass_checks(F, np, pcs_scan, subprocess):
     F.merge(scan, {0: {"map": [[0.6, 0.7]]}}, {})
     mo = scan["games"][0]["mapOpens"]
     assert [e for e in mo if len(e) < 4] == own and [0.6, 0.7, "map", "flash"] in mo, mo
-    # the bands piped crop-first give the same RGB bytes as the scanner's own keyframes() (whole frame, scaled)
+    # the bands and the edge strips piped crop-first give the same RGB bytes as the scanner's own keyframes() (whole
+    # frame, scaled); the strips travel transposed and come back in place
     vid2 = TMP / f"bands-{_uniq()}.mp4"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=2560x1440:r=60:d=1",
                     "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-pix_fmt", "yuv420p", str(vid2)],
@@ -2606,6 +2609,11 @@ def _map_flash_pass_checks(F, np, pcs_scan, subprocess):
         assert abs(t_key - t_band) < 0.001, (t_key, t_band)
         for y0, y1 in F.BANDS:
             assert np.array_equal(whole[y0:y1], bands[y0:y1]), (y0, y1)
+        sy0, sy1 = F.STRIP_ROWS
+        for x0, x1 in F.STRIPS:
+            assert np.array_equal(whole[sy0:sy1, x0:x1], bands[sy0:sy1, x0:x1]), (x0, x1)
+        for x in pcs_scan.MapReader.EDGES + pcs_scan.MapReader.EDGES_43:      # the edge test sees the scan's pixels
+            assert pcs_scan.MapReader.edge_share(whole, x) == pcs_scan.MapReader.edge_share(bands, x), x
     finally:
         kf.close(); bf.close()
 
