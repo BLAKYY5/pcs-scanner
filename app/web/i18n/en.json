@@ -1363,6 +1363,7 @@
  "Map opened": "Map opened",
  "Inventory opened": "Inventory opened",
  "a moment (one keyframe)": "a moment (one keyframe)",
+ "a flash, {ms} ms": "a flash, {ms} ms",
  "Ring{n} countdown": "Ring{n} countdown",
  "Ring{n} closed": "Ring{n} closed",
  "current ring": "current ring",
