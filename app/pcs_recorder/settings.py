@@ -295,6 +295,9 @@ def hub_address(text) -> str:
 # Which addresses those are doesn't stand here (this code is public): the saved address is asked for /api/ping, without
 # the key, and the hub answers with its `hub_id`, a random number. Only the SHA-256 of the team hub's number stands
 # here. Another team's hub has another number and is left alone. No answer = nothing changes, asked again later.
+# The number is public: every hub tells it to whoever asks at its home address, so neither it nor the hash is a secret.
+# It tells our hub from an honest other one and proves nothing against a hostile hub, which could simply repeat it. All
+# that one could reach is that the app goes to TEAM_HUB, which proves itself with its certificate.
 TEAM_HUB = "https://hub.godspot.cc"
 TEAM_HUB_ID = "751899cf277364df26ef051c97167185b49458b942d0d3a72f70cf9cf025b596"
 _HOME_NAMES = (".local", ".lan", ".home", ".internal", ".ts.net")
@@ -308,27 +311,39 @@ def _host(url: str) -> str:
         return ""
 
 
-def _this_pc(host: str) -> bool:
-    """localhost, or a name / number that leads to this PC itself. Not known = no."""
+def _own_address(address: str) -> bool:
+    """Is it one of this PC's own addresses (home network, Tailscale, localhost)? Windows would send to it from the same
+    address. Nothing is sent: connecting a datagram socket only picks the way. Can't be told = yes."""
     import ipaddress
     import socket
-    if host == "localhost" or host.endswith(".localhost"):
+    bare, _, zone = address.partition("%")
+    ip = ipaddress.ip_address(bare)
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if ip.is_loopback or ip.is_unspecified:
+        return True
+    to = (str(ip), 9) if ip.version == 4 else (str(ip), 9, 0, int(zone) if zone.isdigit() else 0)
+    with socket.socket(socket.AF_INET if ip.version == 4 else socket.AF_INET6, socket.SOCK_DGRAM) as s:
+        s.connect(to)
+        return ipaddress.ip_address(s.getsockname()[0].partition("%")[0]) == ip
+
+
+def _this_pc(host: str) -> bool:
+    """This PC itself: localhost, its own name, or a name / number that leads to one of its own addresses. A test copy of
+    the hub has the team hub's id too, and an app that uses one on this PC must never go to the live hub. Can't be
+    told (the name isn't found, no network) = yes: such an address stays as it is, it couldn't answer either."""
+    import socket
+    if host == "localhost" or host.endswith(".localhost") or host.split(".")[0] == socket.gethostname().lower():
         return True
     try:
-        found = {str(a[4][0]).split("%")[0] for a in socket.getaddrinfo(host, None)}
-    except (OSError, UnicodeError):
-        return False
-    for a in found:
-        ip = ipaddress.ip_address(a)
-        ip = getattr(ip, "ipv4_mapped", None) or ip
-        if ip.is_loopback or ip.is_unspecified:
-            return True
-    return False
+        found = {str(a[4][0]) for a in socket.getaddrinfo(host, None)}
+        return not found or any(_own_address(a) for a in found)
+    except (OSError, ValueError):                            # a UnicodeError is a ValueError
+        return True
 
 
 def home_address(url: str) -> bool:
     """An address of the home network or Tailscale: a private IP address, a one-word name, `.local` / `.ts.net`...
-    Never a public name, never this PC itself (a coach's or a test hub on localhost)."""
+    Never a public name, never this PC itself (a coach's or a test hub here), under whatever name or address."""
     import ipaddress
     host = _host(url)
     if not host:
@@ -362,17 +377,15 @@ def move_hub(s: Settings, keep=lambda: False, asked: bool = False) -> bool:
     - everything else, and an address the player went back to: never.
     TEAM_HUB must answer first, with a valid certificate. Then `keep()` may still say no: the address stays.
     `asked`: the player pressed the button for an address held back before (`hub_url_held`, so it is proved already)."""
-    import hashlib
     old = s.hub_url
     if not old or old in (TEAM_HUB, s.hub_url_stay):
         return False
     if _host(old) != _host(TEAM_HUB) and not (asked and old == s.hub_url_held):
         if not home_address(old):
             return False
-        hub_id = ask_ping(old).get("hub_id")
-        if not isinstance(hub_id, str) or hashlib.sha256(hub_id.encode("utf-8", "replace")).hexdigest() != TEAM_HUB_ID:
+        if not is_team_hub_id(ask_ping(old).get("hub_id")):
             return False
-    if not ask_ping(TEAM_HUB) or (not asked and keep()) or s.hub_url != old:     # or changed by the player meanwhile
+    if not ask_ping(TEAM_HUB) or keep() or s.hub_url != old:     # or changed by the player meanwhile
         return False
     before = s.hub_url_old, s.hub_url_held
     s.hub_url, s.hub_url_old, s.hub_url_held = TEAM_HUB, old, ""
@@ -382,6 +395,11 @@ def move_hub(s: Settings, keep=lambda: False, asked: bool = False) -> bool:
         s.hub_url, (s.hub_url_old, s.hub_url_held) = old, before
         return False
     return True
+
+
+def is_team_hub_id(hub_id) -> bool:
+    import hashlib
+    return isinstance(hub_id, str) and hashlib.sha256(hub_id.encode("utf-8", "replace")).hexdigest() == TEAM_HUB_ID
 
 
 def hub_way_back(s: Settings) -> str:

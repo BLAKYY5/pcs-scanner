@@ -1390,5 +1390,6 @@
  "Change over to the new hub address? This PC then makes no new hub backup copies, unless the hub runs on it.": "Passer à la nouvelle adresse du hub ? Ce PC ne fait alors plus de nouvelles copies de sauvegarde du hub, sauf si le hub tourne dessus.",
  "Change over anyway": "Changer quand même",
  "There is no address to change": "Il n'y a pas d'adresse à changer",
- "The new hub address doesn't answer right now: nothing was changed. Try again later.": "La nouvelle adresse du hub ne répond pas pour le moment : rien n'a été changé. Réessaie plus tard."
+ "The new hub address doesn't answer right now: nothing was changed. Try again later.": "La nouvelle adresse du hub ne répond pas pour le moment : rien n'a été changé. Réessaie plus tard.",
+ "Changes not saved yet on this page are lost.": "Les changements non enregistrés sur cette page seront perdus."
 }

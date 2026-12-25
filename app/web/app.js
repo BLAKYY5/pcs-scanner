@@ -2021,6 +2021,7 @@ function settingsBody() {
   for (const k of ['team_link']) { const el = $('#f-' + k); if (el) body[k] = el.value.trim(); }   // hidden when icons come from the hub
   if (S.recorder) {
     for (const k of ['folder', 'hub_url', 'capture', 'yt_privacy', 'yt_audio', 'yt_when', 'yt_team', 'mic_device', 'voice_app', 'voice_exe']) { const el = $('#f-' + k); if (el) body[k] = el.value.trim(); }
+    const hu = $('#f-hub_url'); if (hu) body.hub_url_was = hu.defaultValue;      // as drawn: the app can tell a touched field from an old page
     for (const k of ['keep_days', 'max_gb', 'bitrate_mbps', 'scan_delay_s', 'yt_gap_min', 'night_from', 'night_to', 'night_idle_min', 'yt_wait_eec_h', 'nogame_keep_h', 'min_record_min', 'hl_chain_s', 'hl_multi_min', 'hl_double_s']) { const el = $('#f-' + k); const n = el ? parseInt(el.value, 10) : NaN; if (Number.isFinite(n)) body[k] = n; }   // empty box: not sent, the setting stays
     for (const k of ['game_pause', 'game_fullscreen', 'start_with_windows', 'game_audio', 'auto_scan', 'comms_consent', 'record_call', 'mic_audio', 'send_mic', 'share_tracks', 'share_clips', 'transcript_consent', 'crash_reports', 'server_scan', 'yt_enabled', 'yt_scrims_only', 'yt_eec_verified', 'night_shutdown', 'yt_wait_eec']) { const el = $('#f-' + k); if (el) body[k] = el.checked; }
     for (const k of ['hk_mark', 'hk_mute_game', 'hk_mute_discord', 'hk_mute_mic']) body[k] = $('#f-' + k).dataset.v || '';
@@ -2198,22 +2199,23 @@ function wireHubKey() {
     if (!confirmBox(t('Remove your hub key from this PC?'))) return;
     try { S = await api('/api/settings', {hub_key: null}); toast(t('Key removed.')); wireHubKey(); renderTop(); } catch (e) { toast(e.message, true); }
   };
+  const lost = () => settingsDirty() ? ' ' + t('Changes not saved yet on this page are lost.') : '';
   const change = $('#hub-change'); if (change) change.onclick = async () => {
-    if (!confirmBox(t('Change over to the new hub address? This PC then makes no new hub backup copies, unless the hub runs on it.'))) return;
+    if (!confirmBox(t('Change over to the new hub address? This PC then makes no new hub backup copies, unless the hub runs on it.') + lost())) return;
     try { S = await api('/api/hub/change', {}); toast(t('Settings saved.')); renderSettings(); renderTop(); } catch (err) { toast(tx(err.message), true); }
   };
   const back = $('#hub-back'); if (back) back.onclick = async () => {
-    if (!confirmBox(t('Use the old address again? The app then keeps it, also after the hub has moved.'))) return;
+    if (!confirmBox(t('Use the old address again? The app then keeps it, also after the hub has moved.') + lost())) return;
     try { S = await api('/api/hub/back', {}); toast(t('Settings saved.')); renderSettings(); renderTop(); } catch (err) { toast(tx(err.message), true); }
   };
   $('#hk-test').onclick = async () => {
-    const body = {hub_url: $('#f-hub_url').value.trim()}, k = $('#f-hub_key');
+    const body = {hub_url: $('#f-hub_url').value.trim(), hub_url_was: $('#f-hub_url').defaultValue}, k = $('#f-hub_key');
     if (k && k.value.trim()) body.hub_key = k.value.trim();
     $('#hk-test').disabled = true; $('#hk-result').innerHTML = '<span class="hubmsg">' + t('Testing…') + '</span>';
     try {
       S = await api('/api/settings', body);                  // the address and a new key are saved first
       if (body.hub_key) hubKeyEdit = false;
-      $('#f-hub_url').value = S.recorder.settings.hub_url;    // a sign-in link fills an empty address
+      $('#f-hub_url').value = $('#f-hub_url').defaultValue = S.recorder.settings.hub_url;    // a sign-in link fills an empty address
       const r = await api('/api/hub/test', {}); S.hub = r.hub;
       wireHubKey(); renderTop();
     } catch (e) { const o = $('#hk-result'); if (o) o.innerHTML = `<span class="hubmsg bad">${esc(tx(e.message))}</span>`; const tb = $('#hk-test'); if (tb) tb.disabled = false; }

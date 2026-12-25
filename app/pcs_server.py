@@ -46,7 +46,8 @@ REC_FIELDS = ("folder", "keep_days", "max_gb", "bitrate_mbps", "game_audio", "au
               "min_record_min", "hl_chain_s", "hl_multi_min", "hl_double_s",
               "game_pause", "game_fullscreen", "game_exes", "game_ignore")
 # The old hub's pages after the move to Godspot: read-only, at this one name. It stands here and nowhere else: never taken
-# from a setting, the saved hub address or a hub's answer, because the player's key is sent there.
+# from a setting, the saved hub address or a hub's answer, because the player's key is sent there. So the name must stay
+# ours for as long as any app can send a key there, also after the pages are closed for good.
 OLD_PAGES = "https://old.godspot.cc"
 OLD_PAGES_CLOSED = "The old hub's pages aren't there: not open yet, or closed for good. Your key and results are fine."
 OLD_PAGES_KEY = ("The old hub's pages don't take your key any more. That is so once your PC has moved to Godspot, and "
@@ -1065,10 +1066,19 @@ class Backend:
             st.save(s)
         return role != "player"
 
-    def _hub_moved(self) -> None:
-        from pcs_recorder import hub, settings as st
+    def _hub_address_changed(self) -> None:
+        """Nothing of the address before counts any more: a refusal, a wait, an update that it had offered."""
+        from pcs_recorder import hub
         hub.reset()
         self.auto.rec.next_upload = 0
+        self.update_checked = 0
+        if self.update and not self.updating():
+            self.update = None
+            self._update_changed()
+
+    def _hub_moved(self) -> None:
+        from pcs_recorder import settings as st
+        self._hub_address_changed()
         self.say(f"Your team hub's address is now {st.TEAM_HUB}. Your key stays the same.")
 
     def hub_change(self) -> dict:
@@ -1108,15 +1118,14 @@ class Backend:
 
     def hub_back(self) -> dict:
         """Settings → "Use the old address again": the address from before move_hub, which then stays."""
-        from pcs_recorder import hub, settings as st
+        from pcs_recorder import settings as st
         a = self.auto
         old = st.hub_way_back(a.s) if a else ""
         if not old:
             raise RuntimeError("There is no earlier hub address")
         a.s.hub_url, a.s.hub_url_old, a.s.hub_url_stay = old, "", old
         st.save(a.s)
-        hub.reset()
-        a.rec.next_upload = 0
+        self._hub_address_changed()
         return self.hub_state()
 
     def _old_pages_ask(self, path: str, key: str | None = None) -> tuple[int, dict]:
@@ -1133,7 +1142,9 @@ class Backend:
 
     def open_old_pages(self) -> dict:
         """The old hub's read-only pages, opened as open_hub does, or in plain words why not. The key goes there only
-        when the app is on the team hub (it is that hub's key), and after the address has answered as a hub without it."""
+        when the app is on the team hub (it is that hub's key), and after the address has answered as a hub without it.
+        That answer has to name the team hub's id in `copy_of`: the read-only copy has an id of its own. Without it no
+        key goes there."""
         import requests
         from pcs_recorder import hub, settings as st
         if not self.auto or self.auto.s.hub_url != st.TEAM_HUB:
@@ -1143,12 +1154,14 @@ class Backend:
             raise RuntimeError(hub.NO_KEY)
         try:
             code, d = self._old_pages_ask("/api/ping")
-            if code != 200 or d.get("ok") is not True:
+            if code == 429 or code >= 500:                   # the front answers, the pages behind it not
+                raise RuntimeError(OLD_PAGES_LATER)
+            if code != 200 or d.get("ok") is not True or not st.is_team_hub_id(d.get("copy_of")):
                 raise RuntimeError(OLD_PAGES_CLOSED)
             code, d = self._old_pages_ask("/api/me", key)
         except requests.RequestException as e:
             reach, text = hub.classify(e)
-            raise RuntimeError(text if reach == "offline" else OLD_PAGES_CLOSED) from None
+            raise RuntimeError({"offline": text, "address": OLD_PAGES_CLOSED}.get(reach, OLD_PAGES_LATER)) from None
         if code == 401:
             raise RuntimeError(OLD_PAGES_KEY)
         if code != 200 or not d.get("name"):
@@ -1745,9 +1758,14 @@ class Backend:
             share_before = (a.s.share_tracks, a.s.transcript_consent)
             voice_before = (a.s.comms_consent, a.s.send_mic, getattr(a.s, "record_call", False))
             from pcs_recorder import settings as st
+            shown = body.pop("hub_url_was", None)            # what the field held when the page was drawn
             if "hub_url" in body and hasattr(a.s, "hub_url_old") and st.hub_way_back(a.s) \
                     and st.hub_address(body["hub_url"]) == a.s.hub_url_old:
-                body.pop("hub_url")                          # a page opened before the address moved (hub_back goes back)
+                if shown is not None and st.hub_address(shown) == a.s.hub_url_old:
+                    body.pop("hub_url")                      # drawn before the address moved, and not touched
+                else:                                        # the player's own choice, as with hub_back; a link from the
+                    a.s.hub_url_stay = a.s.hub_url_old if shown is not None else a.s.hub_url_stay    # coach isn't one
+                    a.s.hub_url_old = ""
             for k in REC_FIELDS:
                 if k in body:
                     if isinstance(getattr(a.s, k, None), int) and not isinstance(getattr(a.s, k, None), bool):
