@@ -77,6 +77,9 @@ class Settings:
     start_with_windows: bool = True                    # app starts in the tray when Windows starts
     player: str = ""                                   # same EEC name as in the app
     hub_url: str = ""                                  # team hub, e.g. http://pcs-hub:8420 (empty = results stay on this PC)
+    hub_url_old: str = ""                              # the address before the app moved it to TEAM_HUB by itself (move_hub)
+    hub_url_held: str = ""                             # proved to be the team hub's, not moved: the hub backup copy needs it
+    hub_url_stay: str = ""                             # the player went back to this one: never moved again
     folder: str = str(Path.home() / "Videos" / "PCS Recordings")
     keep_days: int = 7                                 # delete recordings older than this
     max_gb: int = 100                                  # the recorder's files never take more than this
@@ -160,6 +163,8 @@ class Settings:
         self.scan_delay_s = max(5, min(600, int(self.scan_delay_s)))
         self.clamp_highlights()
         self.hub_url = hub_address(self.hub_url)
+        for k in ("hub_url_old", "hub_url_held", "hub_url_stay"):
+            setattr(self, k, hub_address(getattr(self, k)))
         for k in ("hk_mute_game", "hk_mute_discord", "hk_mute_mic", "hk_mark"):
             v = (getattr(self, k) or "").strip().lower().replace(" ", "")
             setattr(self, k, v if v == "" or parse_hotkey(v) else "")
@@ -281,6 +286,125 @@ def hub_address(text) -> str:
     except ValueError:
         pass
     return t
+
+
+# ------------------------------------------------------------------ the team hub's one address
+#
+# The team hub moves to another machine: its home network and Tailscale addresses stop working then, its public name
+# goes on. So an app that still has another address of THIS hub saved changes it by itself, while the old one answers.
+# Which addresses those are doesn't stand here (this code is public): the saved address is asked for /api/ping, without
+# the key, and the hub answers with its `hub_id`, a random number. Only the SHA-256 of the team hub's number stands
+# here. Another team's hub has another number and is left alone. No answer = nothing changes, asked again later.
+# The number is public: every hub tells it to whoever asks at its home address, so neither it nor the hash is a secret.
+# It tells our hub from an honest other one and proves nothing against a hostile hub, which could simply repeat it. All
+# that one could reach is that the app goes to TEAM_HUB, which proves itself with its certificate.
+TEAM_HUB = "https://hub.godspot.cc"
+TEAM_HUB_ID = "751899cf277364df26ef051c97167185b49458b942d0d3a72f70cf9cf025b596"
+_HOME_NAMES = (".local", ".lan", ".home", ".internal", ".ts.net")
+
+
+def _host(url: str) -> str:
+    from urllib.parse import urlsplit
+    try:
+        return (urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+
+
+def _own_address(address: str) -> bool:
+    """Is it one of this PC's own addresses (home network, Tailscale, localhost)? Windows would send to it from the same
+    address. Nothing is sent: connecting a datagram socket only picks the way. Can't be told = yes."""
+    import ipaddress
+    import socket
+    bare, _, zone = address.partition("%")
+    ip = ipaddress.ip_address(bare)
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if ip.is_loopback or ip.is_unspecified:
+        return True
+    to = (str(ip), 9) if ip.version == 4 else (str(ip), 9, 0, int(zone) if zone.isdigit() else 0)
+    with socket.socket(socket.AF_INET if ip.version == 4 else socket.AF_INET6, socket.SOCK_DGRAM) as s:
+        s.connect(to)
+        return ipaddress.ip_address(s.getsockname()[0].partition("%")[0]) == ip
+
+
+def _this_pc(host: str) -> bool:
+    """This PC itself: localhost, its own name, or a name / number that leads to one of its own addresses. A test copy of
+    the hub has the team hub's id too, and an app that uses one on this PC must never go to the live hub. Can't be
+    told (the name isn't found, no network) = yes: such an address stays as it is, it couldn't answer either."""
+    import socket
+    if host == "localhost" or host.endswith(".localhost") or host.split(".")[0] == socket.gethostname().lower():
+        return True
+    try:
+        found = {str(a[4][0]) for a in socket.getaddrinfo(host, None)}
+        return any(_own_address(a) for a in found)
+    except (OSError, ValueError):                            # a UnicodeError is a ValueError
+        return True
+
+
+def home_address(url: str) -> bool:
+    """An address of the home network or Tailscale: a private IP address, a one-word name, `.local` / `.ts.net`...
+    Never a public name, never this PC itself (a coach's or a test hub here), under whatever name or address."""
+    import ipaddress
+    host = _host(url)
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        home = ip.is_private or (ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10"))
+    except ValueError:
+        home = "." not in host or host.endswith(_HOME_NAMES)
+    return home and not _this_pc(host)
+
+
+def ask_ping(url: str) -> dict:
+    """The hub's /api/ping, asked WITHOUT the key. An https address has to prove itself with its certificate, and
+    nothing is followed anywhere else. {} = no usable answer."""
+    import requests
+    try:
+        with requests.get(url + "/api/ping", timeout=5, allow_redirects=False, stream=True) as r:
+            d = json.loads(next(r.iter_content(4096), b"")) if r.status_code == 200 else {}
+    except (requests.RequestException, ValueError):
+        return {}
+    return d if isinstance(d, dict) and d.get("ok") is True else {}
+
+
+def move_hub(s: Settings, keep=lambda: False, asked: bool = False) -> bool:
+    """The saved address is another one of the team hub's: it becomes TEAM_HUB and is saved; the old one is kept
+    (`hub_url_old`). The key is not touched, and not sent anywhere here. True = changed.
+    - the public name without https, or with a port: always;
+    - a home network / Tailscale address: only when the hub there says it is the team hub (TEAM_HUB_ID);
+    - everything else, and an address the player went back to: never.
+    TEAM_HUB must answer first, with a valid certificate. Then `keep()` may still say no: the address stays.
+    `asked`: the player pressed the button for an address held back before (`hub_url_held`, so it is proved already).
+    That mark is a plain field in the settings file: no protection against somebody who edits that file."""
+    import hashlib
+    old = s.hub_url
+    if not old or old in (TEAM_HUB, s.hub_url_stay):
+        return False
+    if _host(old) != _host(TEAM_HUB) and not (asked and old == s.hub_url_held):
+        if not home_address(old):
+            return False
+        hub_id = ask_ping(old).get("hub_id")
+        if not isinstance(hub_id, str) or hashlib.sha256(hub_id.encode("utf-8", "replace")).hexdigest() != TEAM_HUB_ID:
+            return False
+    if not ask_ping(TEAM_HUB) or keep() or s.hub_url != old:     # or changed by the player meanwhile
+        return False
+    before = s.hub_url_old, s.hub_url_held
+    s.hub_url, s.hub_url_old, s.hub_url_held = TEAM_HUB, old, ""
+    try:
+        save(s)
+    except OSError:
+        s.hub_url, (s.hub_url_old, s.hub_url_held) = old, before
+        return False
+    return True
+
+
+def hub_way_back(s: Settings) -> str:
+    """The address from before move_hub, while the app is still on TEAM_HUB; "" = none. The public name without https
+    is none: the key would cross the internet unprotected."""
+    old = s.hub_url_old
+    return old if old and s.hub_url == TEAM_HUB and _host(old) != _host(TEAM_HUB) else ""
 
 
 def saved_highlight_rules() -> str:

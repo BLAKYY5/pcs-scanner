@@ -58,6 +58,8 @@ jobs:
           $env:PATH = "$PWD\ffmpeg;$env:PATH"
           python tests/test_recorder.py
           if ($LASTEXITCODE) { exit 1 }
+          python tests/test_hub_address.py
+          if ($LASTEXITCODE) { exit 1 }
           python tests/test_ui.py
           if ($LASTEXITCODE) { exit 1 }
 

@@ -1374,5 +1374,22 @@
  "Ring {n} end found": "Ring {n} end found",
  "Map and inventory opens: scan again with this version": "Map and inventory opens: scan again with this version",
  "No map, inventory or ring data in this scan.": "No map, inventory or ring data in this scan.",
- "1 read": "1 read"
+ "1 read": "1 read",
+ "The app changed this address by itself. Before: {url}": "The app changed this address by itself. Before: {url}",
+ "Use the old address again": "Use the old address again",
+ "Use the old address again? The app then keeps it, also after the hub has moved.": "Use the old address again? The app then keeps it, also after the hub has moved.",
+ "The old hub after the move to Godspot: to read only.": "The old hub after the move to Godspot: to read only.",
+ "Old pages": "Old pages",
+ "Your team hub's address is now {url}. Your key stays the same.": "Your team hub's address is now {url}. Your key stays the same.",
+ "There is no earlier hub address": "There is no earlier hub address",
+ "The old hub's pages aren't there: not open yet, or closed for good. Your key and results are fine.": "The old hub's pages aren't there: not open yet, or closed for good. Your key and results are fine.",
+ "The old hub's pages don't take your key any more. That is so once your PC has moved to Godspot, and \"Back to the old app\" doesn't open them again. Ask your coach if you need something from there.": "The old hub's pages don't take your key any more. That is so once your PC has moved to Godspot, and \"Back to the old app\" doesn't open them again. Ask your coach if you need something from there.",
+ "The old hub's pages can't be opened right now. Try again in a few minutes.": "The old hub's pages can't be opened right now. Try again in a few minutes.",
+ "The old hub's pages belong to the team hub: set its address first (Settings → Team hub)": "The old hub's pages belong to the team hub: set its address first (Settings → Team hub)",
+ "The hub's new address is {url}. This PC keeps the old one, because the hub backup copy works only there. When the old address is switched off, the copy stops too. If you change over now, this PC makes no new copies, unless the hub runs on it. Copies already made stay.": "The hub's new address is {url}. This PC keeps the old one, because the hub backup copy works only there. When the old address is switched off, the copy stops too. If you change over now, this PC makes no new copies, unless the hub runs on it. Copies already made stay.",
+ "Change over to the new hub address? This PC then makes no new hub backup copies, unless the hub runs on it.": "Change over to the new hub address? This PC then makes no new hub backup copies, unless the hub runs on it.",
+ "Change over anyway": "Change over anyway",
+ "There is no address to change": "There is no address to change",
+ "The new hub address doesn't answer right now: nothing was changed. Try again later.": "The new hub address doesn't answer right now: nothing was changed. Try again later.",
+ "Changes not saved yet on this page are lost.": "Changes not saved yet on this page are lost."
 }
