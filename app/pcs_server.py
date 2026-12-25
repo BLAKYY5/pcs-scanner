@@ -1143,8 +1143,8 @@ class Backend:
     def open_old_pages(self) -> dict:
         """The old hub's read-only pages, opened as open_hub does, or in plain words why not. The key goes there only
         when the app is on the team hub (it is that hub's key), and after the address has answered as a hub without it.
-        That answer has to name the team hub's id in `copy_of`: the read-only copy has an id of its own. Without it no
-        key goes there."""
+        That answer has to say in `copy_of` whose copy it is, as the SHA-256 of the team hub's id (the read-only copy has
+        an id of its own). Anything else, or no such field = no key goes there."""
         import requests
         from pcs_recorder import hub, settings as st
         if not self.auto or self.auto.s.hub_url != st.TEAM_HUB:
@@ -1156,7 +1156,7 @@ class Backend:
             code, d = self._old_pages_ask("/api/ping")
             if code == 429 or code >= 500:                   # the front answers, the pages behind it not
                 raise RuntimeError(OLD_PAGES_LATER)
-            if code != 200 or d.get("ok") is not True or not st.is_team_hub_id(d.get("copy_of")):
+            if code != 200 or d.get("ok") is not True or d.get("copy_of") != st.TEAM_HUB_ID:
                 raise RuntimeError(OLD_PAGES_CLOSED)
             code, d = self._old_pages_ask("/api/me", key)
         except requests.RequestException as e:

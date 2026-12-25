@@ -336,7 +336,7 @@ def _this_pc(host: str) -> bool:
         return True
     try:
         found = {str(a[4][0]) for a in socket.getaddrinfo(host, None)}
-        return not found or any(_own_address(a) for a in found)
+        return any(_own_address(a) for a in found)
     except (OSError, ValueError):                            # a UnicodeError is a ValueError
         return True
 
@@ -377,13 +377,15 @@ def move_hub(s: Settings, keep=lambda: False, asked: bool = False) -> bool:
     - everything else, and an address the player went back to: never.
     TEAM_HUB must answer first, with a valid certificate. Then `keep()` may still say no: the address stays.
     `asked`: the player pressed the button for an address held back before (`hub_url_held`, so it is proved already)."""
+    import hashlib
     old = s.hub_url
     if not old or old in (TEAM_HUB, s.hub_url_stay):
         return False
     if _host(old) != _host(TEAM_HUB) and not (asked and old == s.hub_url_held):
         if not home_address(old):
             return False
-        if not is_team_hub_id(ask_ping(old).get("hub_id")):
+        hub_id = ask_ping(old).get("hub_id")
+        if not isinstance(hub_id, str) or hashlib.sha256(hub_id.encode("utf-8", "replace")).hexdigest() != TEAM_HUB_ID:
             return False
     if not ask_ping(TEAM_HUB) or keep() or s.hub_url != old:     # or changed by the player meanwhile
         return False
@@ -395,11 +397,6 @@ def move_hub(s: Settings, keep=lambda: False, asked: bool = False) -> bool:
         s.hub_url, (s.hub_url_old, s.hub_url_held) = old, before
         return False
     return True
-
-
-def is_team_hub_id(hub_id) -> bool:
-    import hashlib
-    return isinstance(hub_id, str) and hashlib.sha256(hub_id.encode("utf-8", "replace")).hexdigest() == TEAM_HUB_ID
 
 
 def hub_way_back(s: Settings) -> str:

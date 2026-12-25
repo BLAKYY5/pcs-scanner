@@ -34,6 +34,7 @@ from pcs_recorder import hub, settings as st  # noqa: E402
 
 KEY = "pcs_" + "k" * 43
 OURS, OTHER = "h-" + "1" * 32, "h-" + "2" * 32                # made-up hub ids
+COPY = hashlib.sha256(OURS.encode()).hexdigest()             # what a read-only copy of our hub says
 LAN, NAME, NEW, OLDP = "http://192.168.7.20:8420", "http://made-up-pc:8420", st.TEAM_HUB, srv.OLD_PAGES
 TAILNET = "http://%s:8420" % (ipaddress.ip_network("100.64.0.0/10")[70000])     # any address of that range
 TS_NAME = "http://made-up-pc.example-net.ts.net:8420"
@@ -120,7 +121,7 @@ def world(hubs=None, names=None, real=(), mine=(), no_network=False):
     was_socket, was_name = st_socket().socket, st_socket().gethostname
     st_socket().socket, st_socket().gethostname = Way, lambda: "This-PC"
     requests.get, st_socket().getaddrinfo = get, lookup
-    was_id, st.TEAM_HUB_ID = st.TEAM_HUB_ID, hashlib.sha256(OURS.encode()).hexdigest()
+    was_id, st.TEAM_HUB_ID = st.TEAM_HUB_ID, COPY
     try:
         yield asked
     finally:
@@ -547,7 +548,7 @@ def test_backup_role_is_asked_at_the_old_address():
 # ---------------------------------------------------------------- the old hub's pages
 
 def test_old_pages_open():
-    b, f = backend(fresh(NEW)), Fake(copy_of=OURS)
+    b, f = backend(fresh(NEW)), Fake(copy_of=COPY)
     with world({OLDP: f}) as asked:
         assert b.open_old_pages() == {"window": True}
     assert [u for u, _ in asked] == [OLDP + "/api/ping", OLDP + "/api/me"]
@@ -563,7 +564,7 @@ def test_old_pages_address_is_fixed():
     s = fresh(NEW, hub_url_old=planted, hub_url_stay=planted)
     s.old_pages = s.old_url = planted
     b = backend(s)
-    evil = json.dumps({"ok": True, "copy_of": OURS, "public_url": planted, "url": planted, "old_pages": planted}).encode()
+    evil = json.dumps({"ok": True, "copy_of": COPY, "public_url": planted, "url": planted, "old_pages": planted}).encode()
     with world({OLDP: Fake(ping=(200, evil, {"Location": planted}), name=planted)}) as asked:
         b.open_old_pages()
     assert all(u.startswith(OLDP + "/") for u, _ in asked) and b.opened[0][0].startswith(OLDP + "/")
@@ -583,7 +584,8 @@ def test_old_pages_not_there():
             assert fails(b.open_old_pages) == srv.OLD_PAGES_CLOSED
         assert len(asked) == 1 and not b.opened, "went on without the pages"
     for more, opens in (({}, False), ({"hub_id": OURS}, False), ({"copy_of": OTHER}, False), ({"copy_of": ""}, False),
-                        ({"copy_of": None}, False), ({"copy_of": OURS, "hub_id": OTHER}, True)):     # whose copy it is
+                        ({"copy_of": None}, False), ({"copy_of": OURS}, False), ({"copy_of": COPY.upper()}, False),
+                        ({"copy_of": [COPY]}, False), ({"copy_of": COPY, "hub_id": OTHER}, True)):     # whose copy it is
         b, f = backend(fresh(NEW)), Fake(ping=(200, json.dumps({"ok": True} | more).encode(), {}))
         with world({OLDP: f}):
             if opens:
@@ -612,13 +614,13 @@ def test_old_pages_not_there():
 
 def test_old_pages_key_retired():
     b = backend(fresh(NEW))
-    with world({OLDP: Fake(copy_of=OURS, me=401)}):
+    with world({OLDP: Fake(copy_of=COPY, me=401)}):
         text = fails(b.open_old_pages)
     assert text == srv.OLD_PAGES_KEY and "Back to the old app" in text and not b.opened
     assert hub.get_key() == KEY and hub.S.refused is None, "the team hub's own uploads must go on"
     for code in (429, 503, 403):
         b = backend(fresh(NEW))
-        with world({OLDP: Fake(copy_of=OURS, me=code)}):
+        with world({OLDP: Fake(copy_of=COPY, me=code)}):
             assert fails(b.open_old_pages) == srv.OLD_PAGES_LATER
         assert not b.opened and hub.S.wait_until == 0
     hub.set_key(None)
@@ -632,7 +634,7 @@ def test_old_pages_in_the_browser_without_the_key():
     b.open_window = lambda url, title: False
     webbrowser.open = got.append
     try:
-        with world({OLDP: Fake(copy_of=OURS)}):
+        with world({OLDP: Fake(copy_of=COPY)}):
             assert b.open_old_pages() == {"window": False}
     finally:
         webbrowser.open = was
