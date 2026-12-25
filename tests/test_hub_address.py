@@ -132,7 +132,7 @@ def fresh(url, **kw):
     return s
 
 
-def backend(s):
+def backend(s, folder="", role="player"):
     """The window's server part without starting anything of it."""
     b = srv.Backend.__new__(srv.Backend)
     b.auto = types.SimpleNamespace(s=s, rec=types.SimpleNamespace(current=None, scan_proc=None, next_upload=99.0, cleanup=lambda: 0))
@@ -141,6 +141,7 @@ def backend(s):
     b.open_window = lambda url, title: b.opened.append((url, title)) or True
     b._game_running = lambda: ""
     b._icons_soon = lambda: None
+    b._hubbackup = types.SimpleNamespace(folder=folder, role=lambda ask=True: role, is_coach=lambda: role == "coach")
     return b
 
 
@@ -310,7 +311,7 @@ def test_before_the_update_check_and_never_in_its_way():
         b, order = backend(fresh(LAN)), []
         was = core.check_update, st.move_hub
 
-        def move(s):
+        def move(s, **kw):
             order.append("address")
             if boom:
                 raise RuntimeError("x")
@@ -382,6 +383,86 @@ def test_changed_by_the_player_meanwhile():
     finally:
         st.ask_ping = was
     assert (s.hub_url, s.hub_url_old) == ("https://hub.other-team.example", "")
+
+
+# ---------------------------------------------------------------- the hub backup copy
+
+def test_backup_copy_keeps_the_address():
+    s = fresh(LAN)
+    b = backend(s, "X:\\copies", "coach")
+    with world({LAN: Fake(OURS), NEW: Fake()}):
+        assert b.move_hub() is False
+    assert (s.hub_url, s.hub_url_old) == (LAN, "") and b.said == [] and b.auto.rec.next_upload == 99.0
+    assert b.hub_state()["heldFor"] == NEW and b.hub_state()["movedFrom"] == ""
+    s = st.load()                                              # the line is still there after a restart, hub gone or not
+    b = backend(s, "X:\\copies", "coach")
+    assert s.hub_url_held == LAN and b.hub_state()["heldFor"] == NEW
+    b = backend(s, "", "coach")                                # the copy switched off: no line, and the change comes
+    assert b.hub_state()["heldFor"] == ""
+    with world({LAN: Fake(OURS), NEW: Fake()}):
+        assert b.move_hub() is True
+    assert (s.hub_url, s.hub_url_held) == (NEW, "")
+
+
+def test_backup_only_the_coach_and_only_our_hub():
+    s = fresh(LAN)                                             # a player with a drive for copies: changed as usual
+    with world({LAN: Fake(OURS), NEW: Fake()}):
+        assert backend(s, "X:\\copies", "player").move_hub() is True
+    s = fresh(LAN)                                             # not known whose key it is: nothing changes, no line
+    b = backend(s, "X:\\copies", "")
+    with world({LAN: Fake(OURS), NEW: Fake()}):
+        assert b.move_hub() is False
+    assert (s.hub_url, s.hub_url_held) == (LAN, "") and b.hub_state()["heldFor"] == ""
+    s = fresh(LAN)                                             # another team's coach: nothing is said about our hub
+    b = backend(s, "X:\\copies", "coach")
+    with world({LAN: Fake(OTHER)}):
+        assert b.move_hub() is False
+    assert s.hub_url_held == "" and b.hub_state()["heldFor"] == ""
+    s = fresh(PLAIN)                                           # the public name never gave a copy: https as usual
+    with world({NEW: Fake()}):
+        assert backend(s, "X:\\copies", "coach").move_hub() is True
+
+
+def test_backup_change_over_anyway():
+    s = fresh(LAN, hub_url_held=LAN)
+    b = backend(s, "X:\\copies", "coach")
+    down = requests.ConnectionError("down")
+    with world({NEW: down}):
+        assert "nothing was changed" in fails(b.hub_change)
+    assert (s.hub_url, s.hub_url_held) == (LAN, LAN) and b.said == []
+    new = Fake()
+    with world({NEW: new}) as asked:                           # also when the old address is gone: it was proved before
+        assert b.hub_change()["movedFrom"] == LAN
+        assert [u for u, _ in asked] == [NEW + "/api/ping"] and not new.keys()
+    assert (s.hub_url, s.hub_url_old, s.hub_url_held) == (NEW, LAN, "") and len(b.said) == 1
+    assert saved()["hub_url"] == NEW and hub.get_key() == KEY
+    for other in (dict(hub_url_held=""), dict(hub_url_held=NAME)):      # never for an address that wasn't proved
+        s = fresh(LAN, **other)
+        with world() as asked:
+            assert "no address" in fails(backend(s, "X:\\copies", "coach").hub_change) and not asked
+        assert s.hub_url == LAN
+
+
+def test_backup_role_is_asked_at_the_old_address():
+    """With the app's real HubBackup: the key goes to the address that has it already, after it proved itself."""
+    from pcs_recorder import hubbackup
+    s = fresh(LAN)
+    b = backend(s)
+    hub.reset()
+    real = b._hubbackup = hubbackup.HubBackup(lambda: s.hub_url, lambda: None, b.say, drive_exists=lambda p: False)
+    real.st = {"folder": "X:\\copies"}
+    got = []
+    was = hub.request
+    hub.request = lambda url, method, path, **kw: got.append((url, path)) or types.SimpleNamespace(
+        status_code=200, ok=True, headers={}, json=lambda: {"role": "coach", "name": "Somebody"})
+    try:
+        with world({LAN: Fake(OTHER)}):
+            assert b.move_hub() is False and got == []
+        with world({LAN: Fake(OURS), NEW: Fake()}):
+            assert b.move_hub() is False
+    finally:
+        hub.request = was
+    assert got == [(LAN, "/api/me")] and s.hub_url_held == LAN and s.hub_url == LAN
 
 
 # ---------------------------------------------------------------- the old hub's pages
@@ -460,7 +541,7 @@ def test_code():
     assert st.TEAM_HUB.startswith("https://") and srv.OLD_PAGES.startswith("https://")
     assert re.fullmatch(r"[0-9a-f]{64}", st.TEAM_HUB_ID)
     js = (ROOT / "app/web/app.js").read_text(encoding="utf-8")
-    assert "/api/hub/oldpages" in js and "/api/hub/back" in js and srv.OLD_PAGES not in js
+    assert "/api/hub/oldpages" in js and "/api/hub/back" in js and "/api/hub/change" in js and srv.OLD_PAGES not in js
     en, fr = (json.loads((ROOT / f"app/web/i18n/{c}.json").read_text(encoding="utf-8")) for c in ("en", "fr"))
     for text in (srv.OLD_PAGES_CLOSED, srv.OLD_PAGES_KEY, srv.OLD_PAGES_LATER, "Old pages",
                  "Your team hub's address is now {url}. Your key stays the same."):

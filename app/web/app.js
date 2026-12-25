@@ -1832,6 +1832,7 @@ function renderSettings() {
       <div class="form">
         <label class="field wide"><span>${t('Hub address')}</span><input id="f-hub_url" type="url" value="${esc(s.hub_url)}" placeholder="http://pcs-hub:8420"><small>${t('From your coach. Your results go here. Empty = results stay on this PC.')}</small></label>
           ${S.hub && S.hub.movedFrom ? `<div class="field wide hubfield" id="hub-moved"><small>${t('The app changed this address by itself. Before: {url}', {url: esc(S.hub.movedFrom)})} <button type="button" class="btn small ghost" id="hub-back">${t('Use the old address again')}</button></small></div>` : ''}
+          ${S.hub && S.hub.heldFor ? `<div class="field wide hubfield" id="hub-held"><small>${t("The hub's new address is {url}. This PC keeps the old one, because the hub backup copy works only there. When the old address is switched off, the copy stops too. If you change over now, this PC makes no new copies, unless the hub runs on it. Copies already made stay.", {url: esc(S.hub.heldFor)})} <button type="button" class="btn small ghost" id="hub-change">${t('Change over anyway')}</button></small></div>` : ''}
         <div class="field wide hubfield"><span>${t('Key')}</span><div id="hubKey"></div><small>${t('Your own key, or the sign-in or invite link your coach sent. Don\'t share it.')}</small></div>
       </div>
       ${switchHTML('f-server_scan', !!s.server_scan, t('Scan on the team server'), t('After a session your PC first checks which modes you played (about a minute per 40 minutes of recording). Only recordings of scrim and ranked games go to the team server (Firing Range time in them is fine), as a light copy it scans: about 0.7 GB an hour (one picture a second and the game sound, no voice). Anything else (pubs, Wildcard, a game it can\'t name) is scanned on your PC, as is everything when the server is off or busy.'))}
@@ -2196,6 +2197,10 @@ function wireHubKey() {
   const rm = $('#hk-remove'); if (rm) rm.onclick = async () => {
     if (!confirmBox(t('Remove your hub key from this PC?'))) return;
     try { S = await api('/api/settings', {hub_key: null}); toast(t('Key removed.')); wireHubKey(); renderTop(); } catch (e) { toast(e.message, true); }
+  };
+  const change = $('#hub-change'); if (change) change.onclick = async () => {
+    if (!confirmBox(t('Change over to the new hub address? This PC then makes no new hub backup copies, unless the hub runs on it.'))) return;
+    try { S = await api('/api/hub/change', {}); toast(t('Settings saved.')); renderSettings(); renderTop(); } catch (err) { toast(tx(err.message), true); }
   };
   const back = $('#hub-back'); if (back) back.onclick = async () => {
     if (!confirmBox(t('Use the old address again? The app then keeps it, also after the hub has moved.'))) return;

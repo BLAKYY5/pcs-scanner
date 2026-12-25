@@ -1052,15 +1052,45 @@ class Backend:
         return c.public()
 
     # ------------------------------------------------------------- team hub
+    def _backup_needs(self, s) -> bool:
+        """The hub's backup copy is switched on here (a folder, and the coach's key): the hub gives it only at its home
+        or Tailscale address, so that one stays, and Settings says so. Asked once both hubs have proved themselves.
+        A role that isn't known yet = stays too, asked again later. A backup never stops without a word."""
+        from pcs_recorder import settings as st
+        if not self.hubbackup.folder or not st.home_address(s.hub_url):      # the public name never gave a copy
+            return False
+        role = self.hubbackup.role()
+        if role == "coach" and s.hub_url_held != s.hub_url:
+            s.hub_url_held = s.hub_url
+            st.save(s)
+        return role != "player"
+
+    def _hub_moved(self) -> None:
+        from pcs_recorder import hub, settings as st
+        hub.reset()
+        self.auto.rec.next_upload = 0
+        self.say(f"Your team hub's address is now {st.TEAM_HUB}. Your key stays the same.")
+
+    def hub_change(self) -> dict:
+        """Settings → "Change over anyway": for an address held back for the hub backup copy."""
+        from pcs_recorder import settings as st
+        s = self.auto.s if self.auto else None
+        if s is None or not s.hub_url or s.hub_url != s.hub_url_held:
+            raise RuntimeError("There is no address to change")
+        if not st.move_hub(s, asked=True):
+            raise RuntimeError("The new hub address doesn't answer right now: nothing was changed. Try again later.")
+        self._hub_moved()
+        return self.hub_state()
+
     def move_hub(self, min_age_s: float = 0) -> bool:
         """A saved home network / Tailscale address of the team hub becomes its public one (settings.move_hub). At the
         app's start and then with the update check, always in that check's own thread (the recorder never waits for it),
-        never while a game, a recording or a scan runs. One Activity line."""
+        never while a game, a recording or a scan runs. One Activity line. Not on a PC that makes the hub backup copy."""
         s = getattr(self.auto, "s", None) if self.auto else None
         if not getattr(s, "hub_url", "") or not hasattr(s, "hub_url_stay") \
                 or time.time() - getattr(self, "_moved_at", 0) < min_age_s:
             return False
-        from pcs_recorder import hub, redaction, settings as st
+        from pcs_recorder import redaction, settings as st
         try:
             if s.hub_url_old:
                 redaction.remember_host(s.hub_url_old)       # shows as <hub> in logs, as the address in use does
@@ -1068,14 +1098,12 @@ class Backend:
                 return False
             self._moved_at = time.time()
             redaction.remember_host(s.hub_url)
-            if not st.move_hub(s):
+            if not st.move_hub(s, keep=lambda: self._backup_needs(s)):
                 return False
-            hub.reset()
-            self.auto.rec.next_upload = 0
+            self._hub_moved()
         except Exception as e:                               # never in the way of what comes after it
             logging.info("hub address: not checked (%s)", type(e).__name__)
             return False
-        self.say(f"Your team hub's address is now {st.TEAM_HUB}. Your key stays the same.")
         return True
 
     def hub_back(self) -> dict:
@@ -1139,7 +1167,9 @@ class Backend:
             return {"url": "", "key": "", "refused": False, "wait": 0, "last": {}}
         from pcs_recorder import settings as st
         moved = st.hub_way_back(a.s) if hasattr(a.s, "hub_url_old") else ""
-        return hub.public_state(a.s.hub_url) | {"movedFrom": moved, "oldPages": a.s.hub_url == st.TEAM_HUB}
+        held = bool(a.s.hub_url and getattr(a.s, "hub_url_held", "") == a.s.hub_url and self.hubbackup.folder)
+        return hub.public_state(a.s.hub_url) | {"movedFrom": moved, "oldPages": a.s.hub_url == st.TEAM_HUB,
+                                                "heldFor": st.TEAM_HUB if held else ""}
 
     def hub_test(self) -> dict:
         from pcs_recorder import hub
@@ -2242,6 +2272,9 @@ class Server:
                         return self._json(b.hub_test() | {"hub": b.hub_state()})
                     if path == "/api/hub/join":
                         return self._json(b.hub_join(str(body.get("link") or "")) | {"hub": b.hub_state()})
+                    if path == "/api/hub/change":
+                        b.hub_change()
+                        return self._json(b.state())
                     if path == "/api/hub/back":
                         b.hub_back()
                         return self._json(b.state())

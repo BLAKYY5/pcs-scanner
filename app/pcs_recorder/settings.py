@@ -78,6 +78,7 @@ class Settings:
     player: str = ""                                   # same EEC name as in the app
     hub_url: str = ""                                  # team hub, e.g. http://pcs-hub:8420 (empty = results stay on this PC)
     hub_url_old: str = ""                              # the address before the app moved it to TEAM_HUB by itself (move_hub)
+    hub_url_held: str = ""                             # proved to be the team hub's, not moved: the hub backup copy needs it
     hub_url_stay: str = ""                             # the player went back to this one: never moved again
     folder: str = str(Path.home() / "Videos" / "PCS Recordings")
     keep_days: int = 7                                 # delete recordings older than this
@@ -162,7 +163,8 @@ class Settings:
         self.scan_delay_s = max(5, min(600, int(self.scan_delay_s)))
         self.clamp_highlights()
         self.hub_url = hub_address(self.hub_url)
-        self.hub_url_old, self.hub_url_stay = hub_address(self.hub_url_old), hub_address(self.hub_url_stay)
+        for k in ("hub_url_old", "hub_url_held", "hub_url_stay"):
+            setattr(self, k, hub_address(getattr(self, k)))
         for k in ("hk_mute_game", "hk_mute_discord", "hk_mute_mic", "hk_mark"):
             v = (getattr(self, k) or "").strip().lower().replace(" ", "")
             setattr(self, k, v if v == "" or parse_hotkey(v) else "")
@@ -352,31 +354,32 @@ def ask_ping(url: str) -> dict:
     return d if isinstance(d, dict) and d.get("ok") is True else {}
 
 
-def move_hub(s: Settings) -> bool:
+def move_hub(s: Settings, keep=lambda: False, asked: bool = False) -> bool:
     """The saved address is another one of the team hub's: it becomes TEAM_HUB and is saved; the old one is kept
     (`hub_url_old`). The key is not touched, and not sent anywhere here. True = changed.
     - the public name without https, or with a port: always;
     - a home network / Tailscale address: only when the hub there says it is the team hub (TEAM_HUB_ID);
     - everything else, and an address the player went back to: never.
-    TEAM_HUB must answer first, with a valid certificate."""
+    TEAM_HUB must answer first, with a valid certificate. Then `keep()` may still say no: the address stays.
+    `asked`: the player pressed the button for an address held back before (`hub_url_held`, so it is proved already)."""
     import hashlib
     old = s.hub_url
     if not old or old in (TEAM_HUB, s.hub_url_stay):
         return False
-    if _host(old) != _host(TEAM_HUB):
+    if _host(old) != _host(TEAM_HUB) and not (asked and old == s.hub_url_held):
         if not home_address(old):
             return False
         hub_id = ask_ping(old).get("hub_id")
         if not isinstance(hub_id, str) or hashlib.sha256(hub_id.encode("utf-8", "replace")).hexdigest() != TEAM_HUB_ID:
             return False
-    if not ask_ping(TEAM_HUB) or s.hub_url != old:                   # or changed by the player meanwhile
+    if not ask_ping(TEAM_HUB) or (not asked and keep()) or s.hub_url != old:     # or changed by the player meanwhile
         return False
-    before = s.hub_url_old
-    s.hub_url, s.hub_url_old = TEAM_HUB, old
+    before = s.hub_url_old, s.hub_url_held
+    s.hub_url, s.hub_url_old, s.hub_url_held = TEAM_HUB, old, ""
     try:
         save(s)
     except OSError:
-        s.hub_url, s.hub_url_old = old, before
+        s.hub_url, (s.hub_url_old, s.hub_url_held) = old, before
         return False
     return True
 
