@@ -376,7 +376,8 @@ def move_hub(s: Settings, keep=lambda: False, asked: bool = False) -> bool:
     - a home network / Tailscale address: only when the hub there says it is the team hub (TEAM_HUB_ID);
     - everything else, and an address the player went back to: never.
     TEAM_HUB must answer first, with a valid certificate. Then `keep()` may still say no: the address stays.
-    `asked`: the player pressed the button for an address held back before (`hub_url_held`, so it is proved already)."""
+    `asked`: the player pressed the button for an address held back before (`hub_url_held`, so it is proved already).
+    That mark is a plain field in the settings file: no protection against somebody who edits that file."""
     import hashlib
     old = s.hub_url
     if not old or old in (TEAM_HUB, s.hub_url_stay):

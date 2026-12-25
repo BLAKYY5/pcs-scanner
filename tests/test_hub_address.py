@@ -427,6 +427,15 @@ def test_an_update_the_old_address_offered_is_forgotten():
     b.update, b.update_checked = offer, 5e9
     b.hub_back()
     assert b.update is None and b.update_checked == 0
+    for page in ({"hub_url": "https://hub.other-team.example", "hub_url_was": NEW}, {"hub_url": LAN, "hub_url_was": NEW}):
+        b = backend(fresh(NEW, hub_url_old=LAN))               # typed by hand
+        b.update, b.update_checked, hub.S.refused = offer, 5e9, (NEW, "x")
+        b._save_settings(page)
+        assert b.update is None and b.update_checked == 0 and b.auto.rec.next_upload == 0 and hub.S.refused is None
+    b = backend(fresh(NEW))                                    # something else saved: the offer stays
+    b.update, b.update_checked = offer, 5e9
+    b._save_settings({"hub_url": NEW, "hub_url_was": NEW, "keep_days": 12})
+    assert b.update == offer and b.update_checked == 5e9
     b = backend(fresh(NEW, hub_url_old=LAN))                   # one that is being installed right now goes on
     b.update, b.update_state = offer, {"step": "download"}
     b.hub_back()
@@ -499,6 +508,24 @@ def test_backup_only_the_coach_and_only_our_hub():
     s = fresh(PLAIN)                                           # the public name never gave a copy: https as usual
     with world({NEW: Fake()}):
         assert backend(s, "X:\\copies", "coach").move_hub() is True
+
+
+def test_backup_the_name_is_looked_up_once():
+    """The name is found when the address is checked, and not any more a moment later: the copy's address stays."""
+    s = fresh(NAME)
+    b = backend(s, "X:\\copies", "coach")
+    with world({NAME: Fake(OURS), NEW: Fake()}):
+        found, asked = st_socket().getaddrinfo, []
+
+        def once(host, *a, **kw):
+            if host == "made-up-pc":
+                asked.append(host)
+                if len(asked) > 1:
+                    raise OSError("not known")
+            return found(host, *a, **kw)
+        st_socket().getaddrinfo = once
+        assert b.move_hub() is False
+    assert asked and (s.hub_url, s.hub_url_old, s.hub_url_held) == (NAME, "", NAME)
 
 
 def test_backup_change_over_anyway():

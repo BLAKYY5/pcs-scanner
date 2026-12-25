@@ -1058,7 +1058,8 @@ class Backend:
         or Tailscale address, so that one stays, and Settings says so. Asked once both hubs have proved themselves.
         A role that isn't known yet = stays too, asked again later. A backup never stops without a word."""
         from pcs_recorder import settings as st
-        if not self.hubbackup.folder or not st.home_address(s.hub_url):      # the public name never gave a copy
+        # Only the name is compared: looking the address up again could fail this time, and then the copy would stop.
+        if not self.hubbackup.folder or st._host(s.hub_url) == st._host(st.TEAM_HUB):    # that one never gave a copy
             return False
         role = self.hubbackup.role()
         if role == "coach" and s.hub_url_held != s.hub_url:
@@ -1072,7 +1073,7 @@ class Backend:
         hub.reset()
         self.auto.rec.next_upload = 0
         self.update_checked = 0
-        if self.update and not self.updating():
+        if getattr(self, "update", None) and not self.updating():
             self.update = None
             self._update_changed()
 
@@ -1800,8 +1801,7 @@ class Backend:
                 hub.set_key(new_key)
                 a.rec.next_upload = 0                        # results waiting for the hub: try with the new key
             if a.s.hub_url != hub_before:
-                hub.reset()
-                a.rec.next_upload = 0
+                self._hub_address_changed()
             if a.s.hub_url and (new_key or a.s.hub_url != hub_before):
                 self._icons_soon()                           # the hub may have the weapon icons
             if getattr(a.s, "yt_enabled", False) and not yt_before:
