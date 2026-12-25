@@ -34,6 +34,7 @@ from pcs_recorder import hub, settings as st  # noqa: E402
 
 KEY = "pcs_" + "k" * 43
 OURS, OTHER = "h-" + "1" * 32, "h-" + "2" * 32                # made-up hub ids
+MORE = {"movedFrom", "heldFor", "oldPages"}                   # what this adds to the hub state of the page
 COPY = hashlib.sha256(OURS.encode()).hexdigest()             # what a read-only copy of our hub says
 LAN, NAME, NEW, OLDP = "http://192.168.7.20:8420", "http://made-up-pc:8420", st.TEAM_HUB, srv.OLD_PAGES
 TAILNET = "http://%s:8420" % (ipaddress.ip_network("100.64.0.0/10")[70000])     # any address of that range
@@ -387,7 +388,7 @@ def test_way_back():
         assert b.move_hub() is True
     b._save_settings({"hub_url": LAN, "hub_url_was": LAN, "keep_days": 12})      # a page drawn before, not touched
     assert s.hub_url == NEW and s.keep_days == 12
-    assert b.hub_back()["movedFrom"] == ""
+    assert b.hub_back().keys().isdisjoint(MORE)
     assert (s.hub_url, s.hub_url_old, s.hub_url_stay) == (LAN, "", LAN)
     assert hub.get_key() == KEY
     s = st.load()                                              # the next start: the player's choice stays
@@ -442,6 +443,21 @@ def test_an_update_the_old_address_offered_is_forgotten():
     assert b.update == offer
 
 
+def test_hub_state_without_a_move_is_as_before():
+    before = {"url", "key", "refused", "reach", "wait", "last"}
+    for url in ("", LAN, NAME, "http://127.0.0.1:8420", "https://hub.other-team.example"):
+        for folder in ("", "X:\\copies"):
+            state = backend(fresh(url), folder, "coach").hub_state()
+            assert set(state) == before and state == hub.public_state(url), url
+    assert set(backend(fresh(NEW)).hub_state()) == before | {"oldPages"}         # already there by itself: the button only
+    s = fresh(LAN)
+    b = backend(s)
+    with world({LAN: Fake(OURS), NEW: Fake()}):
+        assert b.move_hub() is True
+    assert set(b.hub_state()) == before | {"oldPages", "movedFrom"}
+    assert set(b.hub_back()) == before
+
+
 def test_not_saved_not_changed():
     s, was = fresh(LAN), st.save
 
@@ -480,12 +496,12 @@ def test_backup_copy_keeps_the_address():
     with world({LAN: Fake(OURS), NEW: Fake()}):
         assert b.move_hub() is False
     assert (s.hub_url, s.hub_url_old) == (LAN, "") and b.said == [] and b.auto.rec.next_upload == 99.0
-    assert b.hub_state()["heldFor"] == NEW and b.hub_state()["movedFrom"] == ""
+    assert b.hub_state()["heldFor"] == NEW and "movedFrom" not in b.hub_state()
     s = st.load()                                              # the line is still there after a restart, hub gone or not
     b = backend(s, "X:\\copies", "coach")
     assert s.hub_url_held == LAN and b.hub_state()["heldFor"] == NEW
     b = backend(s, "", "coach")                                # the copy switched off: no line, and the change comes
-    assert b.hub_state()["heldFor"] == ""
+    assert "heldFor" not in b.hub_state()
     with world({LAN: Fake(OURS), NEW: Fake()}):
         assert b.move_hub() is True
     assert (s.hub_url, s.hub_url_held) == (NEW, "")
@@ -499,12 +515,12 @@ def test_backup_only_the_coach_and_only_our_hub():
     b = backend(s, "X:\\copies", "")
     with world({LAN: Fake(OURS), NEW: Fake()}):
         assert b.move_hub() is False
-    assert (s.hub_url, s.hub_url_held) == (LAN, "") and b.hub_state()["heldFor"] == ""
+    assert (s.hub_url, s.hub_url_held) == (LAN, "") and "heldFor" not in b.hub_state()
     s = fresh(LAN)                                             # another team's coach: nothing is said about our hub
     b = backend(s, "X:\\copies", "coach")
     with world({LAN: Fake(OTHER)}):
         assert b.move_hub() is False
-    assert s.hub_url_held == "" and b.hub_state()["heldFor"] == ""
+    assert s.hub_url_held == "" and "heldFor" not in b.hub_state()
     s = fresh(PLAIN)                                           # the public name never gave a copy: https as usual
     with world({NEW: Fake()}):
         assert backend(s, "X:\\copies", "coach").move_hub() is True
@@ -600,7 +616,7 @@ def test_old_pages_address_is_fixed():
         with world() as asked:
             assert "team hub" in fails(b.open_old_pages)
         assert not asked and not b.opened, other
-        assert b.hub_state()["oldPages"] is False
+        assert "oldPages" not in b.hub_state()
 
 
 def test_old_pages_not_there():

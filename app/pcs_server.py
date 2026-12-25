@@ -1182,8 +1182,8 @@ class Backend:
         from pcs_recorder import settings as st
         moved = st.hub_way_back(a.s) if hasattr(a.s, "hub_url_old") else ""
         held = bool(a.s.hub_url and getattr(a.s, "hub_url_held", "") == a.s.hub_url and self.hubbackup.folder)
-        return hub.public_state(a.s.hub_url) | {"movedFrom": moved, "oldPages": a.s.hub_url == st.TEAM_HUB,
-                                                "heldFor": st.TEAM_HUB if held else ""}
+        more = {"movedFrom": moved, "oldPages": a.s.hub_url == st.TEAM_HUB, "heldFor": st.TEAM_HUB if held else ""}
+        return hub.public_state(a.s.hub_url) | {k: v for k, v in more.items() if v}      # only what has something to say
 
     def hub_test(self) -> dict:
         from pcs_recorder import hub
