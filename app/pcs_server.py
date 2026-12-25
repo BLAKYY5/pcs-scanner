@@ -12,6 +12,7 @@ from __future__ import annotations
 import collections
 import hashlib
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -44,6 +45,14 @@ REC_FIELDS = ("folder", "keep_days", "max_gb", "bitrate_mbps", "game_audio", "au
               "yt_team", "yt_wait_eec", "yt_wait_eec_h", "nogame_keep_h",
               "min_record_min", "hl_chain_s", "hl_multi_min", "hl_double_s",
               "game_pause", "game_fullscreen", "game_exes", "game_ignore")
+# The old hub's pages after the move to Godspot: read-only, at this one name. It stands here and nowhere else: never taken
+# from a setting, the saved hub address or a hub's answer, because the player's key is sent there.
+OLD_PAGES = "https://old.godspot.cc"
+OLD_PAGES_CLOSED = "The old hub's pages aren't there: not open yet, or closed for good. Your key and results are fine."
+OLD_PAGES_KEY = ("The old hub's pages don't take your key any more. That is so once your PC has moved to Godspot, and "
+                 "\"Back to the old app\" doesn't open them again. Ask your coach if you need something from there.")
+OLD_PAGES_LATER = "The old hub's pages can't be opened right now. Try again in a few minutes."
+MOVE_HUB_EVERY_S = 30 * 60          # a hub address that couldn't be checked is asked again after this, at the earliest
 TRACK_LABEL = {"game": "Game", "discord": "Discord", "mic": "Microphone"}
 MAX_BODY = 4 << 20                  # largest request body the page may send (bytes)
 
@@ -310,6 +319,7 @@ class Backend:
     def check_update(self, min_age_s: float = 0) -> None:
         """Ask the team hub for a newer build (when a hub address and key are set and the hub has builds), else GitHub
         for a newer release (60 requests/hour allowed without sign-in: far below what this uses)."""
+        self.move_hub(MOVE_HUB_EVERY_S)                      # first: the update is asked at the address that stays
         if time.time() - getattr(self, "update_checked", 0) < min_age_s:
             return
         self.update_checked = time.time()
@@ -1042,11 +1052,94 @@ class Backend:
         return c.public()
 
     # ------------------------------------------------------------- team hub
+    def move_hub(self, min_age_s: float = 0) -> bool:
+        """A saved home network / Tailscale address of the team hub becomes its public one (settings.move_hub). At the
+        app's start and then with the update check, always in that check's own thread (the recorder never waits for it),
+        never while a game, a recording or a scan runs. One Activity line."""
+        s = getattr(self.auto, "s", None) if self.auto else None
+        if not getattr(s, "hub_url", "") or not hasattr(s, "hub_url_stay") \
+                or time.time() - getattr(self, "_moved_at", 0) < min_age_s:
+            return False
+        from pcs_recorder import hub, redaction, settings as st
+        try:
+            if s.hub_url_old:
+                redaction.remember_host(s.hub_url_old)       # shows as <hub> in logs, as the address in use does
+            if self._backup_busy():
+                return False
+            self._moved_at = time.time()
+            redaction.remember_host(s.hub_url)
+            if not st.move_hub(s):
+                return False
+            hub.reset()
+            self.auto.rec.next_upload = 0
+        except Exception as e:                               # never in the way of what comes after it
+            logging.info("hub address: not checked (%s)", type(e).__name__)
+            return False
+        self.say(f"Your team hub's address is now {st.TEAM_HUB}. Your key stays the same.")
+        return True
+
+    def hub_back(self) -> dict:
+        """Settings → "Use the old address again": the address from before move_hub, which then stays."""
+        from pcs_recorder import hub, settings as st
+        a = self.auto
+        old = st.hub_way_back(a.s) if a else ""
+        if not old:
+            raise RuntimeError("There is no earlier hub address")
+        a.s.hub_url, a.s.hub_url_old, a.s.hub_url_stay = old, "", old
+        st.save(a.s)
+        hub.reset()
+        a.rec.next_upload = 0
+        return self.hub_state()
+
+    def _old_pages_ask(self, path: str, key: str | None = None) -> tuple[int, dict]:
+        """(status, answer) of the old hub's pages. Not hub.request: a refusal or a "wait" there must not stop the
+        uploads to the team hub."""
+        import requests
+        headers = {"Authorization": "Bearer " + key} if key else {}
+        r = requests.get(OLD_PAGES + path, headers=headers, timeout=8, allow_redirects=False)
+        try:
+            d = r.json()
+        except ValueError:
+            d = {}
+        return r.status_code, d if isinstance(d, dict) else {}
+
+    def open_old_pages(self) -> dict:
+        """The old hub's read-only pages, opened as open_hub does, or in plain words why not. The key goes there only
+        when the app is on the team hub (it is that hub's key), and after the address has answered as a hub without it."""
+        import requests
+        from pcs_recorder import hub, settings as st
+        if not self.auto or self.auto.s.hub_url != st.TEAM_HUB:
+            raise RuntimeError("The old hub's pages belong to the team hub: set its address first (Settings → Team hub)")
+        key = hub.get_key()
+        if not key:
+            raise RuntimeError(hub.NO_KEY)
+        try:
+            code, d = self._old_pages_ask("/api/ping")
+            if code != 200 or d.get("ok") is not True:
+                raise RuntimeError(OLD_PAGES_CLOSED)
+            code, d = self._old_pages_ask("/api/me", key)
+        except requests.RequestException as e:
+            reach, text = hub.classify(e)
+            raise RuntimeError(text if reach == "offline" else OLD_PAGES_CLOSED) from None
+        if code == 401:
+            raise RuntimeError(OLD_PAGES_KEY)
+        if code != 200 or not d.get("name"):
+            raise RuntimeError(OLD_PAGES_LATER)
+        if self.open_window(f"{OLD_PAGES}/login?next=%2F#key={key}", "PCS old hub (read-only)"):
+            return {"window": True}
+        import webbrowser
+        webbrowser.open(OLD_PAGES + "/")                     # as open_hub: the browser gets no key
+        return {"window": False}
+
     def hub_state(self) -> dict:
         """Hub address, key masked (never the key itself), refused / wait, last Test result."""
         from pcs_recorder import hub
         a = self.auto
-        return hub.public_state(a.s.hub_url) if a else {"url": "", "key": "", "refused": False, "wait": 0, "last": {}}
+        if not a:
+            return {"url": "", "key": "", "refused": False, "wait": 0, "last": {}}
+        from pcs_recorder import settings as st
+        moved = st.hub_way_back(a.s) if hasattr(a.s, "hub_url_old") else ""
+        return hub.public_state(a.s.hub_url) | {"movedFrom": moved, "oldPages": a.s.hub_url == st.TEAM_HUB}
 
     def hub_test(self) -> dict:
         from pcs_recorder import hub
@@ -1622,6 +1715,9 @@ class Backend:
             share_before = (a.s.share_tracks, a.s.transcript_consent)
             voice_before = (a.s.comms_consent, a.s.send_mic, getattr(a.s, "record_call", False))
             from pcs_recorder import settings as st
+            if "hub_url" in body and hasattr(a.s, "hub_url_old") and st.hub_way_back(a.s) \
+                    and st.hub_address(body["hub_url"]) == a.s.hub_url_old:
+                body.pop("hub_url")                          # a page opened before the address moved (hub_back goes back)
             for k in REC_FIELDS:
                 if k in body:
                     if isinstance(getattr(a.s, k, None), int) and not isinstance(getattr(a.s, k, None), bool):
@@ -2146,6 +2242,11 @@ class Server:
                         return self._json(b.hub_test() | {"hub": b.hub_state()})
                     if path == "/api/hub/join":
                         return self._json(b.hub_join(str(body.get("link") or "")) | {"hub": b.hub_state()})
+                    if path == "/api/hub/back":
+                        b.hub_back()
+                        return self._json(b.state())
+                    if path == "/api/hub/oldpages":
+                        return self._json(b.open_old_pages())
                     if path == "/api/hub/open":
                         return self._json(b.open_hub(body.get("path") or "/"))
                     if path == "/api/hubbackup/copy":

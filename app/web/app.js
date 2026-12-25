@@ -1831,6 +1831,7 @@ function renderSettings() {
     <section class="card section"><h2>${t('Team hub')}</h2>
       <div class="form">
         <label class="field wide"><span>${t('Hub address')}</span><input id="f-hub_url" type="url" value="${esc(s.hub_url)}" placeholder="http://pcs-hub:8420"><small>${t('From your coach. Your results go here. Empty = results stay on this PC.')}</small></label>
+          ${S.hub && S.hub.movedFrom ? `<div class="field wide hubfield" id="hub-moved"><small>${t('The app changed this address by itself. Before: {url}', {url: esc(S.hub.movedFrom)})} <button type="button" class="btn small ghost" id="hub-back">${t('Use the old address again')}</button></small></div>` : ''}
         <div class="field wide hubfield"><span>${t('Key')}</span><div id="hubKey"></div><small>${t('Your own key, or the sign-in or invite link your coach sent. Don\'t share it.')}</small></div>
       </div>
       ${switchHTML('f-server_scan', !!s.server_scan, t('Scan on the team server'), t('After a session your PC first checks which modes you played (about a minute per 40 minutes of recording). Only recordings of scrim and ranked games go to the team server (Firing Range time in them is fine), as a light copy it scans: about 0.7 GB an hour (one picture a second and the game sound, no voice). Anything else (pubs, Wildcard, a game it can\'t name) is scanned on your PC, as is everything when the server is off or busy.'))}
@@ -2196,6 +2197,10 @@ function wireHubKey() {
     if (!confirmBox(t('Remove your hub key from this PC?'))) return;
     try { S = await api('/api/settings', {hub_key: null}); toast(t('Key removed.')); wireHubKey(); renderTop(); } catch (e) { toast(e.message, true); }
   };
+  const back = $('#hub-back'); if (back) back.onclick = async () => {
+    if (!confirmBox(t('Use the old address again? The app then keeps it, also after the hub has moved.'))) return;
+    try { S = await api('/api/hub/back', {}); toast(t('Settings saved.')); renderSettings(); renderTop(); } catch (err) { toast(tx(err.message), true); }
+  };
   $('#hk-test').onclick = async () => {
     const body = {hub_url: $('#f-hub_url').value.trim()}, k = $('#f-hub_key');
     if (k && k.value.trim()) body.hub_key = k.value.trim();
@@ -2226,6 +2231,7 @@ function renderTeam() {
         <button class="btn" data-p="/lootbook/">${t('Loot Book')}</button>
         <button class="btn" data-p="/#/scanner">${t('Scans')}</button>
         ${l.role === 'coach' ? '<button class="btn ghost" data-p="/keys">' + t('Keys') + '</button>' : ''}
+        ${h.oldPages ? '<button class="btn ghost" id="tm-old" title="' + t('The old hub after the move to Godspot: to read only.') + '">' + t('Old pages') + '</button>' : ''}
       </div></section><div id="watchCard"></div>`;
   if (window.watchCard) watchCard($('#watchCard'));                    // Watch together (session.js)
   $$('[data-p]').forEach(b => b.onclick = async () => {
@@ -2234,6 +2240,12 @@ function renderTeam() {
     catch (e) { toast(e.message, true); }
     b.disabled = false;
   });
+  const old = $('#tm-old'); if (old) old.onclick = async () => {
+    old.disabled = true;
+    try { const r = await api('/api/hub/oldpages', {}); toast(r.window ? t('Opened in a new window.') : t('Opened in your browser. If it asks for a key, open the sign-in link from your coach.')); }
+    catch (e) { toast(tx(e.message), true); }
+    old.disabled = false;
+  };
   const test = async () => {
     $('#tm-status').innerHTML = '<span class="hubmsg">' + t('Testing…') + '</span>';
     try { const r = await api('/api/hub/test', {}); S.hub = r.hub; if (page === 'team') renderTeam(); }

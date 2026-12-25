@@ -1374,5 +1374,16 @@
  "Ring {n} end found": "Fin du ring {n} trouvée",
  "Map and inventory opens: scan again with this version": "Carte et inventaire ouverts : scanne à nouveau avec cette version",
  "No map, inventory or ring data in this scan.": "Pas de données de carte, d'inventaire ou de ring dans ce scan.",
- "1 read": "1 lecture"
+ "1 read": "1 lecture",
+ "The app changed this address by itself. Before: {url}": "L'app a changé cette adresse toute seule. Avant : {url}",
+ "Use the old address again": "Reprendre l'ancienne adresse",
+ "Use the old address again? The app then keeps it, also after the hub has moved.": "Reprendre l'ancienne adresse ? L'app la garde alors, même après le déménagement du hub.",
+ "The old hub after the move to Godspot: to read only.": "L'ancien hub après le passage à Godspot : en lecture seule.",
+ "Old pages": "Anciennes pages",
+ "Your team hub's address is now {url}. Your key stays the same.": "L'adresse du hub de ton équipe est maintenant {url}. Ta clé reste la même.",
+ "There is no earlier hub address": "Il n'y a pas d'ancienne adresse de hub",
+ "The old hub's pages aren't there: not open yet, or closed for good. Your key and results are fine.": "Les pages de l'ancien hub ne sont pas là : pas encore ouvertes, ou fermées pour de bon. Ta clé et tes résultats vont bien.",
+ "The old hub's pages don't take your key any more. That is so once your PC has moved to Godspot, and \"Back to the old app\" doesn't open them again. Ask your coach if you need something from there.": "Les pages de l'ancien hub n'acceptent plus ta clé. C'est normal une fois ton PC passé à Godspot, et « Revenir à l'ancienne app » ne les rouvre pas. Demande à ton coach si tu as besoin de quelque chose là-bas.",
+ "The old hub's pages can't be opened right now. Try again in a few minutes.": "Les pages de l'ancien hub ne s'ouvrent pas pour le moment. Réessaie dans quelques minutes.",
+ "The old hub's pages belong to the team hub: set its address first (Settings → Team hub)": "Les pages de l'ancien hub vont avec le hub de l'équipe : mets d'abord son adresse (Paramètres → Hub de l'équipe)"
 }
